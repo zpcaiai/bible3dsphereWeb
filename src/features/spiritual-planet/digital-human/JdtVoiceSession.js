@@ -1,0 +1,199 @@
+import { transcribeAudioBlob } from '../../../api'
+import { cueAt, validateSpeechTiming } from './JdtSpeechTiming'
+
+export function rms(samples) {
+  return Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length)
+}
+
+// Sustained speech plus silence hysteresis; no audio or transcript is retained here.
+export class SpeechActivity {
+  constructor() { this.reset() }
+  reset() { this.started = false; this.above = null; this.lastVoice = null }
+  update(level, now) {
+    if (level >= 0.035) {
+      this.above ??= now
+      this.lastVoice = now
+      if (!this.started && now - this.above >= 180) { this.started = true; return 'START' }
+    } else {
+      this.above = null
+      if (this.started && now - this.lastVoice >= 850) return 'END'
+    }
+    return null
+  }
+}
+
+export class JdtVoiceSession {
+  constructor({ onState = () => {}, onTranscript = () => {}, onInterrupt = () => {},
+    onError = () => {}, onMouth = () => {}, onCue = () => {}, transcribe = transcribeAudioBlob } = {}) {
+    Object.assign(this, { onState, onTranscript, onInterrupt, onError, onMouth, onCue, transcribe })
+    this.captureRevision = 0; this.playRevision = 0; this.disposed = false
+    this.activity = new SpeechActivity()
+  }
+
+  context() {
+    const Context = globalThis.AudioContext || globalThis.webkitAudioContext
+    if (!Context) throw new Error('浏览器不支持音频分析，请使用文字或更换浏览器。')
+    this.audioContext ??= new Context()
+    return this.audioContext
+  }
+
+  async startCapture({ consent = false, autoStop = true } = {}) {
+    if (!consent) throw new Error('请先同意录音上传转写。')
+    if (this.disposed) throw new Error('语音会话已关闭。')
+    if (!globalThis.isSecureContext || !navigator.mediaDevices?.getUserMedia || !globalThis.MediaRecorder) {
+      throw new Error('需要 HTTPS 和支持录音的浏览器；可以继续文字对话。')
+    }
+    this.cancelCapture()
+    const revision = ++this.captureRevision
+    this.onState('MIC_REQUESTED')
+    let stream
+    try {
+      const context = this.context()
+      await context.resume()
+      if (this.disposed || revision !== this.captureRevision) return
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+      if (this.disposed || revision !== this.captureRevision) { stream.getTracks().forEach((t) => t.stop()); return }
+      this.stream = stream
+      const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find((t) => MediaRecorder.isTypeSupported(t))
+      const recorder = new MediaRecorder(stream, type ? { mimeType: type } : {})
+      this.recorder = recorder
+      const chunks = []
+      let bytes = 0
+      recorder.ondataavailable = ({ data }) => {
+        if (revision !== this.captureRevision) return
+        bytes += data.size
+        if (bytes > 10 * 1024 * 1024) { this.failCapture(new Error('录音超过 10MB，请缩短后重试。')); return }
+        if (data.size) chunks.push(data)
+      }
+      recorder.onerror = () => this.failCapture(new Error('录音失败，请使用文字或重试。'))
+      recorder.onstop = async () => {
+        this.releaseMic()
+        recorder.ondataavailable = null; recorder.onerror = null; recorder.onstop = null
+        if (this.recorder === recorder) this.recorder = null
+        if (revision !== this.captureRevision || this.disposed) return
+        const blob = new Blob(chunks, { type: recorder.mimeType || type || 'audio/webm' })
+        if (!blob.size) { this.failCapture(new Error('没有采集到有效录音。')); return }
+        const controller = new AbortController(); this.transcription = controller
+        this.onState('TRANSCRIBING')
+        try {
+          const result = await this.transcribe(blob, { signal: controller.signal, language: 'zh-CN', contentType: blob.type })
+          if (controller.signal.aborted || revision !== this.captureRevision || this.disposed) return
+          const text = String(result?.transcript || '').trim()
+          if (!text) throw new Error('未识别到清晰语音，请重试或使用文字。')
+          this.onState('IDLE'); this.onTranscript(text)
+        } catch (error) {
+          if (!controller.signal.aborted && revision === this.captureRevision) this.failCapture(error)
+        } finally { if (this.transcription === controller) this.transcription = null }
+      }
+      this.activity.reset()
+      this.micSource = context.createMediaStreamSource(stream)
+      this.micAnalyser = context.createAnalyser(); this.micAnalyser.fftSize = 1024
+      this.micSource.connect(this.micAnalyser)
+      const samples = new Float32Array(1024)
+      const analyse = (now) => {
+        if (revision !== this.captureRevision || !this.stream) return
+        this.micAnalyser.getFloatTimeDomainData(samples)
+        const event = this.activity.update(rms(samples), now)
+        if (event === 'START') this.interrupt()
+        if (event === 'END' && autoStop) { this.stopCapture(); return }
+        this.micFrame = requestAnimationFrame(analyse)
+      }
+      recorder.start(250)
+      this.onState('LISTENING')
+      this.micFrame = requestAnimationFrame(analyse)
+      this.captureTimer = setTimeout(() => this.stopCapture(), 30000)
+    } catch (error) {
+      if (revision === this.captureRevision && !this.disposed) { this.failCapture(error); throw error }
+      stream?.getTracks().forEach((t) => t.stop())
+    }
+  }
+
+  releaseMic() {
+    clearTimeout(this.captureTimer); cancelAnimationFrame(this.micFrame)
+    this.micSource?.disconnect(); this.micAnalyser?.disconnect()
+    this.stream?.getTracks().forEach((t) => t.stop())
+    this.stream = null; this.micSource = null; this.micAnalyser = null
+  }
+
+  stopCapture() {
+    clearTimeout(this.captureTimer)
+    if (this.recorder?.state === 'recording') this.recorder.stop()
+  }
+
+  cancelCapture() {
+    ++this.captureRevision; this.transcription?.abort(); this.transcription = null
+    const recorder = this.recorder; this.recorder = null
+    if (recorder) {
+      recorder.ondataavailable = null; recorder.onstop = null; recorder.onerror = null
+      if (recorder.state === 'recording') recorder.stop()
+    }
+    this.releaseMic()
+  }
+
+  failCapture(error) { this.cancelCapture(); this.onState('ERROR'); this.onError(error) }
+
+  stopPlayback() {
+    ++this.playRevision; this.playbackRequest?.abort(); this.playbackRequest = null
+    const presenter = this.presenter; this.presenter = null; presenter?.stop()
+    cancelAnimationFrame(this.mouthFrame)
+    if (this.source) { this.source.onended = null; this.source.stop(); this.source.disconnect(); this.source = null }
+    this.outputAnalyser?.disconnect(); this.outputAnalyser = null
+    this.timing = null; this.activeCueIndex = null
+    this.onMouth(0); this.onCue(null)
+  }
+
+  interrupt() { this.stopPlayback(); this.onInterrupt(); this.onState(this.stream ? 'LISTENING' : 'IDLE') }
+
+  async play(loadAudio, { presenter = null } = {}) {
+    if (this.disposed) return
+    this.stopPlayback()
+    const revision = this.playRevision
+    const controller = new AbortController(); this.playbackRequest = controller
+    this.onState('PREPARING_AUDIO')
+    try {
+      const context = this.context(); await context.resume()
+      if (controller.signal.aborted || revision !== this.playRevision || this.disposed) return
+      const loaded = await loadAudio(controller.signal)
+      if (controller.signal.aborted || revision !== this.playRevision || this.disposed) return
+      const bytes = loaded?.bytes || loaded
+      const timing = loaded?.timing ? validateSpeechTiming(loaded.timing) : null
+      const buffer = await context.decodeAudioData(bytes)
+      if (controller.signal.aborted || revision !== this.playRevision || this.disposed) return
+      this.timing = timing ? validateSpeechTiming(timing, buffer.duration) : null
+      if (presenter) {
+        this.presenter = presenter; this.timing = null
+        await presenter.play(buffer, controller.signal, { onState: (next) => {
+          if (!controller.signal.aborted && revision === this.playRevision && !this.disposed) this.onState(next === 'IDLE' && this.stream ? 'LISTENING' : next)
+        } })
+        if (!controller.signal.aborted && revision === this.playRevision && !this.disposed) {
+          this.presenter = null; this.playbackRequest = null
+          this.onState(this.stream ? 'LISTENING' : 'IDLE')
+        }
+        return
+      }
+      this.source = context.createBufferSource(); this.source.buffer = buffer
+      this.outputAnalyser = context.createAnalyser(); this.outputAnalyser.fftSize = 1024
+      this.source.connect(this.outputAnalyser); this.outputAnalyser.connect(context.destination)
+      const samples = new Float32Array(1024)
+      const animate = () => {
+        if (revision !== this.playRevision || !this.outputAnalyser) return
+        this.outputAnalyser.getFloatTimeDomainData(samples)
+        const cue = cueAt(this.timing, context.currentTime - this.playbackStartedAt)
+        const cueIndex = cue?.index ?? null
+        if (cueIndex !== this.activeCueIndex) { this.activeCueIndex = cueIndex; this.onCue(cue ? { ...cue, timing: this.timing } : null) }
+        this.onMouth(this.timing && !cue?.speaking ? 0 : Math.min(1, rms(samples) * 6))
+        this.mouthFrame = requestAnimationFrame(animate)
+      }
+      this.source.onended = () => { if (revision === this.playRevision) { this.stopPlayback(); this.onState(this.stream ? 'LISTENING' : 'IDLE') } }
+      this.playbackStartedAt = context.currentTime
+      this.source.start(); this.onState('SPEAKING'); this.mouthFrame = requestAnimationFrame(animate)
+    } catch (error) {
+      if (!controller.signal.aborted && revision === this.playRevision && !this.disposed) {
+        this.stopPlayback(); this.onState('ERROR'); this.onError(error)
+      }
+    }
+  }
+
+  reset() { this.cancelCapture(); this.stopPlayback(); this.onState('IDLE') }
+  dispose() { this.disposed = true; this.reset(); void this.audioContext?.close(); this.audioContext = null }
+}

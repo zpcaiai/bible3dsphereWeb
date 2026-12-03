@@ -1,0 +1,55 @@
+import { useEffect, useRef, useState } from 'react'
+import { API_BASE, authFetchInit, bearerHeaders } from '../../../api'
+import { getToken } from '../../../auth'
+import { LiveKitRealtimeSession } from './LiveKitRealtimeSession'
+
+export default function JdtRealtimeInput({ consent, blocked, revision, onTranscript, lang }) {
+  const session = useRef(null), request = useRef(null), epoch = useRef(0), transcript = useRef(onTranscript)
+  transcript.current = onTranscript
+  const [state, setState] = useState('DISCONNECTED'), [error, setError] = useState('')
+  const en = lang === 'en'
+  function disconnect() {
+    ++epoch.current; request.current?.abort(); request.current = null
+    const previous = session.current; session.current = null
+    if (previous) void previous.disconnect().catch(() => {})
+    setState('DISCONNECTED')
+  }
+  useEffect(() => { disconnect(); return disconnect }, [consent, revision])
+  useEffect(() => {
+    if (blocked) { disconnect() }
+  }, [blocked])
+  async function start() {
+    if (!consent || blocked) return
+    disconnect(); const current = epoch.current
+    const controller = new AbortController(); request.current = controller
+    const timer = setTimeout(() => controller.abort(), 10000)
+    setError(''); setState('CONNECTING')
+    try {
+      const response = await fetch(`${API_BASE}/agent/jdt/livekit/token`, authFetchInit(getToken(), {
+        method:'POST', signal:controller.signal, headers:bearerHeaders(getToken(), {'Content-Type':'application/json'}),
+        body:JSON.stringify({audioConsent:true}), cache:'no-store',
+      }))
+      const data = await response.json()
+      if (controller.signal.aborted || epoch.current !== current) return
+      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'LiveKit unavailable')
+      if (typeof data.token !== 'string' || typeof data.url !== 'string' || !data.url.startsWith('wss://')) throw new Error('Invalid realtime token response')
+      const connection = new LiveKitRealtimeSession({
+        onStateChange: (next) => { if (epoch.current === current) setState(next) },
+        onFinalTranscript: (text) => { if (epoch.current === current) transcript.current?.(text.slice(0, 4000)) },
+      })
+      session.current = connection
+      await connection.connect(data.token, data.url)
+      if (controller.signal.aborted || epoch.current !== current) { await connection.disconnect(); return }
+      await connection.setMicrophoneEnabled(true)
+    } catch (caught) {
+      if (epoch.current === current) {
+        disconnect(); setError(caught.name === 'AbortError' ? (en ? 'Realtime timed out; use recorded input.' : '实时语音超时，可使用录音转写。') : caught.message)
+      }
+    } finally { clearTimeout(timer); if (request.current === controller) request.current = null }
+  }
+  return <div className="jdt-voice-controls"><p>{en ? 'LiveKit realtime transcription · half duplex · text review before sending' : 'LiveKit 实时转写 · 半双工 · 核对文字后发送'}</p>
+    <button type="button" disabled={!consent || blocked || ['CONNECTING','LISTENING','PROCESSING'].includes(state)} onClick={() => void start()}>{en ? 'Start realtime input' : '开始实时转写'}</button>
+    <button type="button" onClick={disconnect}>{en ? 'Disconnect realtime' : '断开实时语音'}</button>
+    <span role="status">{state}</span>{error && <p role="alert">{error}</p>}
+  </div>
+}

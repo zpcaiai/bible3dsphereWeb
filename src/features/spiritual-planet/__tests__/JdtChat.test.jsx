@@ -1,0 +1,341 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import JdtChat from '../digital-human/JdtChat'
+import { setToken } from '../../../auth'
+import { setRuntimeLang, t } from '../../../i18n/runtime'
+import { readFileSync } from 'node:fs'
+import { createHash, webcrypto } from 'node:crypto'
+
+const USER = { email: 'reader@example.test', tenant_id: 'church-a' }
+const json = (data, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => data })
+const answer = (reply = '一周可以分三次，每次学习一小时。') => ({
+  agent: 'jdt', reply, state: 'DRAFT', contentReviewState: 'UNREVIEWED_AI_DRAFT', speechApproved: false,
+})
+let turns
+let fetchMock
+
+beforeEach(() => {
+  setRuntimeLang('zh'); setToken(null)
+  turns = []
+  fetchMock = vi.fn((url, options) => {
+    if (String(url).endsWith('/meta')) return json({ jdtConfigured: true })
+    turns.push(JSON.parse(options.body))
+    return json(answer())
+  })
+  vi.stubGlobal('fetch', fetchMock)
+})
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); setRuntimeLang('zh'); setToken(null) })
+
+async function start(props = {}) {
+  const result = render(<JdtChat user={USER} {...props} />)
+  await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+  await screen.findByText('文字对话')
+  fireEvent.click(screen.getByRole('checkbox'))
+  return result
+}
+async function send(text) {
+  fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: text } })
+  fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+  await screen.findByText('一周可以分三次，每次学习一小时。')
+}
+
+describe('小迪 digital-human conversation', () => {
+  it.each(['original', 'normalized', 'invalid-original'])('uses the exact %s provider timestamp contract for visible playback cues', async (mode) => {
+    await start()
+    const bytes = new Uint8Array(128).fill(7)
+    const timing = {kind:'PROVIDER_CHARACTER_ALIGNMENT',phonemeVisemes:false,
+      characters:['Ni','Hao'],starts:[0,0.3],ends:[0.3,0.6],normalization:'PROVIDER_NORMALIZED'}
+    const originalTiming = mode === 'normalized' ? null : mode === 'invalid-original' ? {kind:'invalid'} :
+      {...timing,characters:['你','好'],normalization:'PROVIDER_ORIGINAL'}
+    const bundle = {contentType:'audio/mpeg',audioBase64:Buffer.from(bytes).toString('base64'),
+      audioSha256:createHash('sha256').update(bytes).digest('hex'),timing,originalTiming}
+    fetchMock.mockImplementation((url) => {
+      if (url.endsWith('/memory')) return json({enabled:false,items:[]})
+      if (url.endsWith('/runtime')) return json({voice:{configured:true},livekit:{configured:false}})
+      if (url.endsWith('/speech')) return Promise.resolve({ok:true,headers:new Headers({'content-type':'application/json'}),json:async()=>bundle})
+      return json({...answer('你好'),speechCandidate:{available:true,token:'a'.repeat(43)}})
+    })
+    fireEvent.click(screen.getByText('设置语音、记忆与工具'))
+    fireEvent.click(screen.getByText('语音、记忆与工具'))
+    await screen.findByText('标准音色已配置',{exact:false})
+    fireEvent.click(screen.getByLabelText('为新回答准备朗读（逐条核对确认）'))
+    fireEvent.change(screen.getByRole('textbox',{name:'发给小迪的消息'}),{target:{value:'问候一下'}})
+    fireEvent.click(screen.getByText('发送 ↑'))
+    await screen.findByText('你好')
+    fireEvent.click(screen.getByLabelText('我已核对本条回答，同意发送给语音服务私下朗读。'))
+    let frame
+    const decode = vi.fn(async () => ({duration:1}))
+    class Context {
+      currentTime=0;destination={}
+      resume(){return Promise.resolve()}
+      close(){return Promise.resolve()}
+      decodeAudioData=decode
+      createBufferSource(){return {connect(){},start(){},stop(){},disconnect(){}}}
+      createAnalyser(){return {connect(){},disconnect(){},getFloatTimeDomainData(values){values.fill(0.1)}}}
+    }
+    vi.stubGlobal('AudioContext',Context);vi.stubGlobal('crypto',webcrypto)
+    vi.stubGlobal('requestAnimationFrame',(callback)=>{frame=callback;return 1})
+    fireEvent.click(screen.getByText('朗读本条回答'))
+    if (mode === 'invalid-original') {
+      await screen.findByText('无效的逐字时间戳。')
+      expect(decode).not.toHaveBeenCalled()
+      expect(screen.queryByLabelText('音频逐字对齐文本')).toBeNull()
+      return
+    }
+    await waitFor(()=>expect(frame).toBeTypeOf('function'))
+    act(()=>frame())
+    const caption=screen.getByLabelText('音频逐字对齐文本')
+    expect(caption.querySelector('mark').textContent).toBe(mode==='original'?'你':'Ni')
+    expect(caption.textContent).toContain(mode==='original'?'原文逐字时间轴':'服务商归一化文本时间轴')
+  })
+
+  it('reuses the unchanged David portrait as a disclosed preview while retaining Xiaodi agent identity', async () => {
+    await start()
+    const portrait = screen.getByRole('img', {name:'小迪艺术重建肖像'})
+    expect(portrait.getAttribute('src')).toBe('/assets/digital-human/portraits-v1/david.webp')
+    expect(portrait.dataset.portraitCharacterId).toBe('david')
+    expect(portrait.dataset.reviewState).toBe('PREVIEW_ONLY')
+    const metadata=JSON.parse(readFileSync('public/assets/digital-human/portraits-v1/david.json','utf8'))
+    const bytes=readFileSync('public/assets/digital-human/portraits-v1/david.webp')
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(metadata.sha256)
+    expect(portrait.dataset.portraitSha256).toBe(metadata.sha256)
+    expect(metadata.reviewState).toBe('PREVIEW_ONLY')
+    expect(screen.getByText('复用大卫艺术肖像 · 对话角色仍为小迪')).toBeTruthy()
+    expect(screen.getByText('艺术重建 · 非历史真实肖像 · 待人工审核')).toBeTruthy()
+    await send('安排学习')
+    expect(turns[0].agent).toBe('jdt')
+    expect(fetchMock.mock.calls.some(([url])=>String(url).includes('/avatar/token'))).toBe(false)
+    expect(document.querySelector('iframe')).toBeNull()
+  })
+
+  it('can retry the reused image without changing consent or blocking the text conversation', async () => {
+    await start()
+    fireEvent.error(screen.getByRole('img',{name:'小迪艺术重建肖像'}))
+    expect(screen.getByRole('img',{name:'小迪头像暂不可用'})).toBeTruthy()
+    expect(screen.getByRole('checkbox').checked).toBe(true)
+    await send('学习计划')
+    fireEvent.click(screen.getByRole('button',{name:'重试头像'}))
+    expect(screen.getByRole('img',{name:'小迪艺术重建肖像'}).getAttribute('src')).toBe('/assets/digital-human/portraits-v1/david.webp')
+    expect(screen.getByRole('checkbox').checked).toBe(true)
+    expect(turns).toHaveLength(1)
+  })
+
+  it('requires separate avatar consent and reviewed runtime, creates no vendor frame before reviewed playback, and clears opt-in', async () => {
+    await start()
+    let configured = false
+    fetchMock.mockImplementation((url) => {
+      if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+      if (url.endsWith('/runtime')) return json({ voice: { configured: true }, avatar: { lipSync: { configured, voiceProfileSha256: 'a'.repeat(64) } } })
+      return json({ jdtConfigured: true })
+    })
+    fireEvent.click(screen.getByText('设置语音、记忆与工具'))
+    const label = '允许将核对后朗读的语音发送给第三方数字人口型服务'
+    await screen.findByText('口型服务或审核资产尚未配置，仍可使用普通语音。')
+    expect(screen.getByLabelText(label).disabled).toBe(true)
+    expect(document.querySelector('iframe')).toBeNull()
+    fireEvent.click(screen.getByText('设置语音、记忆与工具')); configured = true
+    fireEvent.click(screen.getByText('设置语音、记忆与工具'))
+    await waitFor(() => expect(screen.getByLabelText(label).disabled).toBe(false))
+    fireEvent.click(screen.getByLabelText(label))
+    expect(screen.getByLabelText('同音频口型播放区域')).toBeTruthy()
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(fetchMock.mock.calls.some(([url]) => url.endsWith('/avatar/token'))).toBe(false)
+    fireEvent.click(screen.getByText('清空会话'))
+    expect(screen.getByLabelText(label).checked).toBe(false)
+    expect(screen.queryByLabelText('同音频口型播放区域')).toBeNull()
+  })
+  it('shows an AI identity, private-page policy and consent before sending', async () => {
+    render(<JdtChat user={USER} />)
+    expect(screen.getByText('AI 数字人', { exact: false })).toBeTruthy()
+    expect(screen.getByText(/对话仅保留在当前页面/)).toBeTruthy()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '你好' } })
+    expect(screen.getByRole('button', { name: '发送 ↑' }).disabled).toBe(true)
+    expect(document.querySelector('.jdt-avatar svg')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2 }).textContent).toContain('小迪')
+    expect(document.body.textContent).not.toContain('JDT')
+    await screen.findByText('文字对话')
+    expect(turns).toEqual([])
+  })
+
+  it('uses the existing cookie session and sends real multi-turn payloads without storage writes', async () => {
+    const persist = vi.spyOn(Storage.prototype, 'setItem')
+    await start()
+    await send('帮我安排学习时间')
+    await send('那第二周呢？')
+    await waitFor(() => expect(turns).toHaveLength(2))
+    expect(turns[1]).toEqual({ agent: 'jdt', consent: true, messages: [
+      { role: 'user', content: '帮我安排学习时间' },
+      { role: 'assistant', content: '一周可以分三次，每次学习一小时。' },
+      { role: 'user', content: '那第二周呢？' },
+    ] })
+    const options = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/chat'))[1]
+    expect(options.credentials).toBe('same-origin')
+    expect(options.headers.Authorization).toBeUndefined()
+    expect(persist).not.toHaveBeenCalled()
+    expect(screen.getAllByText('小迪 · AI 草稿 · 待核实')).toHaveLength(2)
+  })
+
+  it('keeps explicit failure and retries the same turn without duplicating it', async () => {
+    await start()
+    fetchMock.mockImplementationOnce(() => json({ detail: '小迪暂时无法回应，请稍后重试' }, 502))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '重试问题' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(screen.getByText('重试问题')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '重试这条消息' }))
+    await screen.findByText('一周可以分三次，每次学习一小时。')
+    expect(screen.getAllByText('重试问题')).toHaveLength(1)
+    expect(turns[0].messages).toEqual([{ role: 'user', content: '重试问题' }])
+  })
+
+  it('aborts and discards late replies when cleared', async () => {
+    await start()
+    let resolve
+    fetchMock.mockImplementationOnce(() => new Promise((done) => { resolve = done }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '清空前的问题' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    const signal = fetchMock.mock.calls.at(-1)[1].signal
+    expect(screen.getByRole('button', { name: '发送 ↑' }).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: '清空会话' }))
+    expect(signal.aborted).toBe(true)
+    await act(async () => { resolve(await json(answer('过期回答'))) })
+    expect(screen.queryByText('过期回答')).toBeNull()
+    expect(screen.queryByText('清空前的问题')).toBeNull()
+    expect(screen.getByRole('checkbox').checked).toBe(true)
+  })
+
+  it('clears chat and consent across account or tenant changes', async () => {
+    const { rerender } = await start()
+    await send('旧租户内容')
+    rerender(<JdtChat user={{ ...USER, tenant_id: 'church-b' }} />)
+    expect(screen.queryByText('旧租户内容')).toBeNull()
+    expect(screen.getByRole('checkbox').checked).toBe(false)
+    await screen.findByText('文字对话')
+  })
+
+  it('revoking consent cancels work and clears the private conversation', async () => {
+    await start()
+    await send('需要清空的内容')
+    fireEvent.click(screen.getByRole('checkbox'))
+    expect(screen.queryByText('需要清空的内容')).toBeNull()
+    expect(screen.getByRole('button', { name: '发送 ↑' }).disabled).toBe(true)
+  })
+
+  it('blocks anonymous sending and keeps human safety support available', () => {
+    const onOpenSafety = vi.fn()
+    render(<JdtChat onOpenSafety={onOpenSafety} />)
+    expect(screen.getByText('请先登录，再与小迪对话。')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /打开安全帮助/ }))
+    expect(onOpenSafety).toHaveBeenCalledOnce()
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('does not send partial IME input or Shift+Enter', async () => {
+    await start()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '正在输入' } })
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', keyCode: 229, isComposing: true })
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', shiftKey: true })
+    expect(turns).toHaveLength(0)
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+    await waitFor(() => expect(turns).toHaveLength(1))
+  })
+
+  it('shows unconfigured service honestly and can reconnect', async () => {
+    fetchMock.mockImplementationOnce(() => json({ jdtConfigured: false }))
+    render(<JdtChat user={USER} />)
+    expect(await screen.findByText('小迪的 AI 服务尚未配置，请稍后再试。')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '重新连接' }))
+    await screen.findByText('文字对话')
+    expect(screen.queryByText('小迪的 AI 服务尚未配置，请稍后再试。')).toBeNull()
+  })
+
+  it('renders model text as text, rejects cross-character or speech-approved payloads', async () => {
+    await start()
+    fetchMock.mockImplementationOnce(() => json({ ...answer('不应展示'), agent: 'david', speechApproved: true }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'test' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    await screen.findByRole('alert')
+    expect(screen.queryByText('不应展示')).toBeNull()
+    fetchMock.mockImplementationOnce(() => json(answer('<img src=x onerror=alert(1)>')))
+    fireEvent.click(screen.getByRole('button', { name: '重试这条消息' }))
+    await screen.findByText('<img src=x onerror=alert(1)>')
+    expect(document.querySelector('.jdt-message img')).toBeNull()
+  })
+
+  it('uses the existing bearer credential and English UI', async () => {
+    setRuntimeLang('en'); setToken('fixture-bearer')
+    render(<JdtChat user={USER} />)
+    expect(screen.getByRole('region', { name: 'Talk with Xiaodi' })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2 }).textContent).toContain('Xiaodi')
+    expect(t('小迪')).toBe('Xiaodi')
+    expect(document.body.textContent).not.toContain('JDT')
+    await screen.findByText('Text conversation')
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer fixture-bearer')
+  })
+
+  it('prepares private playback only after capability opt-in and requires exact-answer review', async () => {
+    await start()
+    fetchMock.mockImplementation((url, init) => {
+      if (url.endsWith('/memory')) return json({enabled:false,items:[]})
+      if (url.endsWith('/runtime')) return json({voice:{configured:true},livekit:{configured:false}})
+      if (url.endsWith('/speech')) return json({detail:'语音服务当前失败'}, 502)
+      if (url.endsWith('/chat')) { turns.push(JSON.parse(init.body)); return json({...answer(), speechCandidate:{available:true,token:'a'.repeat(43)}}) }
+      return json({jdtConfigured:true})
+    })
+    fireEvent.click(screen.getByText('设置语音、记忆与工具'))
+    fireEvent.click(screen.getByText('语音、记忆与工具'))
+    await screen.findByText('标准音色已配置', {exact:false})
+    fireEvent.click(screen.getByLabelText('为新回答准备朗读（逐条核对确认）'))
+    await send('安排学习')
+    expect(turns[0].prepareSpeech).toBe(true)
+    const button = screen.getByText('朗读本条回答')
+    expect(button.disabled).toBe(true)
+    fireEvent.click(screen.getByLabelText('我已核对本条回答，同意发送给语音服务私下朗读。'))
+    expect(button.disabled).toBe(false)
+    class Context { resume() { return Promise.resolve() } close() { return Promise.resolve() } }
+    vi.stubGlobal('AudioContext', Context)
+    fireEvent.click(button)
+    await screen.findByText('语音服务当前失败')
+    const body = JSON.parse(fetchMock.mock.calls.find(([url]) => url.endsWith('/speech'))[1].body)
+    expect(body).toEqual({ token:'a'.repeat(43), text:'一周可以分三次，每次学习一小时。', privatePlaybackConfirmed:true, withTiming:true })
+  })
+
+  it('manual interruption aborts an active turn and discards its late reply', async () => {
+    await start()
+    fetchMock.mockImplementation((url) => url.endsWith('/memory') ? json({enabled:false,items:[]}) : json({voice:{configured:false}}))
+    fireEvent.click(screen.getByText('设置语音、记忆与工具'))
+    await act(async () => {})
+    let finish
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    fireEvent.change(screen.getByRole('textbox', {name:'发给小迪的消息'}), {target:{value:'打断前问题'}})
+    fireEvent.click(screen.getByText('发送 ↑'))
+    const signal = fetchMock.mock.calls.at(-1)[1].signal
+    fireEvent.click(screen.getByRole('button', {name:'打断', exact:true}))
+    expect(signal.aborted).toBe(true)
+    await act(async () => { finish(await json(answer('不应显示的旧回答'))) })
+    expect(screen.queryByText('不应显示的旧回答')).toBeNull()
+  })
+
+  it('rejects malformed timed audio without decoding or silently claiming successful speech', async () => {
+    await start()
+    fetchMock.mockImplementation((url) => {
+      if (url.endsWith('/memory')) return json({enabled:false,items:[]})
+      if (url.endsWith('/runtime')) return json({voice:{configured:true},livekit:{configured:false}})
+      if (url.endsWith('/speech')) return Promise.resolve({ok:true,headers:new Headers({'content-type':'application/json'}),json:async()=>({contentType:'audio/mpeg',audioBase64:'AAA',audioSha256:'invalid'})})
+      return json({...answer(),speechCandidate:{available:true,token:'a'.repeat(43)}})
+    })
+    fireEvent.click(screen.getByText('设置语音、记忆与工具'))
+    fireEvent.click(screen.getByText('语音、记忆与工具'))
+    await screen.findByText('标准音色已配置',{exact:false})
+    fireEvent.click(screen.getByLabelText('为新回答准备朗读（逐条核对确认）'))
+    await send('学习计划')
+    fireEvent.click(screen.getByLabelText('我已核对本条回答，同意发送给语音服务私下朗读。'))
+    const decode=vi.fn()
+    class Context {resume(){return Promise.resolve()}close(){return Promise.resolve()}decodeAudioData=decode}
+    vi.stubGlobal('AudioContext',Context)
+    fireEvent.click(screen.getByText('朗读本条回答'))
+    await screen.findByText('未收到有效的小迪回答，请稍后重试。')
+    expect(decode).not.toHaveBeenCalled()
+    expect(screen.queryByLabelText('音频逐字对齐文本')).toBeNull()
+  })
+})
