@@ -8,7 +8,7 @@
 - **小迪数据库配置已自动写入**：复用指定 Neon `empty-frog-24172101 / br-spring-wildflower-ao7nxwgb / neondb / public`，0250 未重复执行。新普通登录 `xiaodi_app_01a235e3` 无 superuser、BYPASSRLS、建库或建角色权限；仅显式授予四张 JDT 表 CRUD、迁移台账 SELECT 和 schema USAGE。既有三项 PostGIS 公共元数据只读权限保留，未给其他业务表授权。真实连接只读预检 `ready=true`、`binding.state=MATCH`，但运行地点不是 HF，不能据此宣布线上绑定通过。
 - **HF 新 Secret `JDT_DATABASE_URL` 已配置**，全站 `DATABASE_URL` 未覆盖。PR 中小迪专用适配器复用既有 `ConcurrentConnectionPool`，检查登录角色及有效角色；专用连接失败不会退回全站账号。状态为 `CONFIGURED_PENDING_DEPLOY`，合并并启动后仍须检查实际 HF 进程诊断、登录和数据隔离。
 - **LiveKit 已复用并完成真实房间验收**：HF 已有 `LIVEKIT_URL`、`LIVEKIT_API_KEY`、`LIVEKIT_API_SECRET`；现有 Nexus 项目 `p_3vm4lee20k9`、Cloud agent `CA_oCnhk7UW3jdZ` 的 Inference/worker 已实际返回中文 final transcript，任务房间已清理。真实生成的语音往返测试在音频后0.52秒收到匹配的最终转写。HF与该项目的一致性、网页和真人麦克风仍待发布后验收，不设置虚假的 READY。
-- **模型与普通语音配置可复用**：HF 已有 DeepSeek、ElevenLabs 和录音转写相关配置。ElevenLabs 账号仍为 Free、已用音色槽 0/3，没有小迪专属 Voice ID。已有预设音色的真实中文合成、普通SQL播放凭证和音频解码已通过；HF现有professional音色首次真实合成失败，不能用配置存在代替生成验收。历史 Voice Design 的403仍待解决，未自动购买。
+- **模型与普通语音配置可复用**：HF 已有 DeepSeek、ElevenLabs 和录音转写相关配置。账号检查时为 Free、已用音色槽 0/3，没有小迪原创专属 Voice ID。已有预设音色的真实中文合成、普通SQL播放凭证和音频解码已通过；已单独配置小迪的 `JDT_ELEVENLABS_VOICE_ID=XrExE9yKIg1WjnnlVkGX`、`JDT_ELEVENLABS_MODEL=eleven_multilingual_v2`、`JDT_VOICE_DISPLAY_NAME=小迪临时预设音色`，待受控发布后验收。该临时预设不代表原创、克隆或独占声音；之后由保存的原创 Voice ID 替换。HF原有professional音色首次真实合成失败，全站音色配置未覆盖。历史 Voice Design 的403仍待解决，未自动购买。
 - **联网检索配置已自动复用**：本机已有 Tavily Key，实际公开关键词检索返回5条来源；已将 `TAVILY_API_KEY` 写入HF Secrets，未覆盖其他配置。无需重新开通或提供该Key；HF新版检索路径仍待受控发布后验收。
 - **正式 3D 口型仍未完成**：David 肖像已复用；现有 GLB 仅 jawOpen 预览。尚缺正式 viseme 模型、MetaPerson 集成配置和真实审核资产清单。
 
