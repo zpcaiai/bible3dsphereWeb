@@ -172,7 +172,7 @@ function JdtConversation({ user, onOpenSafety }) {
       const decoded = atob(bundle.audioBase64)
       if (decoded.length < 64 || decoded.length > 8 * 1024 * 1024) throw new Error(c.invalid)
       const bytes = Uint8Array.from(decoded, (char) => char.charCodeAt(0)).buffer
-      const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+      const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes))), (byte) => byte.toString(16).padStart(2, '0')).join('')
       const timing = bundle.originalTiming ?? bundle.timing
       if (digest !== bundle.audioSha256 || !timing) throw new Error(c.invalid)
       return { bytes, timing }

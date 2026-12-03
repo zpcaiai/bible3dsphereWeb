@@ -97,7 +97,7 @@ export async function verifyLipSyncGlb(bytes, asset) {
     || !/^[a-f0-9]{64}$/.test(asset.modelSha256)) throw new Error('Avatar asset is not reviewed')
   // Geometry parsing is also bounded before allocating a digest operation.
   const visemes = glbVisemes(bytes)
-  const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
+  const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes))), (b) => b.toString(16).padStart(2, '0')).join('')
   if (hash !== asset.modelSha256) throw new Error('Avatar model digest mismatch')
   return { sha256: hash, visemes: [...visemes] }
 }
