@@ -1,0 +1,13 @@
+{
+  "id": "xiaodi-original-preview-v1",
+  "asset": "avatar-v1.glb",
+  "sha256": "c06a789b3b409b4fceae0f3077e6fb70d2fb473f42a60fd86578093c423e9cbc",
+  "bytes": 639912,
+  "origin": "Original geometric character authored in scripts/build-xiaodi-avatar.mjs; no external likeness, textures or source assets.",
+  "reviewState": "PREVIEW_ONLY",
+  "productionApproved": false,
+  "mouthDriver": "AUDIO_ENERGY_JAW_OPEN",
+  "phonemeVisemes": false,
+  "meshes": 18,
+  "vertices": 14450
+}

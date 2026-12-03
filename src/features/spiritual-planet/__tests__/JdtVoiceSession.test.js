@@ -1,0 +1,142 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { JdtVoiceSession, rms, SpeechActivity } from '../digital-human/JdtVoiceSession'
+import { cueAt, validateSpeechTiming } from '../digital-human/JdtSpeechTiming'
+
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+it.each(['reset', 'dispose'])('does not request microphone after %s while audio context resumes', async (cancel) => {
+  let resume
+  class Context { resume() { return new Promise((resolve) => { resume = resolve }) } close() { return Promise.resolve() } }
+  const stop = vi.fn(), getUserMedia = vi.fn(async () => ({ getTracks: () => [{ stop }] }))
+  vi.stubGlobal('AudioContext', Context)
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+  vi.stubGlobal('MediaRecorder', class {})
+  vi.stubGlobal('isSecureContext', true)
+  const session = new JdtVoiceSession()
+  const pending = session.startCapture({ consent: true })
+  session[cancel](); resume()
+  await pending
+  expect(getUserMedia).not.toHaveBeenCalled()
+  session.dispose()
+})
+
+it.each(['reset', 'dispose'])('does not consume a speech grant after %s while audio context resumes', async (cancel) => {
+  let resume
+  class Context { resume() { return new Promise((resolve) => { resume = resolve }) } close() { return Promise.resolve() } }
+  vi.stubGlobal('AudioContext', Context)
+  const loadAudio = vi.fn(async () => new ArrayBuffer(100))
+  const session = new JdtVoiceSession()
+  const pending = session.play(loadAudio)
+  session[cancel](); resume()
+  await pending
+  expect(loadAudio).not.toHaveBeenCalled()
+  session.dispose()
+})
+
+it('uses sustained audio energy and silence hysteresis instead of single noisy frames', () => {
+  const vad = new SpeechActivity()
+  expect(rms(new Float32Array([0.5, -0.5]))).toBe(0.5)
+  expect(vad.update(0.1, 0)).toBe(null)
+  expect(vad.update(0, 100)).toBe(null)
+  expect(vad.update(0.1, 200)).toBe(null)
+  expect(vad.update(0.1, 380)).toBe('START')
+  expect(vad.update(0, 1000)).toBe(null)
+  expect(vad.update(0, 1230)).toBe('END')
+})
+
+it('does not decode or play a late audio response after interruption', async () => {
+  let resolve
+  const decodeAudioData = vi.fn()
+  class Context { resume() { return Promise.resolve() } decodeAudioData = decodeAudioData; close = vi.fn() }
+  vi.stubGlobal('AudioContext', Context)
+  const interrupted = vi.fn(), mouth = vi.fn()
+  const session = new JdtVoiceSession({ onInterrupt: interrupted, onMouth: mouth })
+  let signal
+  const pending = session.play((s) => { signal = s; return new Promise((r) => { resolve = r }) })
+  await Promise.resolve()
+  session.interrupt(); resolve(new ArrayBuffer(100))
+  await pending
+  expect(signal.aborted).toBe(true)
+  expect(decodeAudioData).not.toHaveBeenCalled()
+  expect(interrupted).toHaveBeenCalledOnce()
+  expect(mouth).toHaveBeenLastCalledWith(0)
+  session.dispose()
+})
+
+it('requires explicit consent before requesting hardware and rejects unavailable capture', async () => {
+  const getUserMedia = vi.fn()
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+  vi.stubGlobal('isSecureContext', false)
+  const session = new JdtVoiceSession()
+  await expect(session.startCapture()).rejects.toThrow('同意')
+  await expect(session.startCapture({ consent: true })).rejects.toThrow('HTTPS')
+  expect(getUserMedia).not.toHaveBeenCalled()
+  session.dispose()
+})
+
+it('stops owned tracks and aborts transcription when cleared', () => {
+  const session = new JdtVoiceSession()
+  const stop = vi.fn(), abort = vi.fn(), disconnect = vi.fn()
+  session.stream = { getTracks: () => [{ stop }] }
+  session.micSource = { disconnect }; session.transcription = { abort }
+  session.reset()
+  expect(stop).toHaveBeenCalledOnce(); expect(abort).toHaveBeenCalledOnce()
+  expect(disconnect).toHaveBeenCalledOnce(); expect(session.stream).toBeNull()
+})
+
+it('uses exact provider intervals including silence and punctuation without pretending to infer visemes', () => {
+  const timing={kind:'PROVIDER_CHARACTER_ALIGNMENT',phonemeVisemes:false,characters:['你','，','好'],starts:[0,0.2,0.6],ends:[0.2,0.3,1]}
+  expect(validateSpeechTiming(timing,1)).toBe(timing)
+  expect(cueAt(timing,0.1)).toEqual({index:0,character:'你',speaking:true})
+  expect(cueAt(timing,0.25).speaking).toBe(false)
+  expect(cueAt(timing,0.4)).toBeNull()
+  expect(cueAt(timing,1)).toBeNull()
+  expect(() => validateSpeechTiming({...timing,ends:[0.2,0.3,2]},1)).toThrow()
+  expect(() => validateSpeechTiming({...timing,phonemeVisemes:true})).toThrow()
+})
+
+it('drives actual playback callbacks from the audio sample clock and resets timeline on interruption', async () => {
+  let frame
+  const stop=vi.fn(),mouth=vi.fn(),onCue=vi.fn()
+  const source={connect:vi.fn(),start:vi.fn(),stop,disconnect:vi.fn()}
+  const analyser={fftSize:1024,connect:vi.fn(),disconnect:vi.fn(),getFloatTimeDomainData:(values)=>values.fill(0.1)}
+  let context
+  class Context {
+    currentTime=10;destination={}
+    constructor(){context=this}
+    resume(){return Promise.resolve()}
+    decodeAudioData(){return Promise.resolve({duration:1})}
+    createBufferSource(){return source}
+    createAnalyser(){return analyser}
+    close(){return Promise.resolve()}
+  }
+  vi.stubGlobal('AudioContext',Context);vi.stubGlobal('requestAnimationFrame',(fn)=>{frame=fn;return 1})
+  const session=new JdtVoiceSession({onMouth:mouth,onCue})
+  const timing={kind:'PROVIDER_CHARACTER_ALIGNMENT',phonemeVisemes:false,characters:['你'],starts:[0.1],ends:[0.5]}
+  await session.play(async()=>({bytes:new ArrayBuffer(100),timing}))
+  context.currentTime=10.2;frame()
+  expect(onCue).toHaveBeenLastCalledWith(expect.objectContaining({character:'你'}))
+  expect(mouth.mock.calls.at(-1)[0]).toBeGreaterThan(0)
+  context.currentTime=10.6;frame();expect(mouth).toHaveBeenLastCalledWith(0)
+  session.interrupt();expect(stop).toHaveBeenCalledOnce();expect(onCue).toHaveBeenLastCalledWith(null)
+  expect(session.timing).toBeNull();session.dispose()
+})
+
+it('delegates the same decoded audio once and blocks late presenter states after interruption', async () => {
+  const decoded = { duration: 1 }, localSource = vi.fn(), states = []
+  class Context { resume() { return Promise.resolve() } decodeAudioData() { return Promise.resolve(decoded) } createBufferSource = localSource; close() { return Promise.resolve() } }
+  vi.stubGlobal('AudioContext', Context)
+  let finish, signal, report
+  const presenter = { play: vi.fn((buffer, inputSignal, options) => {
+    expect(buffer).toBe(decoded); signal = inputSignal; report = options.onState
+    return new Promise((resolve) => { finish = resolve })
+  }), stop: vi.fn() }
+  const session = new JdtVoiceSession({ onState: (state) => states.push(state) })
+  const pending = session.play(async () => new ArrayBuffer(100), { presenter })
+  for (let i = 0; i < 5; i++) await Promise.resolve()
+  expect(presenter.play).toHaveBeenCalledOnce(); expect(localSource).not.toHaveBeenCalled()
+  report('SPEAKING'); expect(states.at(-1)).toBe('SPEAKING')
+  session.interrupt(); expect(signal.aborted).toBe(true); expect(presenter.stop).toHaveBeenCalledOnce()
+  report('SPEAKING'); finish(); await pending
+  expect(states.at(-1)).toBe('IDLE'); expect(session.presenter).toBeNull(); session.dispose()
+})

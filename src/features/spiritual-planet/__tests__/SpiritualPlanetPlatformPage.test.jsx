@@ -2,6 +2,7 @@ import React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import SpiritualPlanetPlatformPage from '../SpiritualPlanetPlatformPage'
+import { setRuntimeLang } from '../../../i18n/runtime'
 
 function json(data) {
   return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(data) })
@@ -28,7 +29,7 @@ function installFetch(overrides = {}) {
 
 describe('SpiritualPlanetPlatformPage', () => {
   let originalFetch
-  beforeEach(() => { originalFetch = globalThis.fetch; installFetch() })
+  beforeEach(() => { setRuntimeLang('zh'); originalFetch = globalThis.fetch; installFetch() })
   afterEach(() => { cleanup(); globalThis.fetch = originalFetch; vi.restoreAllMocks() })
 
   it('renders the unified IA, an always-available safety path and honest insufficient data', async () => {
@@ -51,6 +52,20 @@ describe('SpiritualPlanetPlatformPage', () => {
     fireEvent.click(screen.getByText('打开孪生'))
     expect(onOpen).toHaveBeenCalledWith('formation-twin')
     expect(screen.getByText(/Pending 不会当作事实/)).toBeTruthy()
+  })
+
+  it('opens the built-in 小迪 chat and keeps the existing safety destination', async () => {
+    const onOpen = vi.fn()
+    render(<SpiritualPlanetPlatformPage user={{ email: 'user@example.com' }} onBack={() => {}} onOpen={onOpen} />)
+    await screen.findByText(/目前没有足够记录/)
+    fireEvent.click(screen.getByRole('button', { name: /小迪/ }))
+    expect(screen.getByRole('region', { name: '和小迪聊聊' })).toBeTruthy()
+    expect(screen.getByText(/对话仅保留在当前页面/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /打开安全帮助/ }))
+    expect(onOpen).toHaveBeenCalledWith('sos')
+    fireEvent.click(screen.getByRole('button', { name: /首页/ }))
+    expect(screen.queryByRole('region', { name: '和小迪聊聊' })).toBeNull()
+    await screen.findByText(/目前没有足够记录/)
   })
 
   it('shows one recommendation and sends an explicit user confirmation decision', async () => {
