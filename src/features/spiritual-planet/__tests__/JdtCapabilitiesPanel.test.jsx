@@ -123,3 +123,26 @@ it('requires a fresh server read after an uncertain preference mutation', async 
   await waitFor(()=>expect(screen.getByLabelText('我同意保存并使用偏好记忆').disabled).toBe(false))
   expect(options).toHaveBeenLastCalledWith(expect.objectContaining({useMemory:true}))
 })
+
+it('unchecks web search and emits webSearch false when public query shrinks below 2 trimmed characters', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url) => ({
+    ok: true,
+    json: async () => url.endsWith('/runtime') ? { voice: { configured: false }, livekit: { configured: false } } : { enabled: false, items: [] },
+  })))
+  const options = vi.fn()
+  render(<JdtCapabilitiesPanel onOptions={options} />)
+  fireEvent.click(screen.getByText('语音、记忆与工具'))
+  await screen.findByText('音色尚未配置', { exact: false })
+  const queryInput = screen.getByLabelText('公开检索关键词')
+  const consentCheckbox = screen.getByLabelText('同意将以上公开关键词发送给检索服务；不包含私密叙述')
+  const searchCheckbox = screen.getByLabelText('提问时检索以上关键词并显示来源')
+  fireEvent.change(queryInput, { target: { value: 'Python 文档' } })
+  fireEvent.click(consentCheckbox)
+  expect(searchCheckbox.disabled).toBe(false)
+  fireEvent.click(searchCheckbox)
+  await waitFor(() => expect(options).toHaveBeenLastCalledWith(expect.objectContaining({ webSearch: true, searchQuery: 'Python 文档', searchConsent: true })))
+  fireEvent.change(queryInput, { target: { value: ' a ' } })
+  expect(searchCheckbox.disabled).toBe(true)
+  expect(searchCheckbox.checked).toBe(false)
+  await waitFor(() => expect(options).toHaveBeenLastCalledWith(expect.objectContaining({ webSearch: false, searchQuery: ' a ', searchConsent: true })))
+})

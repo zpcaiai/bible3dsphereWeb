@@ -59,7 +59,7 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
     return () => { current = false }
   }, [api, text, runtimeRevision])
   useEffect(() => {
-    options.current?.({ useMemory: memoryState === 'ready' && memory.enabled, webSearch: search, searchQuery: query, searchConsent, prepareSpeech: voice })
+    options.current?.({ useMemory: memoryState === 'ready' && memory.enabled, webSearch: search && searchConsent && query.trim().length >= 2, searchQuery: query, searchConsent, prepareSpeech: voice })
   }, [memoryState, memory.enabled, search, query, searchConsent, voice])
   async function action(run, memoryMutation = false) {
     if (pending) return
@@ -101,7 +101,7 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
       {exported && <pre aria-label={text('偏好导出', 'Preference export')}>{JSON.stringify(exported, null, 2)}</pre>}
     </fieldset>
     <fieldset disabled={pending}><legend>{text('联网检索', 'Web search')}</legend>
-      <input aria-label={text('公开检索关键词', 'Public search query')} maxLength={200} value={query} onChange={(e) => setQuery(e.target.value)} />
+      <input aria-label={text('公开检索关键词', 'Public search query')} maxLength={200} value={query} onChange={(e) => { const next = e.target.value; setQuery(next); if (next.trim().length < 2) setSearch(false) }} />
       <label><input type="checkbox" checked={searchConsent} onChange={(e) => { setSearchConsent(e.target.checked); if (!e.target.checked) setSearch(false) }} />{text('同意将以上公开关键词发送给检索服务；不包含私密叙述', 'Send only the public query above to the search provider; exclude private narratives')}</label>
       <label><input type="checkbox" checked={search} disabled={!searchConsent || query.trim().length < 2} onChange={(e) => setSearch(e.target.checked)} />{text('提问时检索以上关键词并显示来源', 'Search this query when asking and show sources')}</label>
     </fieldset>

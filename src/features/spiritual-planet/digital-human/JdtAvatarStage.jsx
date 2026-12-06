@@ -24,7 +24,7 @@ export default function JdtAvatarStage({ mouthRef, lang = 'zh' }) {
       if (!assetResponse.ok) throw new Error('Asset unavailable')
       const bytes = await assetResponse.arrayBuffer()
       if (bytes.byteLength !== manifest.bytes) throw new Error('Asset length mismatch')
-      const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
+      const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes))), (b) => b.toString(16).padStart(2, '0')).join('')
       if (digest !== manifest.sha256) throw new Error('Asset digest mismatch')
       const gltf = await new GLTFLoader().parseAsync(bytes, '')
       model = gltf.scene

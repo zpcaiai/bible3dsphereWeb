@@ -1,7 +1,7 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { webcrypto, createHash } from 'node:crypto'
-import { VISEMES, validatePcm, verifyLipSyncGlb, toMono16k } from '../digital-human/JdtLipSyncMedia'
+import { VISEMES, isPublicHttpsAssetUrl, loadReviewedModel, validatePcm, verifyLipSyncGlb, toMono16k } from '../digital-human/JdtLipSyncMedia'
 
 // Geometry-format fixture only, not an approved production avatar or vendor proof.
 export function geometryFixture({ zero = false, names = VISEMES } = {}) {
@@ -45,5 +45,37 @@ describe('Xiaodi same-audio media validation', () => {
       const preview = new ArrayBuffer(original.byteLength); new Uint8Array(preview).set(original)
       await expect(verifyLipSyncGlb(preview, asset(preview))).rejects.toThrow(/geometry/)
     } finally { Object.defineProperty(globalThis, 'crypto', { value: before, configurable: true }) }
+  })
+  it('enforces public HTTPS asset URL boundaries before fetch and verifies valid streamed GLB', async () => {
+    const beforeCrypto = globalThis.crypto, beforeFetch = globalThis.fetch
+    const fetchSpy = vi.fn()
+    Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true })
+    globalThis.fetch = fetchSpy
+    try {
+      const blocked = [
+        '', 'http://cdn.holiness.uk/xiaodi/model.glb', 'https://user:pass@cdn.holiness.uk/model.glb',
+        'https://localhost/model.glb', 'https://sub.localhost/model.glb', 'https://avatar.local/model.glb',
+        'https://avatar.internal/model.glb', 'https://127.0.0.1/model.glb', 'https://127.1/model.glb',
+        'https://0x7f.0.0.1/model.glb', 'https://10.0.0.8/model.glb', 'https://172.16.4.1/model.glb',
+        'https://192.168.1.9/model.glb', 'https://169.254.169.254/latest/meta-data', 'https://100.64.0.1/model.glb',
+        'https://[::1]/model.glb', 'https://[fe80::1]/model.glb', 'https://[fc00::1]/model.glb',
+        'https://cdn.holiness.uk:8443/model.glb', 'https://127.0.0.1\\@cdn.holiness.uk/model.glb',
+        'https://cdn.holiness.uk/model.glb#frag',
+      ]
+      for (const bad of blocked) {
+        expect(isPublicHttpsAssetUrl(bad)).toBe(false)
+        await expect(loadReviewedModel({ ...asset(geometryFixture()), modelUrl: bad })).rejects.toThrow(/public HTTPS asset/)
+      }
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(isPublicHttpsAssetUrl('https://cdn.holiness.uk/xiaodi/v1/model.glb')).toBe(true)
+      const bytes = geometryFixture()
+      fetchSpy.mockResolvedValueOnce(new Response(new Uint8Array(bytes), { status: 200 }))
+      const loaded = await loadReviewedModel({ ...asset(bytes), modelUrl: 'https://cdn.holiness.uk/xiaodi/v1/model.glb' })
+      expect(loaded.visemes).toEqual(VISEMES)
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(globalThis, 'crypto', { value: beforeCrypto, configurable: true })
+      globalThis.fetch = beforeFetch
+    }
   })
 })

@@ -338,4 +338,39 @@ describe('小迪 digital-human conversation', () => {
     expect(decode).not.toHaveBeenCalled()
     expect(screen.queryByLabelText('音频逐字对齐文本')).toBeNull()
   })
+
+  it('closing capabilities panel clears stale chat options for subsequent turns', async () => {
+    await start()
+    fetchMock.mockImplementation((url, init) => {
+      if (url.endsWith('/memory')) return json({ enabled: true, items: [{ id: 'm1', kind: 'language', value: '中文' }] })
+      if (url.endsWith('/runtime')) return json({ voice: { configured: true }, livekit: { configured: false } })
+      if (url.endsWith('/chat')) {
+        const body = JSON.parse(init.body)
+        turns.push(body)
+        return json(answer(`回复-${turns.length}`))
+      }
+      return json({ jdtConfigured: true })
+    })
+    fireEvent.click(screen.getByText('设置语音、记忆与工具'))
+    fireEvent.click(screen.getByText('语音、记忆与工具'))
+    await screen.findByText('标准音色已配置', { exact: false })
+    fireEvent.click(screen.getByLabelText('为新回答准备朗读（逐条核对确认）'))
+    fireEvent.change(screen.getByLabelText('公开检索关键词'), { target: { value: 'Python 教程' } })
+    fireEvent.click(screen.getByLabelText('同意将以上公开关键词发送给检索服务；不包含私密叙述'))
+    fireEvent.click(screen.getByLabelText('提问时检索以上关键词并显示来源'))
+
+    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '第一次提问' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    await screen.findByText('回复-1')
+    expect(turns[0]).toMatchObject({ useMemory: true, webSearch: true, searchQuery: 'Python 教程', searchConsent: true, prepareSpeech: true })
+
+    fireEvent.click(screen.getByText('设置语音、记忆与工具'))
+    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '关闭设置后第二次提问' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    await screen.findByText('回复-2')
+    expect(turns[1].prepareSpeech).toBeUndefined()
+    expect(turns[1].webSearch).toBeUndefined()
+    expect(turns[1].useMemory).toBeUndefined()
+    expect(turns[1].searchQuery).toBeUndefined()
+  })
 })

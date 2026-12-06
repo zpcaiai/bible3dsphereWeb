@@ -102,9 +102,65 @@ export async function verifyLipSyncGlb(bytes, asset) {
   return { sha256: hash, visemes: [...visemes] }
 }
 
+function isGlobalIpv4(host) {
+  const parts = host.split('.')
+  if (parts.length !== 4 || !parts.every((part) => /^\d+$/.test(part))) return false
+  const [a, b, c, d] = parts.map(Number)
+  if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return false
+  if (a === 100 && b >= 64 && b <= 127) return false
+  if (a === 169 && b === 254) return false
+  if (a === 172 && b >= 16 && b <= 31) return false
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return false
+  if (a === 192 && b === 88 && c === 99) return false
+  if (a === 192 && b === 168) return false
+  if (a === 198 && (b === 18 || b === 19)) return false
+  if (a === 198 && b === 51 && c === 100) return false
+  if (a === 203 && b === 0 && c === 113) return false
+  return true
+}
+
+function isGlobalIpv6(literal) {
+  const inner = literal.slice(1, -1)
+  if (!inner || inner.includes('%')) return false
+  const halves = inner.split('::')
+  if (halves.length > 2) return false
+  const parsePart = (part) => part ? part.split(':') : []
+  const left = parsePart(halves[0]), right = halves.length === 2 ? parsePart(halves[1]) : []
+  if (halves.length === 1 && left.length !== 8) return false
+  if (halves.length === 2 && left.length + right.length >= 8) return false
+  const groups = [...left, ...Array(8 - left.length - right.length).fill('0'), ...right]
+  if (!groups.every((g) => /^[0-9a-f]{1,4}$/i.test(g))) return false
+  const nums = groups.map((g) => parseInt(g, 16))
+  if ((nums[0] & 0xe000) !== 0x2000) return false
+  if (nums[0] === 0x2001 && (nums[1] === 0x0000 || nums[1] === 0x0db8 || (nums[1] === 0x0002 && nums[2] === 0x0000))) return false
+  if (nums[0] === 0x2002) return false
+  return true
+}
+
+export function isPublicHttpsAssetUrl(value) {
+  if (typeof value !== 'string' || !value || value.length > 2048 || value.includes('\\')) return false
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 32 || code === 127) return false
+  }
+  let url
+  try { url = new URL(value) } catch { return false }
+  if (url.protocol !== 'https:' || url.username || url.password || (url.port !== '' && url.port !== '443') || url.hash) return false
+  const host = url.hostname.toLowerCase().replace(/\.$/, '')
+  if (!host || host.includes('%') || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return false
+  if (host.startsWith('[') && host.endsWith(']')) return isGlobalIpv6(host)
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return isGlobalIpv4(host)
+  const labels = host.split('.')
+  if (labels.length < 2 || labels.some((label) => !label)) return false
+  const last = labels[labels.length - 1]
+  if (/^\d+$/.test(last) || last.startsWith('0x')) return false
+  return true
+}
+
 export async function loadReviewedModel(asset, signal) {
-  const url = new URL(asset?.modelUrl)
-  if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Avatar requires a public HTTPS asset')
+  if (!isPublicHttpsAssetUrl(asset?.modelUrl)) throw new Error('Avatar requires a public HTTPS asset')
+  const url = new URL(asset.modelUrl)
   const response = await fetch(url.href, { signal, cache: 'no-store', credentials: 'omit', redirect: 'error' })
   if (!response.ok || !response.body?.getReader) throw new Error('Avatar model unavailable')
   const reader = response.body.getReader(), chunks = []; let size = 0

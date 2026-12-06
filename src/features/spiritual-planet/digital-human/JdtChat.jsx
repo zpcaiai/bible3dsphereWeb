@@ -231,7 +231,7 @@ function JdtConversation({ user, onOpenSafety }) {
       <h2>{c.name}<span> {c.tagline}</span></h2>
       <p>{c.intro}</p>
       <p className="jdt-disclosure">{c.disclosure}</p>
-      {signedIn && <><button type="button" className="jdt-quiet" aria-expanded={features} onClick={() => { if (features) { voice.current?.reset(); setLipEnabled(false); setLipRuntime(null) } setFeatures((value) => !value) }}>{lang === 'en' ? 'Configure voice, memory and tools' : '设置语音、记忆与工具'}</button>
+      {signedIn && <><button type="button" className="jdt-quiet" aria-expanded={features} onClick={() => { if (features) { options.current = null; voice.current?.reset(); setLipEnabled(false); setLipRuntime(null) } setFeatures((value) => !value) }}>{lang === 'en' ? 'Configure voice, memory and tools' : '设置语音、记忆与工具'}</button>
         {features && <JdtCapabilitiesPanel lang={lang} onInvalidate={invalidateCapabilities} onAvatarRuntime={setLipRuntime} onOptions={(value) => { options.current = value }} />}</>}
       {onOpenSafety && <button type="button" className="jdt-quiet" onClick={onOpenSafety}>{c.safety} ↗</button>}
     </aside>

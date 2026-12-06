@@ -32,7 +32,7 @@
 | 优先级／交付项 | 需要开通或复用的账号／负责人 | 必须准备的配置或文件 | 实际操作与验收 |
 | --- | --- | --- | --- |
 | 1．数据库与后端绑定 | 已复用指定 Neon/PostgreSQL、现有 HF 后端 | HF Secret `JDT_DATABASE_URL` 已写入；全局 `DATABASE_URL` 保持原值 | 专用普通账号及只读目标预检已通过；待 PR 合并后核对实际 HF 进程及真实登录。无需重新提供数据库密码，不能将外部连接的 MATCH 当作 HF 运行验收。 |
-| 2．过期物理清理 | 复用现有调度平台，不需要另开AI账号；运维／数据库负责人 | 独立服务器密钥 `JDT_MAINTENANCE_DATABASE_URL`；调度任务名、时区、运行环境、告警接收位置 | 单独维护角色明确授予BYPASSRLS及目标表DELETE权限；每小时运行清理脚本，核对退出码、计数和失败告警，验证跨租户过期数据清理且未过期数据保留。不得把该DSN注入Web应用的DATABASE_URL。 |
+| 2．过期物理清理 | 复用 GitHub Actions 仓库内置工作流 `.github/workflows/xiaodi-expiry-cleanup.yml`；运维／数据库负责人 | 独立服务器／GitHub Actions Secret `JDT_MAINTENANCE_DATABASE_URL` | 单独维护角色明确授予BYPASSRLS及目标表DELETE权限；内置每小时工作流（`0 * * * *` 及手动 `workflow_dispatch`）调用脱敏 `purge_xiaodi_expired.py`，核对退出码、计数和失败告警，验证跨租户过期数据清理且未过期数据保留。未配置该 Secret 时定时运行仅输出告警、手动触发失败关闭；不得把该DSN注入Web应用的DATABASE_URL。 |
 | 3．原创合成音色 | 复用ElevenLabs工作区，确认Voice Design API与用途许可；音色权利负责人 | `ELEVENLABS_API_KEY`密钥位置；保存后的 `JDT_ELEVENLABS_VOICE_ID`、`JDT_ELEVENLABS_MODEL`、`JDT_VOICE_DISPLAY_NAME`、许可记录路径 | 按第一节生成候选→试听→保存原创声音→复制最终Voice ID→配置→真实合成和设备试听。历史403须先查权限；不假设某套餐必然解决，不自动购买。 |
 | 4．同音频精确口型服务 | Avatar SDK账号的LiveSpeak Pro试用／集成权限；MetaPerson项目持有人 | `DIGITAL_HUMAN_METAPERSON_CLIENT_ID`、`DIGITAL_HUMAN_METAPERSON_CLIENT_SECRET`；`DIGITAL_HUMAN_LIVESPEAK_EMBED_URL`、`DIGITAL_HUMAN_LIVESPEAK_ALLOWED_ORIGINS` | 按第二节B创建应用凭证，先用试用验证同一段原创中文音频、闭唇音和混读；服务端换临时token，永久Secret不得发前端。此路线无需Azure账号。 |
 | 5．正式人物与资产存储 | 可复用现有HTTPS/CDN；资产制作、权利与内容审核负责人 | 带14个所需viseme实际几何的正式GLB与肖像，固定版本HTTPS URL、SHA256；真实审核编号；`DIGITAL_HUMAN_ASSET_MANIFEST_JSON` | 启用visemes_15导出→检查资源内嵌和大小→设置网页Origin的CORS→核对模型摘要与映射→真实人工批准后填清单。现有jawOpen预览不能冒充正式口型模型。完整清单结构见第二节B。 |
@@ -282,6 +282,6 @@ PYTHONPATH=backend .venv/bin/python -m scripts.check_xiaodi_services --output /t
 
 部署仍复用既有身份、租户与 PostgreSQL：先按现有迁移流程核对 API 仓库的 `backend/migrations/0250_xiaodi_runtime.sql`。2026-12-03 已在本次指定的 Neon `bible3dspheredb/main/neondb` 提交并只读复核0250；这不证明 HF 正连接该库。其他目标须独立核对台账，不能重复套用该凭证或盲目重跑。应用连接保持普通角色，不能给 Web 请求 BYPASSRLS 权限。
 
-把 `backend/scripts/purge_xiaodi_expired.py` 接入既有调度系统，每小时运行一次；通过服务器密钥配置提供独立的 `JDT_MAINTENANCE_DATABASE_URL`。维护角色需明确的 BYPASSRLS 及目标表 DELETE 权限，脚本只输出计数。当前未创建生产调度；访问时清理不能替代长期不活跃账号的物理过期清理。偏好记忆需用户显式同意，仅保存非敏感偏好并在7天后到期，不保存整段对话。
+API 仓库现已内置每小时清理工作流 `.github/workflows/xiaodi-expiry-cleanup.yml`（`0 * * * *` 与手动 `workflow_dispatch`）及脱敏加固后的 `backend/scripts/purge_xiaodi_expired.py`（强制 `connect_timeout=10`，连接或权限异常时返回退出码 2 且不输出 DSN／主机名／原始异常正文）。运维只需在 GitHub Actions Secrets（或自有调度环境）配置独立的 `JDT_MAINTENANCE_DATABASE_URL`：维护角色需明确的 BYPASSRLS 及四张小迪表 DELETE 权限，脚本只输出计数。未注入该 Secret 前，定时调度仅输出未配置提示而不伪造成功，手动触发会显式失败关闭；访问时清理仍不能替代长期不活跃账号的物理过期清理。偏好记忆需用户显式同意，仅保存非敏感偏好并在7天后到期，不保存整段对话。
 
 正式上线前继续沿用内容／资产审核与发布流程。普通私有朗读确认不能批准信仰和敏感内容。本应用清空页面不等于供应商零保留；需按所选套餐的实际条款核对数据处理。
