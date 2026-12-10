@@ -209,7 +209,8 @@ function JdtConversation({ user, onOpenSafety }) {
     const visible = retry ? messages.map((m, index) => index === messages.length - 1 ? { ...m, failed: false } : m) : [...messages, { role: 'user', content: text }]
     const controller = new AbortController()
     requestRef.current = controller; sending.current = true
-    setMessages(visible); setInput(''); setBusy(true); setError(''); setFailedTurn(null)
+    if (!retry) setInput('')
+    setMessages(visible); setBusy(true); setError(''); setFailedTurn(null)
     let timedOut = false
     const timer = setTimeout(() => { timedOut = true; controller.abort() }, 35000)
     try {

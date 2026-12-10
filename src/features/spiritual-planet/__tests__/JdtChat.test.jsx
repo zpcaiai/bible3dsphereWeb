@@ -253,6 +253,49 @@ describe('小迪 digital-human conversation', () => {
     expect(turns[0].messages).toEqual([{ role: 'user', content: '重试问题' }])
   })
 
+  it('keeps a new draft through failed and successful retries of the previous text message', async () => {
+    await start()
+    let finishRetry
+    fetchMock.mockImplementation(async (_url, options) => {
+      turns.push(JSON.parse(options.body))
+      if (turns.length === 1) return json({ detail: '首次发送失败' }, 502)
+      if (turns.length === 2) return new Promise(resolve => { finishRetry = resolve })
+      return json(answer(turns.length === 3 ? '原问题的回覆' : '新问题的回覆'))
+    })
+    const field = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const draft = '  另一个问题'
+    const edited = draft + '\n补充内容😊  '
+    const submit = () => fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    const retry = async () => fireEvent.click(await screen.findByRole('button', { name: '重试这条消息' }))
+    fireEvent.change(field, { target: { value: '原问题' } })
+    submit()
+    await screen.findByText('首次发送失败')
+    fireEvent.change(field, { target: { value: draft } })
+
+    await retry()
+    expect.soft(field.value).toBe(draft)
+    fireEvent.change(field, { target: { value: edited } })
+    await act(async () => finishRetry(await json({ detail: '重试暂时失败' }, 502)))
+    await screen.findByText('重试暂时失败')
+    expect(field.value).toBe(edited)
+
+    await retry()
+    await screen.findByText('原问题的回覆')
+    expect(field.value).toBe(edited)
+    expect(screen.getAllByText('原问题')).toHaveLength(1)
+    expect(turns).toHaveLength(3)
+    expect(turns.slice(1)).toEqual([turns[0], turns[0]])
+
+    submit()
+    await screen.findByText('新问题的回覆')
+    expect(field.value).toBe('')
+    expect(turns[3].messages).toEqual([
+      { role: 'user', content: '原问题' },
+      { role: 'assistant', content: '原问题的回覆' },
+      { role: 'user', content: edited.trim() },
+    ])
+  })
+
   it('aborts and discards late replies when cleared', async () => {
     await start()
     let resolve
