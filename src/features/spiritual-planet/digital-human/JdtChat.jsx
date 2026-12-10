@@ -116,15 +116,15 @@ function JdtConversation({ user, onOpenSafety }) {
   }
 
   function interruptTurn() {
-    if (requestRef.current) {
-      requestRef.current.abort(); requestRef.current = null; sending.current = false; setBusy(false)
-      setMessages((previous) => previous.map((m, i) => i === previous.length - 1 && m.role === 'user' ? { ...m, failed: true } : m))
-    }
+    if (!requestRef.current) return
+    requestRef.current.abort(); requestRef.current = null; sending.current = false; setBusy(false)
+    setMessages((previous) => previous.map((m, i) => i === previous.length - 1 && m.role === 'user' ? { ...m, failed: true } : m))
     setFailedTurn(null); setError('')
   }
 
   function invalidateCapabilities() {
     interruptTurn(); voice.current?.reset()
+    setFailedTurn(null); setError('')
     setVoiceRevision((value) => value + 1)
     setMessages((previous) => previous.map((m) => ({ ...m, speechCandidate: null, playbackReviewed: false })))
   }
