@@ -141,7 +141,7 @@ function JdtConversation({ user, onOpenSafety }) {
         const addition = text.slice(0, Math.max(0, remaining)).replace(/[\uD800-\uDBFF]$/u, '')
         return addition ? draft + separator + addition : draft
       }),
-      onInterrupt: () => { setPlaybackError(''); interruptTurn() },
+      onInterrupt: () => setPlaybackError(''),
       onCaptureError: (caught) => setCaptureError(caught.message),
       onError: (caught) => setPlaybackError(caught.message), onMouth: (energy) => { mouth.current = energy }, onCue: setPlaybackCue })
     return voice.current

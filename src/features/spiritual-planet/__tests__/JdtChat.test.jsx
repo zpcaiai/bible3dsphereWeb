@@ -530,7 +530,7 @@ describe('小迪 digital-human conversation', () => {
     expect(screen.getAllByText('后一条消息')).toHaveLength(1)
   })
 
-  it('keeps a failed text turn retriable after sustained speech and voice cancellation', async () => {
+  it.each(['failed', 'pending'])('preserves a %s text turn after sustained speech', async (turn) => {
     let nextFrame
     class Context {
       async resume() {}
@@ -555,6 +555,8 @@ describe('小迪 digital-human conversation', () => {
     vi.stubGlobal('requestAnimationFrame', (callback) => { nextFrame = callback; return 1 })
     vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: stopTrack }] }) } })
     await start()
+    let finishText
+    let textSignal
     fetchMock.mockImplementation(async (url, options) => {
       if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
       if (url.endsWith('/runtime')) return json({})
@@ -562,6 +564,10 @@ describe('小迪 digital-human conversation', () => {
         headers: { 'Content-Type': 'application/json' },
       })
       turns.push(JSON.parse(options.body))
+      if (turn === 'pending') {
+        textSignal = options.signal
+        return new Promise(resolve => { finishText = resolve })
+      }
       return turns.length === 1 ? json({ detail: '上一条发送失败' }, 502) : json(answer('旧问题已经恢复'))
     })
     fireEvent.click(screen.getByText('设置语音、记忆与工具'))
@@ -569,20 +575,29 @@ describe('小迪 digital-human conversation', () => {
     const field = screen.getByRole('textbox', { name: '发给小迪的消息' })
     fireEvent.change(field, { target: { value: '旧问题' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
-    await screen.findByText('上一条发送失败')
+    if (turn === 'failed') await screen.findByText('上一条发送失败')
+    else await waitFor(() => expect(textSignal).toBeDefined())
 
     fireEvent.click(screen.getByRole('button', { name: '开始录音／监听打断' }))
     const finish = await screen.findByRole('button', { name: '结束录音' })
     act(() => { nextFrame(0); nextFrame(200) })
-    expect.soft(screen.queryByRole('button', { name: '重试这条消息' })).not.toBeNull()
+    if (turn === 'failed') {
+      expect.soft(screen.queryByRole('button', { name: '重试这条消息' })).not.toBeNull()
+    } else {
+      expect(textSignal.aborted).toBe(false)
+      await act(async () => finishText(await json(answer('原有文字请求完成'))))
+      await screen.findByText('原有文字请求完成')
+    }
     fireEvent.click(finish)
     await waitFor(() => expect(field.value).toBe('语音新稿'))
     expect(stopTrack).toHaveBeenCalledOnce()
-    fireEvent.click(screen.getByRole('button', { name: '取消语音' }))
+    if (turn === 'failed') fireEvent.click(screen.getByRole('button', { name: '取消语音' }))
     expect(turns).toHaveLength(1)
-    fireEvent.click(screen.getByRole('button', { name: '重试这条消息' }))
-    await screen.findByText('旧问题已经恢复')
-    expect(turns).toEqual([turns[0], turns[0]])
+    if (turn === 'failed') {
+      fireEvent.click(screen.getByRole('button', { name: '重试这条消息' }))
+      await screen.findByText('旧问题已经恢复')
+      expect(turns).toEqual([turns[0], turns[0]])
+    }
     expect(field.value).toBe('语音新稿')
   })
 
