@@ -35,6 +35,9 @@ jobs:
       - name: MissionBridge UI contract
         run: npx vitest run src/test/MissionBridgePanel.test.jsx
 
+      - name: Xiaodi bilingual Chrome playback error recovery
+        run: timeout --kill-after=5s 120s node scripts/check-xiaodi-playback-errors.mjs
+
   frontend-build:
     name: Frontend build
     runs-on: ubuntu-latest
