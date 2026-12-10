@@ -38,6 +38,9 @@ jobs:
       - name: Xiaodi bilingual Chrome playback error recovery
         run: timeout --kill-after=5s 120s node scripts/check-xiaodi-playback-errors.mjs
 
+      - name: Xiaodi bilingual Chrome recording controls
+        run: timeout --kill-after=5s 120s node scripts/check-xiaodi-playback-errors.mjs --recording
+
   frontend-build:
     name: Frontend build
     runs-on: ubuntu-latest
