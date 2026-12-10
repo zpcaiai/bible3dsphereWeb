@@ -2,6 +2,90 @@ import { describe, expect, it, vi } from 'vitest'
 import { RoomEvent } from 'livekit-client'
 import { LiveKitRealtimeSession, REALTIME_STATES } from '../digital-human/LiveKitRealtimeSession'
 
+async function continuousFixture(onFinalTranscript = vi.fn()) {
+  let handler
+  const events = new Map()
+  const room = {
+    on: (event, callback) => events.set(event, callback),
+    connect: vi.fn().mockResolvedValue(), disconnect: vi.fn().mockResolvedValue(),
+    registerTextStreamHandler: (_topic, next) => { handler = next }, unregisterTextStreamHandler: vi.fn(),
+    localParticipant: { identity: 'local-user', setMicrophoneEnabled: vi.fn().mockResolvedValue({ trackSid: 'mic-track' }) },
+  }
+  const session = new LiveKitRealtimeSession({ continuousTranscription: true, roomFactory: () => room, onFinalTranscript })
+  await session.connect('fixture-token', 'wss://unused.example.test')
+  await session.setMicrophoneEnabled(true)
+  const send = (id, readAll, identity = 'local-user', track = 'mic-track') => {
+    handler({ info: { id, attributes: { 'lk.transcription_final': 'true', 'lk.transcribed_track_id': track } }, readAll }, { identity })
+  }
+  return { session, room, events, send, onFinalTranscript }
+}
+
+describe('opt-in continuous transcription', () => {
+  it('delivers every final in arrival order without muting between clauses', async () => {
+    const fixture = await continuousFixture()
+    let finishFirst
+    const first = vi.fn(() => new Promise((resolve) => { finishFirst = resolve }))
+    fixture.send('one', first)
+    fixture.send('two', vi.fn().mockResolvedValue('今天我们一起学习新的知识。'))
+    await vi.waitFor(() => expect(first).toHaveBeenCalledWith({ maxSize: 16_000 }))
+    expect(fixture.onFinalTranscript).not.toHaveBeenCalled()
+    finishFirst('你好，')
+    await vi.waitFor(() => expect(fixture.onFinalTranscript.mock.calls.map(([text]) => text)).toEqual(['你好，', '今天我们一起学习新的知识。']))
+    expect(fixture.room.localParticipant.setMicrophoneEnabled.mock.calls).toEqual([[true]])
+    expect(fixture.session.getState()).toBe(REALTIME_STATES.LISTENING)
+  })
+
+  it('retains duplicate, sender and track guards for continuous finals', async () => {
+    const fixture = await continuousFixture()
+    fixture.send('wrong-track', vi.fn().mockResolvedValue('wrong'), 'local-user', 'other-track')
+    fixture.send('wrong-sender', vi.fn().mockResolvedValue('wrong'), 'other-user')
+    fixture.send('valid', vi.fn().mockResolvedValue('你好'))
+    fixture.send('valid', vi.fn().mockResolvedValue('duplicate'))
+    await vi.waitFor(() => expect(fixture.onFinalTranscript).toHaveBeenCalledTimes(1))
+    expect(fixture.onFinalTranscript).toHaveBeenCalledWith('你好')
+    expect(fixture.session.getState()).toBe(REALTIME_STATES.LISTENING)
+  })
+
+  it.each(['disconnect', 'turn', 'reconnect'])('discards delayed text after %s and releases the new capture queue', async (action) => {
+    const fixture = await continuousFixture()
+    let finishRead
+    const pending = vi.fn(() => new Promise((resolve) => { finishRead = resolve }))
+    fixture.send('old', pending)
+    await vi.waitFor(() => expect(pending).toHaveBeenCalled())
+    if (action === 'disconnect') await fixture.session.disconnect()
+    else if (action === 'turn') { await fixture.session.beginTurn(); fixture.session.finishTurn() }
+    else { fixture.events.get(RoomEvent.Reconnecting)(); fixture.events.get(RoomEvent.Reconnected)() }
+    if (action !== 'disconnect') {
+      await fixture.session.setMicrophoneEnabled(true)
+      fixture.send('fresh', vi.fn().mockResolvedValue('新的话'))
+      await vi.waitFor(() => expect(fixture.onFinalTranscript).toHaveBeenCalledWith('新的话'))
+    }
+    finishRead('已经撤销的旧话')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fixture.onFinalTranscript.mock.calls.map(([text]) => text)).not.toContain('已经撤销的旧话')
+  })
+
+  it('disconnects instead of accumulating more than sixteen pending final reads', async () => {
+    const fixture = await continuousFixture()
+    const finishes = []
+    for (let index = 0; index < 17; index += 1) {
+      fixture.send(`segment-${index}`, vi.fn(() => new Promise((resolve) => finishes.push(resolve))))
+    }
+    await vi.waitFor(() => expect(fixture.room.disconnect).toHaveBeenCalledTimes(1))
+    for (const finish of finishes) finish('stale')
+    expect(fixture.session.getState()).toBe(REALTIME_STATES.ERROR)
+    expect(fixture.onFinalTranscript).not.toHaveBeenCalled()
+  })
+
+  it('closes capture after a stream read failure without accepting later text', async () => {
+    const fixture = await continuousFixture()
+    fixture.send('failed', vi.fn().mockRejectedValue(new Error('stream failed')))
+    await vi.waitFor(() => expect(fixture.room.disconnect).toHaveBeenCalledTimes(1))
+    expect(fixture.session.getState()).toBe(REALTIME_STATES.ERROR)
+    expect(fixture.onFinalTranscript).not.toHaveBeenCalled()
+  })
+})
+
 describe('LiveKitRealtimeSession half-duplex policy', () => {
   it('blocks microphone activation while avatar speech is authoritative', async () => {
     const session = new LiveKitRealtimeSession()

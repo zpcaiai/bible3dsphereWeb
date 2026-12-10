@@ -6,7 +6,7 @@ export const REALTIME_STATES = Object.freeze({
 })
 
 export class LiveKitRealtimeSession {
-  constructor({ onStateChange = () => {}, onFinalTranscript = () => {}, roomFactory = (options) => new Room(options) } = {}) {
+  constructor({ onStateChange = () => {}, onFinalTranscript = () => {}, roomFactory = (options) => new Room(options), continuousTranscription = false } = {}) {
     this.onStateChange = onStateChange
     this.onFinalTranscript = onFinalTranscript
     this.state = REALTIME_STATES.DISCONNECTED
@@ -21,6 +21,9 @@ export class LiveKitRealtimeSession {
     this.connectionState = REALTIME_STATES.DISCONNECTED
     this.microphoneRevision = 0
     this.reconnectMute = null
+    this.continuousTranscription = continuousTranscription === true
+    this.continuousQueue = Promise.resolve()
+    this.pendingContinuousReads = 0
   }
 
   async connect(token, wsUrl) {
@@ -56,12 +59,16 @@ export class LiveKitRealtimeSession {
       const senderIdentity = participantInfo?.identity
       const localIdentity = room.localParticipant?.identity
       if (
-        !segmentId || this.seenSegments.has(segmentId) || this.transcriptInFlight || this.turnBlocked || this.avatarSpeaking ||
+        !segmentId || this.seenSegments.has(segmentId) || (!this.continuousTranscription && this.transcriptInFlight) || this.turnBlocked || this.avatarSpeaking ||
         this.state !== REALTIME_STATES.LISTENING || !trackSid || trackSid !== this.microphoneTrackSid ||
         (senderIdentity && localIdentity && senderIdentity !== localIdentity)
       ) { discard(); return }
       this.seenSegments.add(segmentId)
       if (this.seenSegments.size > 256) this.seenSegments.delete(this.seenSegments.values().next().value)
+      if (this.continuousTranscription) {
+        this.readContinuous(reader, room, this.microphoneRevision)
+        return
+      }
       this.transcriptInFlight = true
       const captureRevision = this.microphoneRevision
       const transcriptToken = {}
@@ -104,6 +111,37 @@ export class LiveKitRealtimeSession {
     }
   }
 
+  readContinuous(reader, room, revision) {
+    if (this.pendingContinuousReads >= 16) {
+      void this.failContinuous(room, revision)
+      return
+    }
+    this.pendingContinuousReads += 1
+    // Read streams immediately, then deliver them in arrival order. Attach a
+    // rejection handler now, even when an earlier stream is still incomplete.
+    const result = Promise.resolve().then(() => reader.readAll({ maxSize: 16_000 }))
+      .then((text) => ({ ok: true, text }), (error) => ({ ok: false, error }))
+    this.continuousQueue = this.continuousQueue.then(async () => {
+      const value = await result
+      if (this.room !== room || revision !== this.microphoneRevision || this.turnBlocked || this.avatarSpeaking || this.state !== REALTIME_STATES.LISTENING) return
+      if (!value.ok) throw value.error
+      const text = value.text.trim()
+      if (text) await this.onFinalTranscript(text)
+    }).catch(() => this.failContinuous(room, revision)).finally(() => {
+      this.pendingContinuousReads -= 1
+    })
+  }
+
+  async failContinuous(room, revision) {
+    if (this.room !== room || revision !== this.microphoneRevision) return
+    const closing = this.disconnect()
+    const failureRevision = this.microphoneRevision
+    const markError = () => {
+      if (!this.room && this.microphoneRevision === failureRevision) this.setState(REALTIME_STATES.ERROR)
+    }
+    await closing.then(markError, markError)
+  }
+
   async setMicrophoneEnabled(enabled) {
     if (!this.room) throw new Error('LiveKit room is not connected')
     if (enabled && (this.turnBlocked || this.avatarSpeaking || [REALTIME_STATES.AVATAR_SPEAKING, REALTIME_STATES.PROCESSING, REALTIME_STATES.CONNECTING, REALTIME_STATES.RECOVERING].includes(this.state))) {
@@ -111,6 +149,7 @@ export class LiveKitRealtimeSession {
     }
     const room = this.room
     const microphoneRevision = ++this.microphoneRevision
+    this.continuousQueue = Promise.resolve()
     if (enabled && this.reconnectMute) {
       await this.reconnectMute
       if (room !== this.room || microphoneRevision !== this.microphoneRevision || this.turnBlocked || this.avatarSpeaking) throw new Error('Microphone activation was cancelled')
@@ -167,6 +206,7 @@ export class LiveKitRealtimeSession {
     this.activeTranscript = null
     this.transcriptInFlight = false
     this.microphoneTrackSid = null
+    this.continuousQueue = Promise.resolve()
   }
 
   async disconnect() {
