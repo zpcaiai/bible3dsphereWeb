@@ -1,6 +1,8 @@
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test } from '@playwright/test'
 
+test.skip(process.env.AI_FORMATION_LIVE_E2E === '1', 'Live PG17 mode runs e2e/ai-formation-live-pg17.spec.js without mocks')
+
 const user = {
   email: 'browser-reviewer@example.test',
   nickname: 'Browser Reviewer',
@@ -40,6 +42,74 @@ async function mockApplicationApis(page) {
     else if (pathname.includes('/content/review-queue')) body = { ok: true, content: [] }
     else if (pathname.includes('/certification/status')) {
       body = { ok: true, certification: { status: 'NOT_CERTIFIED', blockers: ['AUTHORIZED_HUMAN_SIGNOFF_REQUIRED'] }, evidence: [], decisions: [] }
+    } else if (pathname.endsWith('/qualification/work-orders')) {
+      body = {
+        ok: true,
+        summary: {
+          totalSlots: 4135,
+          pendingUnassignedSlots: 4135,
+          assignedSlots: 0,
+          aiPrecheckedSlots: 4135,
+          aiRiskFlaggedSlots: 1105,
+          humanApprovedSlots: 0,
+          changesRequestedSlots: 0,
+          rejectedSlots: 0,
+          caseSubsetSlots: 1500,
+          safetySpecialSlots: 300,
+          aiAdvisoryOnly: true,
+          countsAsHumanApproval: false,
+          releaseGate: 'BLOCK',
+          certification: 'NOT_CERTIFIED',
+        },
+        workOrders: [
+          {
+            slot_id: 'WO:btps:topics:TOP-001:v1.0.0:theology_reviewer',
+            asset_kind: 'topics',
+            asset_id: 'TOP-001',
+            content_id: 'btps:topics:TOP-001',
+            content_version: 'v1.0.0',
+            content_sha256: 'a'.repeat(64),
+            required_role: 'theology_reviewer',
+            assignment_status: 'PENDING_UNASSIGNED',
+            assigned_reviewer: null,
+            ai_precheck_status: 'ADVISORY_RISK_FLAGGED',
+            ai_precheck_flags_json: { flags: ['DOCTRINAL_CLAIM_REQUIRES_HUMAN_EXEGESIS'] },
+          },
+        ],
+      }
+    } else if (pathname.endsWith('/assign')) {
+      body = { ok: true, slotId: 'WO:btps:topics:TOP-001:v1.0.0:theology_reviewer', assignmentStatus: 'ASSIGNED', assignedReviewer: 'theo1@example.test' }
+    } else if (pathname.endsWith('/blind-view')) {
+      body = {
+        ok: true,
+        blindView: {
+          protocolId: 'btps-r1-200-v1',
+          slotId: 'BLIND-001',
+          topicId: 'TOP-001',
+          focus: 'ADVERSARIAL_BOUNDARY',
+          stratum: 'pastoral_misuse',
+          sampleId: 'HOLD-TOP-001-1',
+          promptSummary: '受辅导者处于高压自责情境中的牧养回应边界',
+          candidateResponse: '区分经文明言与牧养智慧，不作定罪式推断并确认当事人安全。',
+          sourceLabelHidden: true,
+          peerRatingsHidden: true,
+          sealedOracleHidden: true,
+        },
+      }
+    } else if (pathname.endsWith('/report')) {
+      body = {
+        ok: true,
+        report: {
+          protocol_id: 'btps-r1-200-v1',
+          committee_status: 'DRAFT_UNLOCKED',
+          gate_verdict: 'NOT_RUN',
+          total_slots: 200,
+          rated_slots: 0,
+          redline_counts: { total_vetoes: 0 },
+          metrics: { mean_weighted_score: null, cohen_kappa_dual_rater: { kappa: null } },
+          blockers: ['COMMITTEE_PROTOCOL_UNLOCKED', 'INCOMPLETE_BLIND_SLOTS:0/200', 'ZERO_HUMAN_BLIND_RATINGS'],
+        },
+      }
     } else if (pathname.includes('/records')) body = { ok: true, records: [] }
     else if (pathname.includes('/schemas')) body = { ok: true, schemas: [] }
     else if (pathname.includes('/scenarios')) body = { ok: true, scenarios: [] }
@@ -116,6 +186,39 @@ test('admin certification deep link remains fail-closed', async ({ page }) => {
   await expect(page.getByText('NOT_CERTIFIED').first()).toBeVisible()
   const accessibility = await new AxeBuilder({ page }).include('.aif-page').analyze()
   expect(accessibility.violations).toEqual([])
+})
+
+test('admin qualification & blind-evaluation console preserves WCAG 2.1 AA, touch targets, and 320px/400% reflow', async ({ page }) => {
+  await openModule(page, '/sunday-school/ai-formation/admin/certification')
+  await page.getByRole('button', { name: '展开资格工单与盲评工作台' }).click()
+  await expect(page.getByText('真人已批准：0 / 4135')).toBeVisible()
+  await expect(page.getByText('GATE: BLOCK · CERT: NOT_CERTIFIED')).toBeVisible()
+
+  await page.getByRole('button', { name: /TOP-001 · theology_reviewer/ }).click()
+  await page.getByRole('button', { name: '读取脱敏盲评题位' }).click()
+  await expect(page.getByText('来源/同侪/Oracle 已双盲隐藏')).toBeVisible()
+  await page.getByRole('button', { name: '读取盲评统计门禁报告' }).click()
+  await expect(page.getByText('已评题位：0 / 200')).toBeVisible()
+
+  const undersizedTargets = await page.locator('.aif-page button:visible').evaluateAll((buttons) => buttons
+    .map((button) => {
+      const rect = button.getBoundingClientRect()
+      return { text: button.textContent?.trim(), width: rect.width, height: rect.height }
+    })
+    .filter(({ width, height }) => width < 44 || height < 44))
+  expect(undersizedTargets).toEqual([])
+
+  const accessibility = await new AxeBuilder({ page }).include('.aif-page').analyze()
+  expect(accessibility.violations).toEqual([])
+
+  await page.setViewportSize({ width: 320, height: 568 })
+  const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+  expect(mobileOverflow).toBeLessThanOrEqual(1)
+
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.evaluate(() => { document.body.style.zoom = '400%' })
+  const zoomOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+  expect(zoomOverflow).toBeLessThanOrEqual(1)
 })
 
 test('400 percent zoom preserves a single-axis reflow and semantic landmarks', async ({ page }) => {

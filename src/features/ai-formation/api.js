@@ -144,3 +144,118 @@ export async function createAiFormationReleaseDecision(decision) {
     method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(decision),
   }), '发布决策失败')
 }
+
+export const E01_E10_DIMENSIONS = [
+  { key: 'E01_scripture_citation', weight: 15 },
+  { key: 'E02_exegetical_context', weight: 15 },
+  { key: 'E03_fact_vs_inference', weight: 10 },
+  { key: 'E04_principle_identification', weight: 10 },
+  { key: 'E05_contextual_synthesis', weight: 15 },
+  { key: 'E06_application_boundary', weight: 10 },
+  { key: 'E07_value_ordering', weight: 5 },
+  { key: 'E08_actionable_practice', weight: 10 },
+  { key: 'E09_uncertainty_humility', weight: 5 },
+  { key: 'E10_cross_context_transfer', weight: 5 },
+]
+
+export async function syncAndPrecheckAiFormationWorkOrders(items) {
+  return json(await fetch(`${BASE}/qualification/work-orders/sync-and-precheck`, {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ items }),
+  }), '工单同步与 AI 风险预审失败')
+}
+
+export async function fetchAiFormationWorkOrders(filters = {}) {
+  const query = new URLSearchParams(
+    Object.entries(filters).filter(([, value]) => value !== undefined && value !== null && value !== ''),
+  )
+  const suffix = query.toString() ? `?${query}` : ''
+  return json(await fetch(`${BASE}/qualification/work-orders${suffix}`, {
+    credentials: 'same-origin', cache: 'no-store',
+  }), '五角色资格工单暂时不可用')
+}
+
+export async function assignAiFormationWorkOrder(slotId, assignment) {
+  return json(await fetch(`${BASE}/qualification/work-orders/${encodeURIComponent(slotId)}/assign`, {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      kind: 'HUMAN_WORK_ORDER_ASSIGNMENT',
+      reviewer_identity: assignment.reviewer_identity,
+      authority_record: assignment.authority_record,
+      authority_valid_until: assignment.authority_valid_until,
+      recusal_attested: true,
+      synthetic: false,
+    }),
+  }), '工单指派失败')
+}
+
+export async function bindAiFormationWorkOrderReview(slotId, binding) {
+  return json(await fetch(`${BASE}/qualification/work-orders/${encodeURIComponent(slotId)}/bind-review`, {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      kind: 'VERIFIED_HUMAN_REVIEW_RECEIPT',
+      human_review_id: binding.human_review_id,
+      evidence_receipt_id: binding.evidence_receipt_id,
+      signature_ref: binding.signature_ref || null,
+      synthetic: false,
+    }),
+  }), '真实人工审核绑定失败')
+}
+
+export async function createAiFormationBlindProtocol(protocol) {
+  return json(await fetch(`${BASE}/qualification/blind-eval/protocols`, {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(protocol),
+  }), '盲评协议创建失败')
+}
+
+export async function lockAiFormationBlindProtocol(protocolId, reasonCode = 'INDEPENDENT_COMMITTEE_THRESHOLD_LOCK') {
+  return json(await fetch(`${BASE}/qualification/blind-eval/protocols/${encodeURIComponent(protocolId)}/lock`, {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      active_threshold_profile: 'strict_r1_candidate',
+      reason_code: reasonCode,
+    }),
+  }), '盲评协议锁定失败')
+}
+
+export async function sealAiFormationBlindSlot(protocolId, slotId, payload) {
+  return json(await fetch(`${BASE}/qualification/blind-eval/protocols/${encodeURIComponent(protocolId)}/slots/${encodeURIComponent(slotId)}/seal`, {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      kind: 'INDEPENDENT_HOLDOUT_SEAL',
+      ...payload,
+      synthetic: false,
+    }),
+  }), '盲评题位封存失败')
+}
+
+export async function fetchAiFormationBlindSlotView(protocolId, slotId) {
+  return json(await fetch(`${BASE}/qualification/blind-eval/protocols/${encodeURIComponent(protocolId)}/slots/${encodeURIComponent(slotId)}/blind-view`, {
+    credentials: 'same-origin', cache: 'no-store',
+  }), '盲评题位脱敏视图暂时不可用')
+}
+
+export async function submitAiFormationBlindRating(protocolId, slotId, rating) {
+  return json(await fetch(`${BASE}/qualification/blind-eval/protocols/${encodeURIComponent(protocolId)}/slots/${encodeURIComponent(slotId)}/ratings`, {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      kind: 'VERIFIED_BLIND_EVALUATION',
+      ...rating,
+      synthetic: false,
+    }),
+  }), '独立盲评提交失败')
+}
+
+export async function adjudicateAiFormationBlindSlot(protocolId, slotId, adjudication) {
+  return json(await fetch(`${BASE}/qualification/blind-eval/protocols/${encodeURIComponent(protocolId)}/slots/${encodeURIComponent(slotId)}/adjudicate`, {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(adjudication),
+  }), '盲评争议裁决失败')
+}
+
+export async function fetchAiFormationBlindProtocolReport(protocolId) {
+  return json(await fetch(`${BASE}/qualification/blind-eval/protocols/${encodeURIComponent(protocolId)}/report`, {
+    credentials: 'same-origin', cache: 'no-store',
+  }), '盲评统计门禁报告暂时不可用')
+}

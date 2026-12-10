@@ -10,6 +10,7 @@ import {
   retireAiFormationContent,
   reviewAiFormationContent,
 } from './api'
+import QualificationWorkspacePanel from './QualificationWorkspacePanel'
 
 const HUMAN_GATES = new Set(['theology', 'pastoral_safety', 'child_safety', 'privacy_security', 'accessibility_manual', 'content_quality'])
 
@@ -168,6 +169,7 @@ export default function GovernanceWorkspace({ releaseGates, user }) {
         <div className="aif-data-actions"><button type="button" disabled={selected.content.review_status !== 'approved'} onClick={publish}>{i18nT('独立发布')}</button><button type="button" disabled={!selected.content.published_at || selected.content.retired_at} onClick={retire}>{i18nT('停用版本')}</button></div>
         <h3>{i18nT('审核历史')}</h3><ul>{selected.reviews.map((item) => <li key={item.id}>{item.reviewer_role} · {item.decision} · {item.reviewer_email}</li>)}</ul>
       </section>}
+      <QualificationWorkspacePanel />
       {message && <p className="aif-form-message" role="status">{message}</p>}
     </div>
   )
