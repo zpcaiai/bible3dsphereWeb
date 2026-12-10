@@ -76,7 +76,7 @@ export class JdtVoiceSession {
         const controller = new AbortController(); this.transcription = controller
         this.onState('TRANSCRIBING')
         try {
-          const result = await this.transcribe(blob, { signal: controller.signal, language: 'zh-CN', contentType: blob.type })
+          const result = await this.transcribe(blob, { signal: controller.signal, contentType: blob.type })
           if (controller.signal.aborted || revision !== this.captureRevision || this.disposed) return
           const text = String(result?.transcript || '').trim()
           if (!text) throw new Error('未识别到清晰语音，请重试或使用文字。')
