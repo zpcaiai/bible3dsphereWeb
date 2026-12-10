@@ -144,7 +144,7 @@ export class LiveKitRealtimeSession {
 
   async setMicrophoneEnabled(enabled) {
     if (!this.room) throw new Error('LiveKit room is not connected')
-    if (enabled && (this.turnBlocked || this.avatarSpeaking || [REALTIME_STATES.AVATAR_SPEAKING, REALTIME_STATES.PROCESSING, REALTIME_STATES.CONNECTING, REALTIME_STATES.RECOVERING].includes(this.state))) {
+    if (enabled && (this.connectionState !== REALTIME_STATES.IDLE || this.turnBlocked || this.avatarSpeaking || [REALTIME_STATES.AVATAR_SPEAKING, REALTIME_STATES.PROCESSING, REALTIME_STATES.CONNECTING, REALTIME_STATES.RECOVERING].includes(this.state))) {
       throw new Error('Half-duplex policy blocks microphone while a turn is in progress')
     }
     const room = this.room
@@ -168,7 +168,8 @@ export class LiveKitRealtimeSession {
         throw new Error('LiveKit microphone track was not published')
       }
     }
-    if (room === this.room) this.setState(enabled ? REALTIME_STATES.LISTENING : this.avatarSpeaking ? REALTIME_STATES.AVATAR_SPEAKING : this.turnBlocked ? REALTIME_STATES.PROCESSING : REALTIME_STATES.IDLE)
+    if (room !== this.room || microphoneRevision !== this.microphoneRevision) return
+    this.setState(enabled ? REALTIME_STATES.LISTENING : this.avatarSpeaking ? REALTIME_STATES.AVATAR_SPEAKING : this.turnBlocked ? REALTIME_STATES.PROCESSING : this.connectionState)
   }
 
   setAvatarSpeaking(speaking) {

@@ -87,6 +87,41 @@ describe('opt-in continuous transcription', () => {
 })
 
 describe('LiveKitRealtimeSession half-duplex policy', () => {
+  it.each([
+    [RoomEvent.Reconnecting, REALTIME_STATES.RECOVERING],
+    [RoomEvent.Disconnected, REALTIME_STATES.DISCONNECTED],
+  ])('keeps the room state after a delayed mute completes during %s', async (event, state) => {
+    const { session, room, events } = await continuousFixture()
+    let completeMute
+    const microphone = room.localParticipant.setMicrophoneEnabled
+    microphone.mockImplementationOnce(() => new Promise(resolve => { completeMute = resolve }))
+    const muting = session.setMicrophoneEnabled(false)
+
+    events.get(event)()
+    completeMute()
+    await muting
+
+    expect.soft(session.getState()).toBe(state)
+    await expect(session.setMicrophoneEnabled(true)).rejects.toThrow('Half-duplex')
+    expect(microphone.mock.calls.filter(([enabled]) => enabled)).toEqual([[true]])
+  })
+
+  it('keeps the room state when muting during recovery and waits for a new gesture', async () => {
+    const { session, room, events } = await continuousFixture()
+    const microphone = room.localParticipant.setMicrophoneEnabled
+    events.get(RoomEvent.Reconnecting)()
+    await session.setMicrophoneEnabled(false)
+    expect.soft(session.getState()).toBe(REALTIME_STATES.RECOVERING)
+    await expect(session.setMicrophoneEnabled(true)).rejects.toThrow('Half-duplex')
+    expect(microphone.mock.calls).toEqual([[true], [false], [false]])
+
+    events.get(RoomEvent.Reconnected)()
+    expect(session.getState()).toBe(REALTIME_STATES.IDLE)
+    expect(microphone).toHaveBeenLastCalledWith(false)
+    await session.setMicrophoneEnabled(true)
+    expect(session.getState()).toBe(REALTIME_STATES.LISTENING)
+  })
+
   it('blocks microphone activation while avatar speech is authoritative', async () => {
     const session = new LiveKitRealtimeSession()
     session.room = { localParticipant: { setMicrophoneEnabled: vi.fn().mockResolvedValue(), getTrackPublication: vi.fn() } }
