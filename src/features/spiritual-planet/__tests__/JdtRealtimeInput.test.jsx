@@ -80,6 +80,17 @@ it('separates English clauses without inserting spaces inside Chinese words', as
   expect(screen.getByLabelText('reviewed draft').value).toBe('Hello. Today we learn.')
 })
 
+it('preserves an edit batched in the same React turn as a final clause', async () => {
+  configuredFetch()
+  render(<DraftHarness initialText="旧草稿" />)
+  await act(async () => fireEvent.click(screen.getByText('开始实时转写')))
+  await act(async () => {
+    fireEvent.change(screen.getByLabelText('reviewed draft'), { target: { value: '手工修订：' } })
+    sessions.at(-1).options.onFinalTranscript('新语音')
+  })
+  expect(screen.getByLabelText('reviewed draft').value).toBe('手工修订：新语音')
+})
+
 it('stops capture at the input bound without splitting a surrogate pair', async () => {
   configuredFetch()
   render(<DraftHarness initialText={'字'.repeat(3999)} />)
