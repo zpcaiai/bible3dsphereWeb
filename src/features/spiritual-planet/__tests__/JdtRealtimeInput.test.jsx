@@ -3,12 +3,15 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import JdtRealtimeInput from '../digital-human/JdtRealtimeInput'
 
-const sessions = vi.hoisted(() => [])
+const { sessions, pendingConnect } = vi.hoisted(() => ({ sessions: [], pendingConnect: { promise: null } }))
 vi.mock('../digital-human/LiveKitRealtimeSession', () => ({
   LiveKitRealtimeSession: class {
     constructor(options) {
       this.options = options
-      this.connect = vi.fn(async () => options.onStateChange('IDLE'))
+      this.connect = vi.fn(async () => {
+        if (pendingConnect.promise) await pendingConnect.promise
+        options.onStateChange('IDLE')
+      })
       this.setMicrophoneEnabled = vi.fn(async () => options.onStateChange('LISTENING'))
       this.disconnect = vi.fn(async () => {})
       sessions.push(this)
@@ -26,7 +29,11 @@ function configuredFetch() {
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ token: 'fixture-token', url: 'wss://unused.example.test' }) })))
 }
 
-afterEach(() => { sessions.length = 0 })
+afterEach(() => {
+  sessions.length = 0
+  pendingConnect.promise = null
+  vi.useRealTimers()
+})
 
 afterEach(() => vi.unstubAllGlobals())
 it('does not request a room without audio consent and shows actual unconfigured failure', async () => {
@@ -52,6 +59,51 @@ it('aborts and discards an unconfirmed token when cleared or consent is withdraw
   expect(signal.aborted).toBe(true)
   await act(async () => { finish({ok:true,json:async () => ({token:'fixture-token',url:'wss://unused.example.test'})}) })
   expect(screen.getByText('DISCONNECTED')).toBeTruthy()
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('leaves connecting at the deadline even if the token response is still pending', async () => {
+  vi.useFakeTimers()
+  let finish
+  const fetch = vi.fn(() => new Promise((resolve) => { finish = resolve }))
+  vi.stubGlobal('fetch', fetch)
+  render(<JdtRealtimeInput consent revision={0} />)
+  fireEvent.click(screen.getByText('开始实时转写'))
+
+  await act(async () => vi.advanceTimersByTimeAsync(10_000))
+  expect(fetch.mock.calls[0][1].signal.aborted).toBe(true)
+  expect(screen.getByRole('status').textContent).toBe('DISCONNECTED')
+  expect(screen.getByRole('alert').textContent).toContain('可使用录音转写')
+  expect(screen.getByText('开始实时转写').disabled).toBe(false)
+
+  await act(async () => { finish({ ok: true, json: async () => ({ token: 'fixture-token', url: 'wss://unused.example.test' }) }) })
+  expect(sessions).toHaveLength(0)
+})
+
+it('disconnects a stalled room at the deadline and ignores the old connection after retrying', async () => {
+  vi.useFakeTimers()
+  configuredFetch()
+  let finish
+  pendingConnect.promise = new Promise((resolve) => { finish = resolve })
+  render(<JdtRealtimeInput consent revision={0} />)
+  await act(async () => fireEvent.click(screen.getByText('开始实时转写')))
+  const stalled = sessions.at(-1)
+  expect(stalled.connect).toHaveBeenCalledOnce()
+  expect(stalled.setMicrophoneEnabled).not.toHaveBeenCalled()
+
+  await act(async () => vi.advanceTimersByTimeAsync(10_000))
+  expect(stalled.disconnect).toHaveBeenCalledOnce()
+  expect(screen.getByRole('status').textContent).toBe('DISCONNECTED')
+  expect(screen.getByRole('alert').textContent).toContain('可使用录音转写')
+
+  pendingConnect.promise = null
+  await act(async () => fireEvent.click(screen.getByText('开始实时转写')))
+  const active = sessions.at(-1)
+  expect(active).not.toBe(stalled)
+  expect(active.setMicrophoneEnabled).toHaveBeenCalledWith(true)
+  await act(async () => { finish() })
+  expect(stalled.setMicrophoneEnabled).not.toHaveBeenCalled()
+  expect(screen.getByRole('status').textContent).toBe('LISTENING')
   expect(screen.queryByRole('alert')).toBeNull()
 })
 

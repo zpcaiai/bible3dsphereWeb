@@ -31,7 +31,12 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
     disconnect(); const current = epoch.current
     const allowed = () => epoch.current === current && controls.current.consent === true && !controls.current.blocked && controls.current.revision === revision
     const controller = new AbortController(); request.current = controller
-    const timer = setTimeout(() => controller.abort(), 10000)
+    const timeoutMessage = en ? 'Realtime timed out; use recorded input.' : '实时语音超时，可使用录音转写。'
+    const timer = setTimeout(() => {
+      if (epoch.current !== current) return
+      disconnect()
+      setError(timeoutMessage)
+    }, 10000)
     setError(''); setState('CONNECTING')
     try {
       const response = await fetch(`${API_BASE}/agent/jdt/livekit/token`, authFetchInit(getToken(), {
@@ -63,11 +68,14 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
       })
       session.current = connection
       await connection.connect(data.token, data.url)
-      if (controller.signal.aborted || !allowed()) { await connection.disconnect(); return }
+      if (!allowed()) {
+        if (session.current === connection) disconnect()
+        return
+      }
       await connection.setMicrophoneEnabled(true)
     } catch (caught) {
       if (epoch.current === current) {
-        disconnect(); setError(caught.name === 'AbortError' ? (en ? 'Realtime timed out; use recorded input.' : '实时语音超时，可使用录音转写。') : caught.message)
+        disconnect(); setError(caught.name === 'AbortError' ? timeoutMessage : caught.message)
       }
     } finally { clearTimeout(timer); if (request.current === controller) request.current = null }
   }
