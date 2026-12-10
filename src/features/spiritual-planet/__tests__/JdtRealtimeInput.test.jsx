@@ -1,6 +1,32 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
 import JdtRealtimeInput from '../digital-human/JdtRealtimeInput'
+
+const sessions = vi.hoisted(() => [])
+vi.mock('../digital-human/LiveKitRealtimeSession', () => ({
+  LiveKitRealtimeSession: class {
+    constructor(options) {
+      this.options = options
+      this.connect = vi.fn(async () => options.onStateChange('IDLE'))
+      this.setMicrophoneEnabled = vi.fn(async () => options.onStateChange('LISTENING'))
+      this.disconnect = vi.fn(async () => {})
+      sessions.push(this)
+    }
+  },
+}))
+
+function DraftHarness({ initialText = '', ...props }) {
+  const [draft, setDraft] = useState(initialText)
+  return <><textarea aria-label="reviewed draft" value={draft} onChange={(event) => setDraft(event.target.value)} />
+    <JdtRealtimeInput consent revision={0} {...props} draft={draft} onTranscript={setDraft} /></>
+}
+
+function configuredFetch() {
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ token: 'fixture-token', url: 'wss://unused.example.test' }) })))
+}
+
+afterEach(() => { sessions.length = 0 })
 
 afterEach(() => vi.unstubAllGlobals())
 it('does not request a room without audio consent and shows actual unconfigured failure', async () => {
@@ -27,4 +53,51 @@ it('aborts and discards an unconfirmed token when cleared or consent is withdraw
   await act(async () => { finish({ok:true,json:async () => ({token:'fixture-token',url:'wss://unused.example.test'})}) })
   expect(screen.getByText('DISCONNECTED')).toBeTruthy()
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('continues finalized clauses into the latest draft and preserves manual corrections', async () => {
+  configuredFetch()
+  render(<DraftHarness initialText="请解释：" />)
+  await act(async () => fireEvent.click(screen.getByText('开始实时转写')))
+  const session = sessions.at(-1)
+  expect(session.options.continuousTranscription).toBe(true)
+  await act(async () => session.options.onFinalTranscript('你好，'))
+  expect(screen.getByLabelText('reviewed draft').value).toBe('请解释：你好，')
+  fireEvent.change(screen.getByLabelText('reviewed draft'), { target: { value: '请解释：您好，' } })
+  await act(async () => {
+    session.options.onFinalTranscript('今天我们')
+    session.options.onStateChange('LISTENING')
+    session.options.onFinalTranscript('一起学习新的知识。')
+  })
+  expect(screen.getByLabelText('reviewed draft').value).toBe('请解释：您好，今天我们一起学习新的知识。')
+})
+
+it('separates English clauses without inserting spaces inside Chinese words', async () => {
+  configuredFetch()
+  render(<DraftHarness initialText="Hello." lang="en" />)
+  await act(async () => fireEvent.click(screen.getByText('Start realtime input')))
+  await act(async () => sessions.at(-1).options.onFinalTranscript('Today we learn.'))
+  expect(screen.getByLabelText('reviewed draft').value).toBe('Hello. Today we learn.')
+})
+
+it('stops capture at the input bound without splitting a surrogate pair', async () => {
+  configuredFetch()
+  render(<DraftHarness initialText={'字'.repeat(3999)} />)
+  await act(async () => fireEvent.click(screen.getByText('开始实时转写')))
+  const session = sessions.at(-1)
+  await act(async () => session.options.onFinalTranscript('🙂'))
+  expect(screen.getByLabelText('reviewed draft').value).toBe('字'.repeat(3999))
+  expect(session.disconnect).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('alert').textContent).toContain('长度')
+})
+
+it.each(['consent', 'blocked', 'revision'])('rejects late clauses after %s changes', async (field) => {
+  configuredFetch()
+  const { rerender } = render(<DraftHarness initialText="保留草稿" />)
+  await act(async () => fireEvent.click(screen.getByText('开始实时转写')))
+  const old = sessions.at(-1)
+  const props = field === 'consent' ? { consent: false } : field === 'blocked' ? { blocked: true } : { revision: 1 }
+  rerender(<DraftHarness initialText="保留草稿" {...props} />)
+  await act(async () => old.options.onFinalTranscript('旧房间的话'))
+  expect(screen.getByLabelText('reviewed draft').value).toBe('保留草稿')
 })

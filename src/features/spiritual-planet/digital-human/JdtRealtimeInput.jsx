@@ -3,9 +3,17 @@ import { API_BASE, authFetchInit, bearerHeaders } from '../../../api'
 import { getToken } from '../../../auth'
 import { LiveKitRealtimeSession } from './LiveKitRealtimeSession'
 
-export default function JdtRealtimeInput({ consent, blocked, revision, onTranscript, lang }) {
+export default function JdtRealtimeInput({ consent, blocked, revision, onTranscript, lang, draft = '' }) {
   const session = useRef(null), request = useRef(null), epoch = useRef(0), transcript = useRef(onTranscript)
   transcript.current = onTranscript
+  const controls = useRef({ consent, blocked, revision })
+  controls.current = { consent, blocked, revision }
+  // Reconcile changed parent drafts, including manual edits. Keep an optimistic
+  // projection between batched final callbacks until the parent acknowledges it.
+  const currentDraft = useRef({ prop: draft, value: draft, revision })
+  if (currentDraft.current.prop !== draft || currentDraft.current.revision !== revision) {
+    currentDraft.current = { prop: draft, value: draft, revision }
+  }
   const [state, setState] = useState('DISCONNECTED'), [error, setError] = useState('')
   const en = lang === 'en'
   function disconnect() {
@@ -21,6 +29,7 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
   async function start() {
     if (!consent || blocked) return
     disconnect(); const current = epoch.current
+    const allowed = () => epoch.current === current && controls.current.consent === true && !controls.current.blocked && controls.current.revision === revision
     const controller = new AbortController(); request.current = controller
     const timer = setTimeout(() => controller.abort(), 10000)
     setError(''); setState('CONNECTING')
@@ -30,16 +39,31 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
         body:JSON.stringify({audioConsent:true}), cache:'no-store',
       }))
       const data = await response.json()
-      if (controller.signal.aborted || epoch.current !== current) return
+      if (controller.signal.aborted || !allowed()) return
       if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'LiveKit unavailable')
       if (typeof data.token !== 'string' || typeof data.url !== 'string' || !data.url.startsWith('wss://')) throw new Error('Invalid realtime token response')
       const connection = new LiveKitRealtimeSession({
+        continuousTranscription: true,
         onStateChange: (next) => { if (epoch.current === current) setState(next) },
-        onFinalTranscript: (text) => { if (epoch.current === current) transcript.current?.(text.slice(0, 4000)) },
+        onFinalTranscript: (text) => {
+          if (!allowed()) return
+          const previous = currentDraft.current.value
+          const separator = /[A-Za-z0-9.!?;:,]$/.test(previous) && /^[A-Za-z0-9]/.test(text) ? ' ' : ''
+          const combined = previous + separator + text
+          let bounded = combined.slice(0, 4000)
+          const last = bounded.charCodeAt(bounded.length - 1)
+          if (last >= 0xD800 && last <= 0xDBFF) bounded = bounded.slice(0, -1)
+          currentDraft.current.value = bounded
+          transcript.current?.(bounded)
+          if (combined.length >= 4000) {
+            disconnect()
+            setError(en ? 'Transcription reached the input length limit; review the text.' : '转写已达到输入长度限制，请核对文字。')
+          }
+        },
       })
       session.current = connection
       await connection.connect(data.token, data.url)
-      if (controller.signal.aborted || epoch.current !== current) { await connection.disconnect(); return }
+      if (controller.signal.aborted || !allowed()) { await connection.disconnect(); return }
       await connection.setMicrophoneEnabled(true)
     } catch (caught) {
       if (epoch.current === current) {
@@ -48,7 +72,7 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
     } finally { clearTimeout(timer); if (request.current === controller) request.current = null }
   }
   return <div className="jdt-voice-controls"><p>{en ? 'LiveKit realtime transcription · half duplex · text review before sending' : 'LiveKit 实时转写 · 半双工 · 核对文字后发送'}</p>
-    <button type="button" disabled={!consent || blocked || ['CONNECTING','LISTENING','PROCESSING'].includes(state)} onClick={() => void start()}>{en ? 'Start realtime input' : '开始实时转写'}</button>
+    <button type="button" disabled={!consent || blocked || draft.length >= 4000 || ['CONNECTING','LISTENING','PROCESSING'].includes(state)} onClick={() => void start()}>{en ? 'Start realtime input' : '开始实时转写'}</button>
     <button type="button" onClick={disconnect}>{en ? 'Disconnect realtime' : '断开实时语音'}</button>
     <span role="status">{state}</span>{error && <p role="alert">{error}</p>}
   </div>
