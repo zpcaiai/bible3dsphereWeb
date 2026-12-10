@@ -408,6 +408,49 @@ describe('小迪 digital-human conversation', () => {
     expect(body).toEqual({ token:'a'.repeat(43), text:'一周可以分三次，每次学习一小时。', privatePlaybackConfirmed:true, withTiming:true })
   })
 
+  it('keeps the text failure and its retry when reviewed playback fails', async () => {
+    class Context {
+      async resume() {}
+      async close() {}
+    }
+    vi.stubGlobal('AudioContext', Context)
+    await start()
+    fetchMock.mockImplementation((url, init) => {
+      if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+      if (url.endsWith('/runtime')) return json({ voice: { configured: true } })
+      if (url.endsWith('/speech')) return json({ detail: '朗读请求失败' }, 502)
+      turns.push(JSON.parse(init.body))
+      if (turns.length === 1) return json({ ...answer(), speechCandidate: { available: true, token: 'a'.repeat(43) } })
+      if (turns.length === 2) return json({ detail: '文字请求失败' }, 502)
+      return json(answer('文字重试成功'))
+    })
+    fireEvent.click(screen.getByText('设置语音、记忆与工具'))
+    fireEvent.click(screen.getByText('语音、记忆与工具'))
+    await screen.findByText('标准音色已配置', { exact: false })
+    fireEvent.click(screen.getByLabelText('为新回答准备朗读（逐条核对确认）'))
+    await send('先准备一段回答')
+    fireEvent.click(screen.getByLabelText('我已核对本条回答，同意发送给语音服务私下朗读。'))
+    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '后一条消息' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    const chatNotice = (await screen.findByText('文字请求失败')).closest('[role="alert"]')
+    const retry = screen.getByRole('button', { name: '重试这条消息' })
+
+    fireEvent.click(screen.getByRole('button', { name: '朗读本条回答' }))
+    const playbackNotice = (await screen.findByText('朗读请求失败')).closest('[role="alert"]')
+    expect.soft(playbackNotice).not.toBe(chatNotice)
+    expect.soft(chatNotice.textContent).toContain('文字请求失败')
+    expect(retry.closest('[role="alert"]')).toBe(chatNotice)
+    expect(turns).toHaveLength(2)
+
+    fireEvent.click(screen.getByRole('button', { name: '取消语音' }))
+    expect.soft(screen.queryByText('朗读请求失败')).toBeNull()
+    expect.soft(screen.queryByText('文字请求失败')).not.toBeNull()
+    fireEvent.click(retry)
+    await screen.findByText('文字重试成功')
+    expect(turns[2]).toEqual(turns[1])
+    expect(screen.getAllByText('后一条消息')).toHaveLength(1)
+  })
+
   it('keeps a failed text turn retriable after sustained speech and voice cancellation', async () => {
     let nextFrame
     class Context {
