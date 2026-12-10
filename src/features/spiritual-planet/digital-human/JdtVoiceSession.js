@@ -24,8 +24,8 @@ export class SpeechActivity {
 
 export class JdtVoiceSession {
   constructor({ onState = () => {}, onTranscript = () => {}, onInterrupt = () => {},
-    onError = () => {}, onMouth = () => {}, onCue = () => {}, transcribe = transcribeAudioBlob } = {}) {
-    Object.assign(this, { onState, onTranscript, onInterrupt, onError, onMouth, onCue, transcribe })
+    onError = () => {}, onCaptureError = onError, onMouth = () => {}, onCue = () => {}, transcribe = transcribeAudioBlob } = {}) {
+    Object.assign(this, { onState, onTranscript, onInterrupt, onError, onCaptureError, onMouth, onCue, transcribe })
     this.captureRevision = 0; this.playRevision = 0; this.disposed = false
     this.activity = new SpeechActivity()
   }
@@ -130,7 +130,7 @@ export class JdtVoiceSession {
     this.releaseMic()
   }
 
-  failCapture(error) { this.cancelCapture(); this.onState('ERROR'); this.onError(error) }
+  failCapture(error) { this.cancelCapture(); this.onState('ERROR'); this.onCaptureError(error) }
 
   stopPlayback() {
     ++this.playRevision; this.playbackRequest?.abort(); this.playbackRequest = null

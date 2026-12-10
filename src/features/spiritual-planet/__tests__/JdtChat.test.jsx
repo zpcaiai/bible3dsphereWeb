@@ -40,6 +40,71 @@ async function send(text) {
 }
 
 describe('小迪 digital-human conversation', () => {
+  it.each([
+    ['in-flight edits', '手写草稿', '手写草稿加上补充', '新的语音内容', '手写草稿加上补充\n新的语音内容'],
+    ['existing newline', '手写草稿\n', '手写草稿\n', '新的语音内容', '手写草稿\n新的语音内容'],
+    ['character limit', '原'.repeat(3996), '原'.repeat(3996), '补充😊', '原'.repeat(3996) + '\n补充'],
+    ['no room for a transcript', '原'.repeat(3998), '原'.repeat(3998), '😊', '原'.repeat(3998)],
+  ])('preserves the draft on recording retry with %s', async (_case, original, latest, transcript, expected) => {
+    const microphoneStop = vi.fn()
+    class AudioContext {
+      resume() { return Promise.resolve() }
+      close() { return Promise.resolve() }
+      createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() } }
+      createAnalyser() { return { disconnect: vi.fn() } }
+    }
+    class Recorder {
+      static isTypeSupported() { return true }
+      mimeType = 'audio/webm;codecs=opus'
+      start() { this.state = 'recording' }
+      stop() {
+        this.state = 'inactive'
+        this.ondataavailable?.({ data: new Blob(['recording'], { type: this.mimeType }) })
+        void this.onstop?.()
+      }
+    }
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('AudioContext', AudioContext)
+    vi.stubGlobal('MediaRecorder', Recorder)
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: microphoneStop }] }) } })
+    await start()
+    const speechResponse = (data, status = 200) => ({
+      ok: status < 400, status, headers: new Headers({ 'content-type': 'application/json' }), json: async () => data,
+    })
+    const upload = vi.fn()
+      .mockResolvedValueOnce(speechResponse({ detail: '语音转写暂时失败' }, 502))
+    let resolveRetry
+    upload.mockImplementationOnce(() => new Promise(resolve => { resolveRetry = resolve }))
+    fetchMock.mockImplementation(async (url) => {
+      if (url.endsWith('/speech/transcribe')) return upload()
+      if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+      return json({})
+    })
+    fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+    fireEvent.click(screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。'))
+    const field = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    fireEvent.change(field, { target: { value: original } })
+
+    const startRecording = () => fireEvent.click(screen.getByRole('button', { name: '开始录音／监听打断' }))
+    const stopRecording = async () => fireEvent.click(await screen.findByRole('button', { name: '结束录音' }))
+    startRecording()
+    await stopRecording()
+    const failure = await screen.findByText('语音转写暂时失败')
+    expect(field.value).toBe(original)
+
+    startRecording()
+    await screen.findByRole('button', { name: '结束录音' })
+    expect.soft(document.body.contains(failure)).toBe(false)
+    await stopRecording()
+    await waitFor(() => expect(upload).toHaveBeenCalledTimes(2))
+    fireEvent.change(field, { target: { value: latest } })
+    await act(async () => resolveRetry(speechResponse({ transcript })))
+    expect(field.value).toBe(expected)
+    expect(microphoneStop).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls.some(([url]) => url.endsWith('/agent/chat'))).toBe(false)
+  })
+
   it.each(['original', 'normalized', 'invalid-original'])('uses the exact %s provider timestamp contract for visible playback cues', async (mode) => {
     await start()
     const bytes = new Uint8Array(128).fill(7)
