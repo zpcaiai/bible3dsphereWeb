@@ -408,6 +408,85 @@ describe('小迪 digital-human conversation', () => {
     expect(body).toEqual({ token:'a'.repeat(43), text:'一周可以分三次，每次学习一小时。', privatePlaybackConfirmed:true, withTiming:true })
   })
 
+  it.each(['recording first', 'playback first'])('keeps recording controls usable with %s', async (order) => {
+    class Context {
+      async resume() {}
+      async close() {}
+      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+      createAnalyser() { return { disconnect() {} } }
+    }
+    class Recorder {
+      static isTypeSupported() { return true }
+      mimeType = 'audio/webm'
+      start() { this.state = 'recording' }
+      stop() {
+        this.state = 'inactive'
+        this.ondataavailable?.({ data: new Blob(['recording'], { type: this.mimeType }) })
+        void this.onstop?.()
+      }
+    }
+    const stopTrack = vi.fn()
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('AudioContext', Context)
+    vi.stubGlobal('MediaRecorder', Recorder)
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: stopTrack }] }) } })
+    await start()
+    let finishPlayback, finishTranscription
+    const speech = vi.fn(() => new Promise(resolve => { finishPlayback = resolve }))
+    const transcribe = vi.fn(() => new Promise(resolve => { finishTranscription = resolve }))
+    fetchMock.mockImplementation((url) => {
+      if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+      if (url.endsWith('/runtime')) return json({ voice: { configured: true } })
+      if (url.endsWith('/speech')) return speech()
+      if (url.endsWith('/speech/transcribe')) return transcribe()
+      return json({ ...answer(), speechCandidate: { available: true, token: 'a'.repeat(43) } })
+    })
+    fireEvent.click(screen.getByText('设置语音、记忆与工具'))
+    fireEvent.click(screen.getByText('语音、记忆与工具'))
+    await screen.findByText('标准音色已配置', { exact: false })
+    fireEvent.click(screen.getByLabelText('为新回答准备朗读（逐条核对确认）'))
+    fireEvent.click(screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。'))
+    await send('准备一段回答')
+    fireEvent.click(screen.getByLabelText('我已核对本条回答，同意发送给语音服务私下朗读。'))
+    const read = () => screen.getByRole('button', { name: '朗读本条回答' })
+    const playbackFirst = order === 'playback first'
+    if (playbackFirst) {
+      fireEvent.click(read())
+      await waitFor(() => expect(speech).toHaveBeenCalledOnce())
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: '开始录音／监听打断' }))
+    await screen.findByRole('button', { name: '结束录音' })
+    if (playbackFirst) {
+      await act(async () => finishPlayback(await json({ detail: '旧的朗读请求失败' }, 502)))
+      await screen.findByText('旧的朗读请求失败')
+    } else {
+      expect.soft(read().disabled).toBe(true)
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: '结束录音' }))
+    await waitFor(() => expect(transcribe).toHaveBeenCalledOnce())
+    expect(stopTrack).toHaveBeenCalledOnce()
+    if (!playbackFirst) {
+      expect.soft(read().disabled).toBe(true)
+      expect(speech).not.toHaveBeenCalled()
+    }
+    await act(async () => finishTranscription(new Response(JSON.stringify({ transcript: '完整的录音草稿' }), {
+      headers: { 'Content-Type': 'application/json' },
+    })))
+    const field = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    await waitFor(() => expect(field.value).toBe('完整的录音草稿'))
+    if (!playbackFirst) {
+      expect(read().disabled).toBe(false)
+      fireEvent.click(read())
+      await waitFor(() => expect(speech).toHaveBeenCalledOnce())
+      await act(async () => finishPlayback(await json({ detail: '新的朗读请求失败' }, 502)))
+      await screen.findByText('新的朗读请求失败')
+      expect(field.value).toBe('完整的录音草稿')
+    }
+  })
+
   it('keeps the text failure and its retry when reviewed playback fails', async () => {
     class Context {
       async resume() {}

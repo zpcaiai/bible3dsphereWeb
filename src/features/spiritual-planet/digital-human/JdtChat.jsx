@@ -74,6 +74,9 @@ function JdtConversation({ user, onOpenSafety }) {
   const [failedTurn, setFailedTurn] = useState(null)
   const [features, setFeatures] = useState(false), [threeD, setThreeD] = useState(false)
   const [audioConsent, setAudioConsent] = useState(false), [voiceState, setVoiceState] = useState('IDLE')
+  const [captureState, setCaptureState] = useState('IDLE')
+  const captureBusy = ['MIC_REQUESTED', 'LISTENING', 'TRANSCRIBING'].includes(captureState)
+  const displayedVoiceState = captureBusy || voiceState === 'IDLE' ? captureState : voiceState
   const [inputMode, setInputMode] = useState('recording'), [voiceRevision, setVoiceRevision] = useState(0)
   const [playbackCue, setPlaybackCue] = useState(null)
   const [lipRuntime, setLipRuntime] = useState(null), [lipEnabled, setLipEnabled] = useState(false)
@@ -131,7 +134,7 @@ function JdtConversation({ user, onOpenSafety }) {
   }
 
   function voiceSession() {
-    if (!voice.current) voice.current = new JdtVoiceSession({ onState: setVoiceState,
+    if (!voice.current) voice.current = new JdtVoiceSession({ onState: setVoiceState, onCaptureState: setCaptureState,
       onTranscript: (text) => setInput((draft) => {
         const separator = draft && !/\s$/u.test(draft) ? '\n' : ''
         const remaining = DRAFT_LIMIT - draft.length - separator.length
@@ -145,7 +148,7 @@ function JdtConversation({ user, onOpenSafety }) {
   }
 
   function toggleRecording() {
-    if (voiceState === 'LISTENING') {
+    if (captureState === 'LISTENING') {
       voiceSession().stopCapture()
       return
     }
@@ -154,7 +157,7 @@ function JdtConversation({ user, onOpenSafety }) {
   }
 
   async function speak(message, index) {
-    if (!message.playbackReviewed || !message.speechCandidate?.available) return
+    if (captureBusy || !message.playbackReviewed || !message.speechCandidate?.available) return
     setPlaybackError('')
     const candidate = message.speechCandidate
     // The server grant is single-use and bound to this exact answer, owner, tenant and voice.
@@ -272,7 +275,7 @@ function JdtConversation({ user, onOpenSafety }) {
         {messages.map((m, index) => <article key={index} className={`jdt-message ${m.role}`}><small>{m.role === 'user' ? c.you : `${c.name} · ${c.draft}`}{m.failed ? ` · ${c.failed}` : ''}</small><p>{m.content}</p>
           {m.sources?.length > 0 && <ul className="jdt-sources">{m.sources.filter((s) => typeof s.url === 'string' && /^https:\/\/[^\s]+$/i.test(s.url)).map((source) => <li key={source.id}><a href={source.url} target="_blank" rel="noopener noreferrer">[{source.id}] {source.title}</a></li>)}</ul>}
           {m.searchState === 'NO_RESULTS' && <small>{lang === 'en' ? 'Search returned no sources.' : '本次检索未找到来源。'}</small>}
-          {m.speechCandidate?.available && <div className="jdt-playback"><label><input type="checkbox" checked={m.playbackReviewed} onChange={(e) => setMessages((previous) => previous.map((message, i) => i === index ? { ...message, playbackReviewed:e.target.checked } : message))} />{lang === 'en' ? 'I reviewed this answer; send it to the voice provider for private playback.' : '我已核对本条回答，同意发送给语音服务私下朗读。'}</label><button type="button" disabled={!m.playbackReviewed || busy} onClick={() => void speak(m, index)}>{lang === 'en' ? 'Read this answer' : '朗读本条回答'}</button></div>}
+          {m.speechCandidate?.available && <div className="jdt-playback"><label><input type="checkbox" checked={m.playbackReviewed} onChange={(e) => setMessages((previous) => previous.map((message, i) => i === index ? { ...message, playbackReviewed:e.target.checked } : message))} />{lang === 'en' ? 'I reviewed this answer; send it to the voice provider for private playback.' : '我已核对本条回答，同意发送给语音服务私下朗读。'}</label><button type="button" disabled={!m.playbackReviewed || busy || captureBusy} onClick={() => void speak(m, index)}>{lang === 'en' ? 'Read this answer' : '朗读本条回答'}</button></div>}
           {m.speechCandidate?.reviewState === 'INDEPENDENT_REVIEW_REQUIRED' && <small>{lang === 'en' ? 'Speech awaits independent content review.' : '朗读需独立人工内容审核。'}</small>}
         </article>)}
         {busy && <p className="jdt-thinking">{c.thinking}</p>}
@@ -291,12 +294,12 @@ function JdtConversation({ user, onOpenSafety }) {
           <label><input type="checkbox" checked={audioConsent} onChange={(e) => { setAudioConsent(e.target.checked); if (!e.target.checked) { voice.current?.reset(); setCaptureError('') } }} />{lang === 'en' ? 'Allow microphone recording and upload for transcription; review the text before sending.' : '同意麦克风录音并上传转写，识别后核对文字再发送。'}</label>
           <label>{lang === 'en' ? 'Voice input mode' : '语音输入方式'} <select value={inputMode} onChange={(e) => { voice.current?.reset(); setCaptureError(''); setVoiceRevision((value) => value + 1); setInputMode(e.target.value) }}><option value="recording">{lang === 'en' ? 'Recorded input / speech interruption' : '录音转写／说话打断'}</option><option value="livekit">{lang === 'en' ? 'LiveKit realtime (half duplex)' : 'LiveKit 实时（半双工）'}</option></select></label>
           {inputMode === 'livekit' && <Suspense fallback={null}><JdtRealtimeInput consent={consent && audioConsent} blocked={busy || ['SPEAKING','PREPARING_AUDIO','WAITING_FOR_TOUCH'].includes(voiceState)} revision={voiceRevision} lang={lang} draft={input} onTranscript={(text) => setInput(text)} /></Suspense>}
-          {inputMode === 'recording' && <button type="button" disabled={!consent || !audioConsent || !signedIn || ['MIC_REQUESTED','TRANSCRIBING'].includes(voiceState)} onClick={toggleRecording}>{lang === 'en' ? (voiceState === 'LISTENING' ? 'Finish recording' : 'Start recording / listen to interrupt') : (voiceState === 'LISTENING' ? '结束录音' : '开始录音／监听打断')}</button>}
+          {inputMode === 'recording' && <button type="button" disabled={!consent || !audioConsent || !signedIn || ['MIC_REQUESTED','TRANSCRIBING'].includes(captureState)} onClick={toggleRecording}>{lang === 'en' ? (captureState === 'LISTENING' ? 'Finish recording' : 'Start recording / listen to interrupt') : (captureState === 'LISTENING' ? '结束录音' : '开始录音／监听打断')}</button>}
           {captureError && <div className="jdt-notice" role="alert">{captureError}</div>}
           <button type="button" onClick={() => { voice.current?.interrupt(); interruptTurn(); setVoiceRevision((value) => value + 1) }}>{lang === 'en' ? 'Interrupt' : '打断'}</button>
           <button type="button" onClick={() => { voice.current?.reset(); setCaptureError(''); setPlaybackError(''); interruptTurn(); setVoiceRevision((value) => value + 1) }}>{lang === 'en' ? 'Cancel voice' : '取消语音'}</button>
           {voiceState === 'WAITING_FOR_TOUCH' && <p role="status">{lang === 'en' ? 'Tap the avatar to allow audio playback, or cancel.' : '请轻点人物播放声音，或取消本次朗读。'}</p>}
-          <span role="status">{({ IDLE:lang === 'en' ? 'Voice idle' : '语音空闲', MIC_REQUESTED:lang === 'en' ? 'Requesting microphone' : '正在申请麦克风', LISTENING:lang === 'en' ? 'Listening; sustained speech interrupts playback' : '正在录音；持续说话可打断朗读', TRANSCRIBING:lang === 'en' ? 'Transcribing' : '正在转写', PREPARING_AUDIO:lang === 'en' ? 'Preparing audio' : '正在生成语音', SPEAKING:lang === 'en' ? 'Speaking' : '正在朗读', ERROR:lang === 'en' ? 'Voice unavailable; use text' : '语音未完成，可使用文字' })[voiceState]}</span>
+          <span role="status">{({ IDLE:lang === 'en' ? 'Voice idle' : '语音空闲', MIC_REQUESTED:lang === 'en' ? 'Requesting microphone' : '正在申请麦克风', LISTENING:lang === 'en' ? 'Listening; sustained speech interrupts playback' : '正在录音；持续说话可打断朗读', TRANSCRIBING:lang === 'en' ? 'Transcribing' : '正在转写', PREPARING_AUDIO:lang === 'en' ? 'Preparing audio' : '正在生成语音', SPEAKING:lang === 'en' ? 'Speaking' : '正在朗读', ERROR:lang === 'en' ? 'Voice unavailable; use text' : '语音未完成，可使用文字' })[displayedVoiceState]}</span>
         </div>}
         <form onSubmit={(e) => { e.preventDefault(); void send() }}>
           <textarea aria-label={c.input} aria-describedby={privacyId} maxLength={DRAFT_LIMIT} rows={2} value={input} placeholder={c.placeholder}
