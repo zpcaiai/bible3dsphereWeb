@@ -15,6 +15,7 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
     currentDraft.current = { prop: draft, value: draft, revision }
   }
   const [state, setState] = useState('DISCONNECTED'), [error, setError] = useState('')
+  const canStart = consent && !blocked && draft.length < 4000 && !['CONNECTING', 'LISTENING', 'PROCESSING', 'RECOVERING'].includes(state)
   const en = lang === 'en'
   function disconnect() {
     ++epoch.current; request.current?.abort(); request.current = null
@@ -27,7 +28,7 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
     if (blocked) { disconnect() }
   }, [blocked])
   async function start() {
-    if (!consent || blocked) return
+    if (!canStart || session.current?.getState() === 'RECOVERING') return
     disconnect(); const current = epoch.current
     const allowed = () => epoch.current === current && controls.current.consent === true && !controls.current.blocked && controls.current.revision === revision
     const controller = new AbortController(); request.current = controller
@@ -80,7 +81,7 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
     } finally { clearTimeout(timer); if (request.current === controller) request.current = null }
   }
   return <div className="jdt-voice-controls"><p>{en ? 'LiveKit realtime transcription · half duplex · text review before sending' : 'LiveKit 实时转写 · 半双工 · 核对文字后发送'}</p>
-    <button type="button" disabled={!consent || blocked || draft.length >= 4000 || ['CONNECTING','LISTENING','PROCESSING'].includes(state)} onClick={() => void start()}>{en ? 'Start realtime input' : '开始实时转写'}</button>
+    <button type="button" disabled={!canStart} onClick={() => void start()}>{en ? 'Start realtime input' : '开始实时转写'}</button>
     <button type="button" onClick={disconnect}>{en ? 'Disconnect realtime' : '断开实时语音'}</button>
     <span role="status">{state}</span>{error && <p role="alert">{error}</p>}
   </div>

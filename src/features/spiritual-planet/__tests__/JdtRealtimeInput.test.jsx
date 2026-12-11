@@ -7,15 +7,20 @@ const { sessions, pendingConnect } = vi.hoisted(() => ({ sessions: [], pendingCo
 vi.mock('../digital-human/LiveKitRealtimeSession', () => ({
   LiveKitRealtimeSession: class {
     constructor(options) {
-      this.options = options
+      this.state = 'DISCONNECTED'
+      this.options = { ...options, onStateChange: (state) => {
+        this.state = state
+        options.onStateChange(state)
+      } }
       this.connect = vi.fn(async () => {
         if (pendingConnect.promise) await pendingConnect.promise
-        options.onStateChange('IDLE')
+        this.options.onStateChange('IDLE')
       })
-      this.setMicrophoneEnabled = vi.fn(async () => options.onStateChange('LISTENING'))
+      this.setMicrophoneEnabled = vi.fn(async () => this.options.onStateChange('LISTENING'))
       this.disconnect = vi.fn(async () => {})
       sessions.push(this)
     }
+    getState() { return this.state }
   },
 }))
 
@@ -105,6 +110,36 @@ it('disconnects a stalled room at the deadline and ignores the old connection af
   expect(stalled.setMicrophoneEnabled).not.toHaveBeenCalled()
   expect(screen.getByRole('status').textContent).toBe('LISTENING')
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('blocks duplicate room requests while reconnecting and allows an explicit disconnect', async () => {
+  configuredFetch()
+  render(<DraftHarness />)
+  const start = screen.getByRole('button', { name: '开始实时转写' })
+  const stop = screen.getByRole('button', { name: '断开实时语音' })
+  await act(async () => fireEvent.click(start))
+  const room = sessions.at(-1)
+
+  await act(async () => room.options.onStateChange('RECOVERING'))
+  expect.soft(start.disabled).toBe(true)
+  expect(stop.disabled).toBe(false)
+  await act(async () => room.options.onStateChange('IDLE'))
+  expect(start.disabled).toBe(false)
+  await act(async () => {
+    room.options.onStateChange('RECOVERING')
+    fireEvent.click(start)
+  })
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(room.disconnect).not.toHaveBeenCalled()
+  expect(screen.getByRole('status').textContent).toBe('RECOVERING')
+
+  fireEvent.click(stop)
+  expect(room.disconnect).toHaveBeenCalledOnce()
+  expect(screen.getByRole('status').textContent).toBe('DISCONNECTED')
+  await act(async () => fireEvent.click(start))
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(sessions.at(-1)).not.toBe(room)
+  expect(sessions.at(-1).setMicrophoneEnabled).toHaveBeenCalledWith(true)
 })
 
 it('continues finalized clauses into the latest draft and preserves manual corrections', async () => {
