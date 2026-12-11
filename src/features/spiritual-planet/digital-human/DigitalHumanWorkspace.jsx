@@ -103,6 +103,7 @@ export default function DigitalHumanWorkspace({
   const voiceNoticeId = useId()
   const micTransition = useRef(false)
   const micRequestRevision = useRef(0)
+  const micTokenRequest = useRef(null)
   const identityLookupRevision = useRef(0)
   const sessionId = useRef(makeId('session'))
   const turnInFlight = useRef(false)
@@ -203,10 +204,17 @@ export default function DigitalHumanWorkspace({
     }
   }, [loadAttempt, loadRuntime, t])
 
+  const cancelMicTokenRequest = useCallback(() => {
+    const controller = micTokenRequest.current
+    micTokenRequest.current = null
+    controller?.abort()
+  }, [])
+
   const resetConversation = useCallback((characterId) => {
     conversationGeneration.current += 1
     identityLookupRevision.current += 1
     micRequestRevision.current += 1
+    cancelMicTokenRequest()
     turnRequest.current?.abort()
     turnRequest.current = null
     turnInFlight.current = false
@@ -230,17 +238,18 @@ export default function DigitalHumanWorkspace({
     setBrowserVoiceState(isBrowserVoiceCaptureSupported() ? BROWSER_VOICE_STATES.IDLE : BROWSER_VOICE_STATES.DISCONNECTED)
     sessionId.current = makeId('session')
     setSessionRevision((value) => value + 1)
-  }, [stopPreviewPlayback])
+  }, [cancelMicTokenRequest, stopPreviewPlayback])
 
   useEffect(() => { resetConversation(initialCharacterId) }, [initialCharacterId, resetConversation])
 
   useEffect(() => () => {
     conversationGeneration.current += 1
+    cancelMicTokenRequest()
     turnRequest.current?.abort()
     browserVoiceAdapter.current?.disconnect()
     previewLoopRef.current?.stop()
     stopPreviewVoice.current?.()
-  }, [])
+  }, [cancelMicTokenRequest])
 
   const submitQuestion = useCallback(async (rawQuestion, retryOf = null) => {
     const text = rawQuestion.trim()
@@ -255,6 +264,7 @@ export default function DigitalHumanWorkspace({
     }
     turnInFlight.current = true
     micRequestRevision.current += 1
+    cancelMicTokenRequest()
     micTransition.current = false
     setIsMicPending(false)
     setIsTurnPending(true)
@@ -308,7 +318,7 @@ export default function DigitalHumanWorkspace({
         setIsTurnPending(false)
       }
     }
-  }, [selected, failedTurn, stopPreviewPlayback, t])
+  }, [selected, failedTurn, cancelMicTokenRequest, stopPreviewPlayback, t])
 
   submitRef.current = submitQuestion
 
@@ -511,8 +521,14 @@ export default function DigitalHumanWorkspace({
     setError('')
     try {
       if (realtimeState === REALTIME_STATES.DISCONNECTED || realtimeState === REALTIME_STATES.ERROR) {
-        const access = await createDigitalHumanLiveKitToken({ characterId: selected.id, sessionId: sessionId.current })
+        const controller = new AbortController()
+        micTokenRequest.current = controller
+        const access = await createDigitalHumanLiveKitToken(
+          { characterId: selected.id, sessionId: sessionId.current },
+          { signal: controller.signal },
+        )
         if (generation !== conversationGeneration.current || micRevision !== micRequestRevision.current) return
+        micTokenRequest.current = null
         await adapter.connect(access.token, access.url)
         if (generation !== conversationGeneration.current) { await adapter.disconnect(); return }
       }
@@ -528,6 +544,7 @@ export default function DigitalHumanWorkspace({
       setUiState(UI_STATES.ERROR)
     } finally {
       if (generation === conversationGeneration.current && micRevision === micRequestRevision.current) {
+        micTokenRequest.current = null
         micTransition.current = false
         setIsMicPending(false)
       }
