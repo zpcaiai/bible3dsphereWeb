@@ -435,18 +435,110 @@ describe('DigitalHumanWorkspace embedded character mode', () => {
 
   it('ignores an identity lookup that returns after the user selects another character', async () => {
     let finish
-    resolveDigitalHumanIdentity.mockImplementation(() => new Promise((resolve) => { finish = resolve }))
+    let signal
+    resolveDigitalHumanIdentity.mockImplementation((_payload, options) => new Promise((resolve) => {
+      signal = options?.signal
+      finish = resolve
+    }))
     getDigitalHumanCatalog.mockResolvedValue({ characters: [DAVID, { ...DAVID, id: 'paul', canonicalName: '保罗', englishName: 'Paul' }], contentVersion: '1.3.0' })
+    render(<DigitalHumanWorkspace initialCharacterId="david" showOperations={false} />)
+    const search = await screen.findByRole('textbox', { name: '搜索圣经人物' })
+    fireEvent.change(search, { target: { value: '保罗' } })
+    fireEvent.click(screen.getByRole('button', { name: '识别' }))
+    fireEvent.click(screen.getByRole('button', { name: /保罗.*Paul/ }))
+    await screen.findByRole('region', { name: '保罗数字人' })
+    expect.soft(signal?.aborted).toBe(true)
+    await act(async () => finish({ status: 'RESOLVED', characterId: 'david' }))
+    expect(screen.getByRole('region', { name: '保罗数字人' })).toBeTruthy()
+    expect(screen.queryByRole('region', { name: '大卫数字人' })).toBeNull()
+  })
+
+  it('keeps the current conversation and draft when an edited identity search returns late', async () => {
+    let finish
+    resolveDigitalHumanIdentity.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    createDigitalHumanTurn.mockResolvedValueOnce(envelope('继续当前会话'))
+    render(<DigitalHumanWorkspace initialCharacterId="david" showOperations={false} />)
+    const search = await screen.findByRole('textbox', { name: '搜索圣经人物' })
+    const composer = screen.getByRole('textbox', { name: '向当前圣经人物提问' })
+    fireEvent.change(composer, { target: { value: '上一个问题' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送并核验' }))
+    await screen.findByText('继续当前会话')
+    fireEvent.change(composer, { target: { value: '未发送的草稿' } })
+    fireEvent.change(search, { target: { value: '保罗' } })
+    fireEvent.click(screen.getByRole('button', { name: '识别' }))
+    fireEvent.change(search, { target: { value: '摩西' } })
+    expect.soft(resolveDigitalHumanIdentity.mock.calls[0][1]?.signal.aborted).toBe(true)
+    await act(async () => finish({ status: 'RESOLVED', characterId: 'david' }))
+    expect(screen.getByText('继续当前会话')).toBeTruthy()
+    expect(composer.value).toBe('未发送的草稿')
+  })
+
+  it('allows a new identity lookup to finish after a superseded lookup rejects', async () => {
+    const attempts = []
+    resolveDigitalHumanIdentity.mockImplementation((_payload, options) => new Promise((resolve, reject) => {
+      attempts.push({ signal: options?.signal, resolve, reject })
+    }))
+    getDigitalHumanCatalog.mockResolvedValue({
+      characters: [DAVID, { ...DAVID, id: 'paul', canonicalName: '保罗', englishName: 'Paul' }],
+      contentVersion: '1.3.0',
+    })
+    render(<DigitalHumanWorkspace initialCharacterId="david" showOperations={false} />)
+    fireEvent.change(await screen.findByRole('textbox', { name: '搜索圣经人物' }), { target: { value: '保罗' } })
+    const identify = screen.getByRole('button', { name: '识别' })
+    fireEvent.click(identify)
+    fireEvent.click(identify)
+    expect(attempts).toHaveLength(2)
+    expect.soft(attempts[0].signal?.aborted).toBe(true)
+    expect.soft(attempts[1].signal?.aborted).toBe(false)
+    await act(async () => attempts[0].reject(new Error('旧查询失败')))
+    expect(screen.queryByRole('alert')).toBeNull()
+    await act(async () => attempts[1].resolve({ status: 'RESOLVED', characterId: 'paul' }))
+    expect(screen.getByRole('region', { name: '保罗数字人' })).toBeTruthy()
+  })
+
+  it.each(['clear', 'unmount'])('aborts a pending identity lookup on workspace %s', async (action) => {
+    let signal
+    resolveDigitalHumanIdentity.mockImplementation((_payload, options) => new Promise(() => {
+      signal = options?.signal
+    }))
+    const { unmount } = render(<DigitalHumanWorkspace initialCharacterId="david" showOperations={false} />)
+    fireEvent.change(await screen.findByRole('textbox', { name: '搜索圣经人物' }), { target: { value: '大卫' } })
+    fireEvent.click(screen.getByRole('button', { name: '识别' }))
+    if (action === 'clear') fireEvent.click(screen.getByRole('button', { name: '清空本次会话' }))
+    else unmount()
+    expect(signal?.aborted).toBe(true)
+  })
+
+  it('removes ambiguity choices when the identity search changes', async () => {
+    resolveDigitalHumanIdentity.mockResolvedValueOnce({
+      status: 'AMBIGUOUS', candidates: [{ characterId: 'david', stableLabel: '大卫（犹大支派）' }],
+    })
     render(<DigitalHumanWorkspace initialCharacterId="david" showOperations={false} />)
     const search = await screen.findByRole('textbox', { name: '搜索圣经人物' })
     fireEvent.change(search, { target: { value: '大卫' } })
     fireEvent.click(screen.getByRole('button', { name: '识别' }))
-    fireEvent.change(search, { target: { value: '' } })
-    fireEvent.click(screen.getByRole('button', { name: /保罗.*Paul/ }))
-    await screen.findByRole('region', { name: '保罗数字人' })
-    await act(async () => finish({ status: 'RESOLVED', characterId: 'david' }))
-    expect(screen.getByRole('region', { name: '保罗数字人' })).toBeTruthy()
-    expect(screen.queryByRole('region', { name: '大卫数字人' })).toBeNull()
+    expect(await screen.findByRole('group', { name: '请选择具体人物' })).toBeTruthy()
+    fireEvent.change(search, { target: { value: '摩西' } })
+    expect(screen.queryByRole('group', { name: '请选择具体人物' })).toBeNull()
+  })
+
+  it('forwards identity lookup cancellation to the active fetch signal', async () => {
+    const { resolveDigitalHumanIdentity: requestIdentity } = await vi.importActual('../digital-human/api')
+    let complete
+    const fetchIdentity = vi.fn((_url, { signal }) => new Promise((resolve, reject) => {
+      complete = resolve
+      signal.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')), { once: true })
+    }))
+    vi.stubGlobal('fetch', fetchIdentity)
+    const controller = new AbortController()
+    const pending = requestIdentity({ surface: '大卫' }, { signal: controller.signal }).catch(error => error)
+    expect(fetchIdentity).toHaveBeenCalledWith(expect.stringMatching(/\/identity\/resolve$/), expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ surface: '大卫' }),
+    }))
+    controller.abort()
+    expect.soft(fetchIdentity.mock.calls[0][1].signal.aborted).toBe(true)
+    complete({ ok: true, json: async () => ({ status: 'RESOLVED', characterId: 'david' }) })
+    expect(await pending).toMatchObject({ name: 'AbortError' })
   })
 
   it('closing an error cannot unlock a still-speaking avatar', async () => {
