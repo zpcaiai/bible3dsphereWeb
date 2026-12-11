@@ -1,6 +1,7 @@
 import { Room, RoomEvent, Track } from 'livekit-client'
 
 const MAX_PENDING_TRANSCRIPT_READS = 16
+const TRANSCRIPTION_AGENT_READY_MS = 35_000
 
 async function readFinalText(reader, signal) {
   const encoder = new TextEncoder()
@@ -97,6 +98,41 @@ export class LiveKitRealtimeSession {
       await room.disconnect().catch(() => {})
       throw error
     }
+  }
+
+  async waitForTranscriptionAgent(signal) {
+    const room = this.room
+    if (!room) throw new Error('LiveKit room is not connected')
+    if (signal.aborted) throw signal.reason
+
+    return new Promise((resolve, reject) => {
+      const finish = (callback, error) => {
+        clearTimeout(timer)
+        room.off(RoomEvent.ParticipantConnected, check)
+        room.off(RoomEvent.ParticipantAttributesChanged, check)
+        room.off(RoomEvent.Disconnected, cancel)
+        signal.removeEventListener('abort', cancel)
+        callback(error)
+      }
+      const cancel = () => finish(reject, signal.reason ?? new DOMException('Realtime startup was cancelled', 'AbortError'))
+      const check = () => {
+        if (signal.aborted || this.room !== room) {
+          cancel()
+        } else if (Array.from(room.remoteParticipants.values()).some(participant =>
+          participant.isAgent && participant.attributes['lk.agent.state'] === 'listening'
+        )) {
+          finish(resolve)
+        }
+      }
+      const timer = setTimeout(() => {
+        finish(reject, new DOMException('The transcription agent did not become ready', 'TimeoutError'))
+      }, TRANSCRIPTION_AGENT_READY_MS)
+      room.on(RoomEvent.ParticipantConnected, check)
+      room.on(RoomEvent.ParticipantAttributesChanged, check)
+      room.on(RoomEvent.Disconnected, cancel)
+      signal.addEventListener('abort', cancel, { once: true })
+      check()
+    })
   }
 
   async readSingleTranscript(reader, room, revision) {

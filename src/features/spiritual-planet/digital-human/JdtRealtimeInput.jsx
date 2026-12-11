@@ -4,6 +4,7 @@ import { getToken } from '../../../auth'
 import { LiveKitRealtimeSession } from './LiveKitRealtimeSession'
 
 const DRAFT_LIMIT = 4000
+const REALTIME_STARTUP_MS = 10_000
 
 export default function JdtRealtimeInput({ consent, blocked, revision, onTranscript, lang, draft = '' }) {
   const session = useRef(null), request = useRef(null), epoch = useRef(0), transcript = useRef(onTranscript)
@@ -46,11 +47,12 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
       && !controls.current.blocked && controls.current.revision === revision && controls.current.hasDraftCapacity
     const controller = new AbortController(); request.current = controller
     const timeoutMessage = en ? 'Realtime timed out; use recorded input.' : '实时语音超时，可使用录音转写。'
-    const timer = setTimeout(() => {
+    const armStartupTimeout = () => setTimeout(() => {
       if (epoch.current !== current) return
       disconnect()
       setError(timeoutMessage)
-    }, 10000)
+    }, REALTIME_STARTUP_MS)
+    let timer = armStartupTimeout()
     setError(''); setState('CONNECTING')
     try {
       const response = await fetch(`${API_BASE}/agent/jdt/livekit/token`, authFetchInit(getToken(), {
@@ -65,7 +67,7 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
         continuousTranscription: true,
         onStateChange: (next) => {
           if (!allowed()) return
-          // Joining the room reaches IDLE before the browser publishes the microphone.
+          // The room can be joined before its transcription agent is listening.
           setState(request.current === controller && next === 'IDLE' ? 'CONNECTING' : next)
         },
         onFinalTranscript: (text) => {
@@ -85,15 +87,22 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
         },
       })
       session.current = connection
-      await connection.connect(data.token, data.url)
-      if (!allowed()) {
+      const stillActive = () => {
+        if (allowed()) return true
         if (session.current === connection) disconnect()
-        return
+        return false
       }
+      await connection.connect(data.token, data.url)
+      if (!stillActive()) return
+      clearTimeout(timer)
+      await connection.waitForTranscriptionAgent(controller.signal)
+      if (!stillActive()) return
+      timer = armStartupTimeout()
       await connection.setMicrophoneEnabled(true)
     } catch (caught) {
       if (epoch.current === current) {
-        disconnect(); setError(caught.name === 'AbortError' ? timeoutMessage : caught.message)
+        disconnect()
+        setError(['AbortError', 'TimeoutError'].includes(caught.name) ? timeoutMessage : caught.message)
       }
     } finally { clearTimeout(timer); if (request.current === controller) request.current = null }
   }

@@ -1,10 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
+import { RoomEvent } from 'livekit-client'
 import JdtRealtimeInput from '../digital-human/JdtRealtimeInput'
 
-const { sessions, pendingConnect, pendingMicrophone } = vi.hoisted(() => ({
-  sessions: [], pendingConnect: { promise: null }, pendingMicrophone: { promise: null },
+const { sessions, pendingConnect, pendingMicrophone, pendingAgent } = vi.hoisted(() => ({
+  sessions: [], pendingConnect: { promise: null }, pendingMicrophone: { promise: null }, pendingAgent: { promise: null },
 }))
 vi.mock('../digital-human/LiveKitRealtimeSession', () => ({
   LiveKitRealtimeSession: class {
@@ -17,6 +18,9 @@ vi.mock('../digital-human/LiveKitRealtimeSession', () => ({
       this.connect = vi.fn(async () => {
         if (pendingConnect.promise) await pendingConnect.promise
         this.options.onStateChange('IDLE')
+      })
+      this.waitForTranscriptionAgent = vi.fn(async () => {
+        if (pendingAgent.promise) await pendingAgent.promise
       })
       this.setMicrophoneEnabled = vi.fn(async () => {
         if (pendingMicrophone.promise) await pendingMicrophone.promise
@@ -43,6 +47,7 @@ afterEach(() => {
   sessions.length = 0
   pendingConnect.promise = null
   pendingMicrophone.promise = null
+  pendingAgent.promise = null
   vi.useRealTimers()
 })
 
@@ -148,6 +153,110 @@ it('keeps Start disabled while the connected room is still waiting for microphon
   expect(fetch).toHaveBeenCalledOnce()
   expect(room.disconnect).not.toHaveBeenCalled()
   expect(screen.getByRole('status').textContent).toBe('LISTENING')
+})
+
+it('waits beyond the room deadline for a cold transcription agent without opening the microphone', async () => {
+  vi.useFakeTimers()
+  configuredFetch()
+  let listening
+  pendingAgent.promise = new Promise(resolve => { listening = resolve })
+  render(<DraftHarness initialText="保留草稿" />)
+  await act(async () => fireEvent.click(screen.getByText('开始实时转写')))
+  const room = sessions.at(-1)
+  expect.soft(room.waitForTranscriptionAgent).toHaveBeenCalledWith(expect.any(AbortSignal))
+  expect.soft(room.setMicrophoneEnabled).not.toHaveBeenCalled()
+  await act(async () => vi.advanceTimersByTimeAsync(20_000))
+  expect.soft(screen.getByRole('status').textContent).toBe('CONNECTING')
+  expect.soft(room.disconnect).not.toHaveBeenCalled()
+  expect(screen.getByLabelText('reviewed draft').value).toBe('保留草稿')
+  await act(async () => listening())
+  expect(room.setMicrophoneEnabled).toHaveBeenCalledOnce()
+  expect(room.setMicrophoneEnabled).toHaveBeenCalledWith(true)
+  expect(screen.getByRole('status').textContent).toBe('LISTENING')
+})
+
+it('cancels an old worker wait on consent withdrawal before it can publish audio', async () => {
+  configuredFetch()
+  let listening
+  pendingAgent.promise = new Promise(resolve => { listening = resolve })
+  const { rerender } = render(<JdtRealtimeInput consent revision={0} />)
+  await act(async () => fireEvent.click(screen.getByText('开始实时转写')))
+  const room = sessions.at(-1)
+  const signal = room.waitForTranscriptionAgent.mock.calls[0]?.[0]
+  rerender(<JdtRealtimeInput consent={false} revision={1} />)
+  expect.soft(signal?.aborted).toBe(true)
+  await act(async () => listening())
+  expect(room.setMicrophoneEnabled).not.toHaveBeenCalled()
+  expect(screen.getByRole('status').textContent).toBe('DISCONNECTED')
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('offers recorded input when the transcription worker readiness times out', async () => {
+  configuredFetch()
+  let fail
+  pendingAgent.promise = new Promise((_resolve, reject) => { fail = reject })
+  void pendingAgent.promise.catch(() => {})
+  render(<DraftHarness lang="en" />)
+  await act(async () => fireEvent.click(screen.getByText('Start realtime input')))
+  const room = sessions.at(-1)
+  expect.soft(room.waitForTranscriptionAgent).toHaveBeenCalledOnce()
+  await act(async () => fail(new DOMException('Agent readiness expired', 'TimeoutError')))
+  expect(room.setMicrophoneEnabled).not.toHaveBeenCalled()
+  expect(room.disconnect).toHaveBeenCalledOnce()
+  expect(screen.getByRole('alert').textContent).toBe('Realtime timed out; use recorded input.')
+})
+
+async function actualAgentWait() {
+  const { LiveKitRealtimeSession } = await vi.importActual('../digital-human/LiveKitRealtimeSession')
+  const handlers = new Map()
+  const room = { remoteParticipants: new Map(),
+    on: (event, callback) => {
+      const set = handlers.get(event) || new Set()
+      set.add(callback)
+      handlers.set(event, set)
+    },
+    off: (event, callback) => handlers.get(event)?.delete(callback),
+  }
+  const session = new LiveKitRealtimeSession()
+  session.room = room
+  const publish = (event) => handlers.get(event)?.forEach(callback => callback())
+  return { session, room, handlers, publish }
+}
+
+it('uses LiveKit agent attributes and releases the readiness listeners on success', async () => {
+  const { session, room, handlers, publish } = await actualAgentWait()
+  const signal = new AbortController().signal
+  const ready = vi.fn()
+  const witness = session.waitForTranscriptionAgent(signal).then(ready)
+  room.remoteParticipants.set('observer', { isAgent: false, attributes: { 'lk.agent.state': 'listening' } })
+  publish(RoomEvent.ParticipantConnected)
+  await Promise.resolve()
+  expect(ready).not.toHaveBeenCalled()
+  const agent = { isAgent: true, attributes: { 'lk.agent.state': 'initializing' } }
+  room.remoteParticipants.set('agent', agent)
+  publish(RoomEvent.ParticipantConnected)
+  await Promise.resolve()
+  expect(ready).not.toHaveBeenCalled()
+  agent.attributes['lk.agent.state'] = 'listening'
+  publish(RoomEvent.ParticipantAttributesChanged)
+  await witness
+  expect(ready).toHaveBeenCalledOnce()
+  expect([...handlers.values()].every(set => set.size === 0)).toBe(true)
+})
+
+it.each(['abort', 'room close', 'deadline'])('releases LiveKit readiness listeners after %s', async (action) => {
+  vi.useFakeTimers()
+  const { session, handlers, publish } = await actualAgentWait()
+  const controller = new AbortController()
+  const assertClosed = expect(session.waitForTranscriptionAgent(controller.signal)).rejects.toMatchObject({
+    name: action === 'deadline' ? 'TimeoutError' : 'AbortError',
+  })
+  if (action === 'abort') controller.abort()
+  else if (action === 'room close') publish(RoomEvent.Disconnected)
+  else await vi.advanceTimersByTimeAsync(35_000)
+  await assertClosed
+  expect([...handlers.values()].every(set => set.size === 0)).toBe(true)
+  expect(vi.getTimerCount()).toBe(0)
 })
 
 it.each(['explicit stop', 'timeout'])('retires pending microphone permission after %s and lets a fresh start listen', async (action) => {
