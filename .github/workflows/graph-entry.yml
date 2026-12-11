@@ -511,3 +511,69 @@ jobs:
           path: ${{ runner.temp }}/native-regression/
           if-no-files-found: warn
           retention-days: 14
+
+  xiaodi-identity-browser:
+    name: Xiaodi identity cancellation in real Chrome
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/xiaodi-identity-hosted-browser-20261211'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: browser-fixture
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: dd3a14d7d931e2d7ccd44f2a882f65fababae7c9
+          path: identity-before
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 2f8b2158f1427912b8543f1cab3920fad4cc13b8
+          path: identity-after
+          persist-credentials: false
+      - name: Check runner capacity before dependencies
+        run: |
+          python3 - <<'PY'
+          import json, os, shutil, time
+          for index in range(2):
+              if index:
+                  time.sleep(10)
+              start = time.monotonic()
+              time.sleep(2)
+              observed = {"load1": os.getloadavg()[0], "cpus": os.cpu_count(),
+                          "freeBytes": shutil.disk_usage(".").free,
+                          "sampleSeconds": time.monotonic() - start}
+              print(json.dumps(observed), flush=True)
+              assert observed["load1"] <= min(32, 4 * observed["cpus"])
+              assert observed["freeBytes"] >= 2 * 1024**3 and observed["sampleSeconds"] <= 3
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: identity-after/package-lock.json
+      - name: Install unchanged locked dependencies
+        run: |
+          cmp identity-before/package-lock.json identity-after/package-lock.json
+          npm ci --prefix identity-after
+          ln -s "$PWD/identity-after/node_modules" identity-before/node_modules
+      - name: Observe stale response and verify actual cancellation
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/identity-browser"
+          mkdir -p "$output"
+          chrome=$(google-chrome --version)
+          printf '%s\n' "$chrome" > "$output/chrome.txt"
+          sha256sum browser-fixture/scripts/check-workspace-identity-browser.mjs > "$output/fixture.sha256"
+          timeout --kill-after=5s 95s node browser-fixture/scripts/check-workspace-identity-browser.mjs "$PWD/identity-before" dd3a14d7d931e2d7ccd44f2a882f65fababae7c9 baseline | tee "$output/baseline.log"
+          timeout --kill-after=5s 95s node browser-fixture/scripts/check-workspace-identity-browser.mjs "$PWD/identity-after" 2f8b2158f1427912b8543f1cab3920fad4cc13b8 candidate | tee "$output/candidate.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xiaodi-identity-browser-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/identity-browser/
+          if-no-files-found: warn
+          retention-days: 14
