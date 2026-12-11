@@ -69,6 +69,7 @@ describe('DigitalHumanWorkspace embedded character mode', () => {
 
   afterEach(() => {
     cleanup()
+    vi.useRealTimers()
     vi.clearAllMocks()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
@@ -508,6 +509,8 @@ describe('DigitalHumanWorkspace embedded character mode', () => {
     expect(stage.dataset.speaking).toBe('false')
     expect(stage.dataset.viseme).toBe('REST')
 
+    // Drive the adapter's interval explicitly while UI waits still use real timers.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     fireEvent.change(input, { target: { value: '诗篇二十三篇说什么？' } })
     fireEvent.click(screen.getByRole('button', { name: '发送并核验' }))
 
@@ -516,6 +519,7 @@ describe('DigitalHumanWorkspace embedded character mode', () => {
     expect(utterances[0].text).toBe('牧者主说大爱。')
     expect(stage.dataset.speaking).toBe('true')
     expect(stage.dataset.viseme).toBe('BILABIAL')
+    expect(stage.dataset.eyeBlinking).toBe('false')
     expect(Number(stage.dataset.gazeX)).not.toBe(0)
 
     // Half-duplex: browser voice button, replay button, and text form submission are blocked during speech.
@@ -532,7 +536,7 @@ describe('DigitalHumanWorkspace embedded character mode', () => {
     })
     expect(stage.dataset.viseme).toBe('ROUNDED')
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 120))
+      vi.advanceTimersByTime(120)
       utterances[0].onboundary?.({ charIndex: 4 })
     })
     expect(stage.dataset.viseme).toBe('OPEN')
@@ -569,16 +573,18 @@ describe('DigitalHumanWorkspace embedded character mode', () => {
     expect(stage.dataset.speaking).toBe('false')
     expect(stage.dataset.viseme).toBe('REST')
 
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     fireEvent.click(previewBtn)
     expect(globalThis.speechSynthesis.speak).toHaveBeenCalledTimes(1)
     expect(globalThis.speechSynthesis.speak.mock.calls[0][0].text).toBe(
       '这是默认预览音色，只用于确认声音播放功能，不代表任何圣经人物的真实声音。',
     )
     expect(stage.dataset.speaking).toBe('true')
+    expect(stage.dataset.eyeBlinking).toBe('false')
     expect(Number(stage.dataset.gazeX)).not.toBe(0)
 
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 120))
+      vi.advanceTimersByTime(120)
     })
     expect(stage.dataset.eyeBlinking).toBe('true')
 
