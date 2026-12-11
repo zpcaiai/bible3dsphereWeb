@@ -511,3 +511,35 @@ jobs:
           path: ${{ runner.temp }}/native-regression/
           if-no-files-found: warn
           retention-days: 14
+
+  xiaodi-cold-receipt-oracle:
+    name: Xiaodi cold RTC receipt unit tests
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/xiaodi-livekit-receipt-tests-20261211'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify receipt classification without a LiveKit connection
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, shutil
+          assert os.getloadavg()[0] < 64
+          assert shutil.disk_usage(".").free >= 512 * 1024**2
+          PY
+          output="$RUNNER_TEMP/xiaodi-receipt-test"
+          mkdir -p "$output"
+          git rev-parse HEAD > "$output/head"
+          sha256sum scripts/rtc-qualification/verify-room.py scripts/rtc-qualification/test_verify_room.py > "$output/sources.sha256"
+          python3 -m unittest discover -s scripts/rtc-qualification -p test_verify_room.py -v 2>&1 | tee "$output/tests.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xiaodi-cold-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/xiaodi-receipt-test/
+          if-no-files-found: warn
+          retention-days: 14
