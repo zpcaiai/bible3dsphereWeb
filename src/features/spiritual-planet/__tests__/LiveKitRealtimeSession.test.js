@@ -23,12 +23,16 @@ function roomFixture() {
   return { room, events, send, sendStream, sendInterim }
 }
 
-async function continuousFixture(onFinalTranscript = vi.fn()) {
+async function connectedFixture(onFinalTranscript, continuousTranscription) {
   const fixture = roomFixture()
-  const session = new LiveKitRealtimeSession({ continuousTranscription: true, roomFactory: () => fixture.room, onFinalTranscript })
+  const session = new LiveKitRealtimeSession({ continuousTranscription, roomFactory: () => fixture.room, onFinalTranscript })
   await session.connect('fixture-token', 'wss://unused.example.test')
   await session.setMicrophoneEnabled(true)
   return { ...fixture, session, onFinalTranscript }
+}
+
+function continuousFixture(onFinalTranscript = vi.fn()) {
+  return connectedFixture(onFinalTranscript, true)
 }
 
 describe('opt-in continuous transcription', () => {
@@ -231,6 +235,100 @@ describe('opt-in continuous transcription', () => {
 })
 
 describe('LiveKitRealtimeSession half-duplex policy', () => {
+  it('rejects a single-turn final arriving while an explicit mute is pending', async () => {
+    const fixture = await connectedFixture(vi.fn(), false)
+    const microphone = fixture.room.localParticipant.setMicrophoneEnabled
+    let finishMute
+    microphone.mockImplementationOnce(() => new Promise(resolve => { finishMute = resolve }))
+    const muting = fixture.session.setMicrophoneEnabled(false)
+    const late = vi.fn().mockResolvedValue('停麦后的旧音轨文字')
+    fixture.send('late-single', late)
+    await vi.waitFor(() => expect(late).toHaveBeenCalledOnce())
+    await new Promise(resolve => setTimeout(resolve, 0))
+    finishMute()
+    await muting
+    expect(fixture.onFinalTranscript).not.toHaveBeenCalled()
+    expect(microphone.mock.calls).toEqual([[true], [false]])
+  })
+
+  it.each(['mute', 'manual turn', 'recovery'])('cancels a pending single-turn final on %s', async (transition) => {
+    const fixture = await connectedFixture(vi.fn(), false)
+    let finishRead
+    const pending = vi.fn(() => new Promise(resolve => { finishRead = resolve }))
+    fixture.send('retired-single', pending)
+    await vi.waitFor(() => expect(pending).toHaveBeenCalledOnce())
+    const signal = pending.mock.calls[0][0].signal
+
+    if (transition === 'mute') await fixture.session.setMicrophoneEnabled(false)
+    if (transition === 'manual turn') {
+      await fixture.session.beginTurn()
+      fixture.session.finishTurn()
+    }
+    if (transition === 'recovery') {
+      fixture.events.get(RoomEvent.Reconnecting)()
+      fixture.events.get(RoomEvent.Reconnected)()
+    }
+    await fixture.session.setMicrophoneEnabled(true)
+    fixture.send('fresh-single', vi.fn().mockResolvedValue('当前收音'))
+
+    try {
+      expect.soft(signal?.aborted).toBe(true)
+      await vi.waitFor(() => expect(fixture.onFinalTranscript).toHaveBeenCalledWith('当前收音'))
+    } finally {
+      finishRead('旧收音')
+    }
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(fixture.onFinalTranscript.mock.calls).toEqual([['当前收音']])
+    expect(fixture.session.getState()).toBe(REALTIME_STATES.IDLE)
+    expect(fixture.room.disconnect).not.toHaveBeenCalled()
+  })
+
+  it('keeps a replacement room processing when the previous single-turn callback finishes', async () => {
+    const finish = new Map()
+    const onFinalTranscript = vi.fn(text => new Promise(resolve => finish.set(text, resolve)))
+    const fixture = await connectedFixture(onFinalTranscript, false)
+    fixture.send('same-id', vi.fn().mockResolvedValue('旧问答'))
+    await vi.waitFor(() => expect(finish.has('旧问答')).toBe(true))
+
+    const replacement = roomFixture()
+    fixture.session.roomFactory = () => replacement.room
+    await fixture.session.connect('replacement-token', 'wss://unused.example.test')
+    await fixture.session.setMicrophoneEnabled(true)
+    replacement.send('same-id', vi.fn().mockResolvedValue('新问答'))
+    await vi.waitFor(() => expect(finish.has('新问答')).toBe(true))
+    expect(fixture.session.getState()).toBe(REALTIME_STATES.PROCESSING)
+
+    finish.get('旧问答')()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect.soft(fixture.session.getState()).toBe(REALTIME_STATES.PROCESSING)
+    finish.get('新问答')()
+    await vi.waitFor(() => expect(fixture.session.getState()).toBe(REALTIME_STATES.IDLE))
+  })
+
+  it.each([1000, 1001])('enforces the streamed byte limit for a single-turn final with %i ASCII bytes', async (asciiBytes) => {
+    const fixture = await connectedFixture(vi.fn(), false)
+    const chunks = ['语'.repeat(5000), 'a'.repeat(asciiBytes)]
+    const readAll = vi.fn().mockResolvedValue(chunks.join(''))
+    const readChunk = vi.fn()
+    fixture.sendStream('single-byte-limit', {
+      readAll,
+      async *withAbortSignal() {
+        for (const chunk of chunks) {
+          readChunk()
+          yield chunk
+        }
+      },
+    })
+    await vi.waitFor(() => expect(fixture.session.getState()).toBe(
+      asciiBytes === 1000 ? REALTIME_STATES.IDLE : REALTIME_STATES.ERROR,
+    ))
+    if (asciiBytes === 1000) expect(fixture.onFinalTranscript.mock.calls).toEqual([[chunks.join('')]])
+    else expect(fixture.onFinalTranscript).not.toHaveBeenCalled()
+    expect(readChunk).toHaveBeenCalledTimes(2)
+    expect(readAll).not.toHaveBeenCalled()
+    expect(fixture.room.localParticipant.setMicrophoneEnabled).toHaveBeenLastCalledWith(false)
+  })
+
   it.each([
     ['avatar playback', 'retired'],
     ['text turn', 'retired'],
@@ -442,7 +540,7 @@ describe('LiveKitRealtimeSession half-duplex policy', () => {
     const session = new LiveKitRealtimeSession({ roomFactory: () => room, onFinalTranscript })
     await session.connect('token', 'wss://unused.example.test')
     await session.setMicrophoneEnabled(true)
-    handler({ info: { id: 'old-final', attributes: { 'lk.transcription_final': 'true', 'lk.transcribed_track_id': 'mic-track-1' } }, readAll: () => new Promise((resolve) => { finishRead = resolve }) }, { identity: 'local-user' })
+    handler({ info: { id: 'old-final', attributes: { 'lk.transcription_final': 'true', 'lk.transcribed_track_id': 'mic-track-1' } }, ...streamMethods(() => new Promise((resolve) => { finishRead = resolve })) }, { identity: 'local-user' })
     await session.beginTurn()
     session.finishTurn()
     finishRead('superseded voice question')
@@ -468,7 +566,7 @@ describe('LiveKitRealtimeSession half-duplex policy', () => {
     await session.setMicrophoneEnabled(true)
     onTranscript({ info: { id: 'before-reconnect', attributes: {
       'lk.transcription_final': 'true', 'lk.transcribed_track_id': 'mic-track-1',
-    } }, readAll: () => new Promise((resolve) => { finishRead = resolve }) }, { identity: 'local-user' })
+    } }, ...streamMethods(() => new Promise((resolve) => { finishRead = resolve })) }, { identity: 'local-user' })
     events.get(RoomEvent.Reconnecting)()
     expect(session.getState()).toBe(REALTIME_STATES.RECOVERING)
     await expect(session.setMicrophoneEnabled(true)).rejects.toThrow('Half-duplex')
