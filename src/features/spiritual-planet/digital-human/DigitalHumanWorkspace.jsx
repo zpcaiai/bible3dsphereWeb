@@ -104,7 +104,7 @@ export default function DigitalHumanWorkspace({
   const micTransition = useRef(false)
   const micRequestRevision = useRef(0)
   const micTokenRequest = useRef(null)
-  const identityLookupRevision = useRef(0)
+  const identityLookupRequest = useRef(null)
   const sessionId = useRef(makeId('session'))
   const turnInFlight = useRef(false)
   const conversationGeneration = useRef(0)
@@ -210,9 +210,15 @@ export default function DigitalHumanWorkspace({
     controller?.abort()
   }, [])
 
+  const cancelIdentityLookup = useCallback(() => {
+    const controller = identityLookupRequest.current
+    identityLookupRequest.current = null
+    controller?.abort()
+  }, [])
+
   const resetConversation = useCallback((characterId) => {
     conversationGeneration.current += 1
-    identityLookupRevision.current += 1
+    cancelIdentityLookup()
     micRequestRevision.current += 1
     cancelMicTokenRequest()
     turnRequest.current?.abort()
@@ -238,18 +244,19 @@ export default function DigitalHumanWorkspace({
     setBrowserVoiceState(isBrowserVoiceCaptureSupported() ? BROWSER_VOICE_STATES.IDLE : BROWSER_VOICE_STATES.DISCONNECTED)
     sessionId.current = makeId('session')
     setSessionRevision((value) => value + 1)
-  }, [cancelMicTokenRequest, stopPreviewPlayback])
+  }, [cancelIdentityLookup, cancelMicTokenRequest, stopPreviewPlayback])
 
   useEffect(() => { resetConversation(initialCharacterId) }, [initialCharacterId, resetConversation])
 
   useEffect(() => () => {
     conversationGeneration.current += 1
+    cancelIdentityLookup()
     cancelMicTokenRequest()
     turnRequest.current?.abort()
     browserVoiceAdapter.current?.disconnect()
     previewLoopRef.current?.stop()
     stopPreviewVoice.current?.()
-  }, [cancelMicTokenRequest])
+  }, [cancelIdentityLookup, cancelMicTokenRequest])
 
   const submitQuestion = useCallback(async (rawQuestion, retryOf = null) => {
     const text = rawQuestion.trim()
@@ -573,24 +580,35 @@ export default function DigitalHumanWorkspace({
     browserVoiceAdapter.current?.cancelRecording()
   }
 
+  const updateSearch = (event) => {
+    cancelIdentityLookup()
+    setIdentityCandidates([])
+    setSearch(event.target.value)
+  }
+
   const resolveSearch = async () => {
-    if (!search.trim()) return
+    const surface = search.trim()
+    if (!surface) return
+    cancelIdentityLookup()
+    const controller = new AbortController()
+    identityLookupRequest.current = controller
+    setIdentityCandidates([])
     setError('')
-    const generation = conversationGeneration.current
-    const lookupRevision = ++identityLookupRevision.current
     try {
-      const result = await resolveDigitalHumanIdentity({ surface: search.trim() })
-      if (generation !== conversationGeneration.current || lookupRevision !== identityLookupRevision.current) return
+      const result = await resolveDigitalHumanIdentity({ surface }, { signal: controller.signal })
+      if (identityLookupRequest.current !== controller) return
       if (result.status === 'RESOLVED') {
         resetConversation(result.characterId)
-        setIdentityCandidates([])
       } else if (result.status === 'AMBIGUOUS') {
         setIdentityCandidates(result.candidates)
       } else {
-        setIdentityCandidates([])
         setError(t('没有找到对应的 Core 100 人物。'))
       }
-    } catch (caught) { if (generation === conversationGeneration.current && lookupRevision === identityLookupRevision.current) setError(caught.message) }
+    } catch (caught) {
+      if (identityLookupRequest.current === controller) setError(caught.message)
+    } finally {
+      if (identityLookupRequest.current === controller) identityLookupRequest.current = null
+    }
   }
 
   const togglePreviewVoice = () => {
@@ -654,7 +672,7 @@ export default function DigitalHumanWorkspace({
 
       <div className={`dh-layout ${lockCharacter ? 'dh-layout-locked' : ''}`}>
         {!lockCharacter && <aside className="dh-catalog">
-          <div className="dh-search"><input aria-label={t('搜索圣经人物')} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('姓名、英文名或 characterId')} /><button type="button" onClick={resolveSearch}>{t('识别')}</button></div>
+          <div className="dh-search"><input aria-label={t('搜索圣经人物')} value={search} onChange={updateSearch} placeholder={t('姓名、英文名或 characterId')} /><button type="button" onClick={resolveSearch}>{t('识别')}</button></div>
           {!!identityCandidates.length && <div className="dh-candidates" role="group" aria-label={t('请选择具体人物')}><strong>{t('这个名称对应多位人物，请明确选择：')}</strong>{identityCandidates.map((item) => <button type="button" key={item.characterId} onClick={() => resetConversation(item.characterId)}>{item.stableLabel}</button>)}</div>}
           <div className="dh-character-list">{filtered.map((item) => <button type="button" className={selectedId === item.id ? 'active' : ''} key={item.id} onClick={() => resetConversation(item.id)}><CharacterPortrait characterId={item.id} name={item.canonicalName} avatar={item.avatar} size={40} context="catalog" /><span>{t(item.canonicalName)}</span><small>{item.englishName} · {item.catalogTier}</small></button>)}</div>
         </aside>}
