@@ -76,10 +76,10 @@ export class JdtVoiceSession {
       }
       recorder.onerror = () => this.failCapture(new Error('录音失败，请使用文字或重试。'))
       recorder.onstop = async () => {
-        this.releaseMic()
         recorder.ondataavailable = null; recorder.onerror = null; recorder.onstop = null
-        if (this.recorder === recorder) this.recorder = null
-        if (revision !== this.captureRevision || this.disposed) return
+        if (this.recorder !== recorder || revision !== this.captureRevision || this.disposed) return
+        this.recorder = null
+        this.releaseMic()
         const blob = new Blob(chunks, { type: recorder.mimeType || type || 'audio/webm' })
         if (!blob.size) { this.failCapture(new Error('没有采集到有效录音。')); return }
         const controller = new AbortController(); this.transcription = controller
@@ -126,7 +126,12 @@ export class JdtVoiceSession {
 
   stopCapture() {
     clearTimeout(this.captureTimer)
-    if (this.recorder?.state === 'recording') this.recorder.stop()
+    const recorder = this.recorder
+    if (recorder?.state !== 'recording') return
+    recorder.stop()
+    if (this.recorder !== recorder) return
+    this.releaseMic()
+    this.reportCaptureState('TRANSCRIBING')
   }
 
   cancelCapture() {

@@ -85,6 +85,62 @@ it('stops owned tracks and aborts transcription when cleared', () => {
   expect(disconnect).toHaveBeenCalledOnce(); expect(session.stream).toBeNull()
 })
 
+it.each(['flush', 'cancel'])('releases the microphone before the recorder can %s its final chunk', async (action) => {
+  const microphoneStop = vi.fn()
+  const state = vi.fn()
+  const transcript = vi.fn()
+  const transcribe = vi.fn(async () => ({ transcript: 'final chunk' }))
+  let finalize
+  class Context {
+    async resume() {}
+    async close() {}
+    createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() } }
+    createAnalyser() { return { disconnect: vi.fn() } }
+  }
+  class Recorder {
+    static isTypeSupported() { return true }
+    mimeType = 'audio/webm;codecs=opus'
+    start() { this.state = 'recording' }
+    stop() {
+      this.state = 'inactive'
+      finalize = async () => {
+        this.ondataavailable?.({ data: new Blob(['last sample'], { type: this.mimeType }) })
+        await this.onstop?.()
+      }
+    }
+  }
+  vi.stubGlobal('AudioContext', Context)
+  vi.stubGlobal('MediaRecorder', Recorder)
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: microphoneStop }] }) } })
+  const session = new JdtVoiceSession({ onCaptureState: state, onTranscript: transcript, transcribe })
+  try {
+    await session.startCapture({ consent: true })
+    session.stopCapture()
+    expect(microphoneStop).toHaveBeenCalledOnce()
+    expect(state).toHaveBeenLastCalledWith('TRANSCRIBING')
+    expect(transcribe).not.toHaveBeenCalled()
+
+    if (action === 'cancel') session.reset()
+    await finalize()
+    expect(microphoneStop).toHaveBeenCalledOnce()
+    expect(state).toHaveBeenLastCalledWith('IDLE')
+    if (action === 'cancel') {
+      expect(transcribe).not.toHaveBeenCalled()
+      expect(transcript).not.toHaveBeenCalled()
+    } else {
+      expect(transcribe).toHaveBeenCalledOnce()
+      expect(transcribe.mock.calls[0][0].size).toBe(11)
+      expect(transcript).toHaveBeenCalledOnce()
+      expect(transcript).toHaveBeenCalledWith('final chunk')
+    }
+  } finally {
+    session.dispose()
+  }
+})
+
 it.each([['zh', 'zh-CN'], ['en', 'en-US']])('uploads a %s recording with %s', async (lang, expectedLanguage) => {
   const previousLanguage = getRuntimeLang()
   setRuntimeLang(lang)
