@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { RoomEvent } from 'livekit-client'
 import { LiveKitRealtimeSession, REALTIME_STATES } from '../digital-human/LiveKitRealtimeSession'
 
+function streamMethods(readAll) {
+  return { readAll, async *withAbortSignal(signal) { yield await readAll({ signal }) } }
+}
+
 function roomFixture() {
   let handler
   const events = new Map()
@@ -11,14 +15,12 @@ function roomFixture() {
     registerTextStreamHandler: (_topic, next) => { handler = next }, unregisterTextStreamHandler: vi.fn(),
     localParticipant: { identity: 'local-user', setMicrophoneEnabled: vi.fn().mockResolvedValue({ trackSid: 'mic-track' }) },
   }
-  const sendStream = (id, methods, identity = 'local-user', track = 'mic-track') => {
-    handler({ info: { id, attributes: { 'lk.transcription_final': 'true', 'lk.transcribed_track_id': track } }, ...methods }, { identity })
+  const sendStream = (id, methods, identity = 'local-user', track = 'mic-track', final = true) => {
+    handler({ info: { id, attributes: { 'lk.transcription_final': String(final), 'lk.transcribed_track_id': track } }, ...methods }, { identity })
   }
-  const send = (id, readAll, identity, track) => sendStream(id, {
-    readAll,
-    async *withAbortSignal(signal) { yield await readAll({ signal }) },
-  }, identity, track)
-  return { room, events, send, sendStream }
+  const send = (id, readAll, identity, track) => sendStream(id, streamMethods(readAll), identity, track)
+  const sendInterim = (id, methods) => sendStream(id, methods, undefined, undefined, false)
+  return { room, events, send, sendStream, sendInterim }
 }
 
 async function continuousFixture(onFinalTranscript = vi.fn()) {
@@ -177,6 +179,55 @@ describe('opt-in continuous transcription', () => {
     expect(fixture.session.getState()).toBe(REALTIME_STATES.ERROR)
     expect(fixture.onFinalTranscript).not.toHaveBeenCalled()
   })
+
+  it('drains ignored text without joining it and cancels when capture stops', async () => {
+    const fixture = await continuousFixture()
+    const readAll = vi.fn().mockResolvedValue('unreviewed interim')
+    let readSignal
+    const released = vi.fn()
+    fixture.sendInterim('interim', {
+      readAll,
+      async *withAbortSignal(signal) {
+        readSignal = signal
+        try {
+          yield 'not a final transcript'
+          if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+        } finally { released() }
+      },
+    })
+    await vi.waitFor(() => expect(readSignal).toBeDefined())
+    expect(readAll).not.toHaveBeenCalled()
+    await fixture.session.setMicrophoneEnabled(false)
+    expect(readSignal.aborted).toBe(true)
+    await vi.waitFor(() => expect(released).toHaveBeenCalledOnce())
+    expect(fixture.onFinalTranscript).not.toHaveBeenCalled()
+    expect(fixture.room.disconnect).not.toHaveBeenCalled()
+  })
+
+  it('closes the capture rather than starting a seventeenth ignored read', async () => {
+    const fixture = await continuousFixture()
+    const started = vi.fn()
+    const released = vi.fn()
+    const reader = {
+      readAll: vi.fn().mockResolvedValue('ignored'),
+      async *withAbortSignal(signal) {
+        started()
+        try {
+          yield 'ignored'
+          if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+        } finally { released() }
+      },
+    }
+    for (let index = 0; index < 16; index += 1) fixture.sendInterim(`waiting-${index}`, reader)
+    await vi.waitFor(() => expect(started).toHaveBeenCalledTimes(16))
+    fixture.sendInterim('overflow', reader)
+    await vi.waitFor(() => expect(fixture.room.disconnect).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(released).toHaveBeenCalledTimes(16))
+    expect(started).toHaveBeenCalledTimes(16)
+    expect(reader.readAll).not.toHaveBeenCalled()
+    expect(fixture.session.getState()).toBe(REALTIME_STATES.ERROR)
+    expect(fixture.onFinalTranscript).not.toHaveBeenCalled()
+  })
 })
 
 describe('LiveKitRealtimeSession half-duplex policy', () => {
@@ -281,7 +332,10 @@ describe('LiveKitRealtimeSession half-duplex policy', () => {
     const session = new LiveKitRealtimeSession({ roomFactory: () => room, onFinalTranscript: async (text) => transcripts.push(text) })
     await session.connect('token', 'wss://livekit.example.test')
     await session.setMicrophoneEnabled(true)
-    const reader = (id, final, text) => ({ info: { id, attributes: { 'lk.segment_id': id, 'lk.transcription_final': final, 'lk.transcribed_track_id': 'mic-track-1' } }, readAll: vi.fn().mockResolvedValue(text) })
+    const reader = (id, final, text) => ({
+      info: { id, attributes: { 'lk.segment_id': id, 'lk.transcription_final': final, 'lk.transcribed_track_id': 'mic-track-1' } },
+      ...streamMethods(vi.fn().mockResolvedValue(text)),
+    })
     handler(reader('segment-a', 'false', 'interim'), { identity: 'local-user' })
     handler(reader('segment-a', 'true', 'final words'), { identity: 'local-user' })
     handler(reader('segment-a', 'true', 'duplicate'), { identity: 'local-user' })
@@ -302,7 +356,10 @@ describe('LiveKitRealtimeSession half-duplex policy', () => {
     const session = new LiveKitRealtimeSession({ roomFactory: () => room, onFinalTranscript })
     await session.connect('token', 'wss://livekit.example.test')
     await session.setMicrophoneEnabled(true)
-    const forged = { info: { id: 'forged', attributes: { 'lk.segment_id': 'forged', 'lk.transcription_final': 'true', 'lk.transcribed_track_id': 'other-track' } }, readAll: vi.fn().mockResolvedValue('ignore me') }
+    const forged = {
+      info: { id: 'forged', attributes: { 'lk.segment_id': 'forged', 'lk.transcription_final': 'true', 'lk.transcribed_track_id': 'other-track' } },
+      ...streamMethods(vi.fn().mockResolvedValue('ignore me')),
+    }
     handler(forged, { identity: 'other-user' })
     await vi.waitFor(() => expect(forged.readAll).toHaveBeenCalled())
     expect(onFinalTranscript).not.toHaveBeenCalled()

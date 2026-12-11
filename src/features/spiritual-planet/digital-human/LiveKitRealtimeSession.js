@@ -1,5 +1,7 @@
 import { Room, RoomEvent, Track } from 'livekit-client'
 
+const MAX_PENDING_TRANSCRIPT_READS = 16
+
 async function readContinuousText(reader, signal) {
   const encoder = new TextEncoder()
   let bytes = 0
@@ -64,7 +66,7 @@ export class LiveKitRealtimeSession {
     room.registerTextStreamHandler('lk.transcription', (reader, participantInfo) => {
       if (this.room !== room) return
       const attributes = reader.info?.attributes || {}
-      const discard = () => reader.readAll({ maxSize: 16_000 }).catch(() => {})
+      const discard = () => void this.discardTranscript(reader, room)
       if (String(attributes['lk.transcription_final']).toLowerCase() !== 'true') { discard(); return }
       const segmentId = attributes['lk.segment_id'] || reader.info?.id
       const trackSid = attributes['lk.transcribed_track_id']
@@ -123,11 +125,30 @@ export class LiveKitRealtimeSession {
     }
   }
 
+  async discardTranscript(reader, room) {
+    const capture = this.continuousCapture
+    const { signal } = capture.controller
+    if (capture.pendingIgnored >= MAX_PENDING_TRANSCRIPT_READS) {
+      await this.failCapture(room, this.microphoneRevision)
+      return
+    }
+    capture.pendingIgnored += 1
+    try {
+      for await (const _chunk of reader.withAbortSignal(signal)) {
+        if (signal.aborted) break
+      }
+    } catch {
+      // Ignored streams can close or abort independently of accepted transcripts.
+    } finally {
+      capture.pendingIgnored -= 1
+    }
+  }
+
   readContinuous(reader, room, revision) {
     const capture = this.continuousCapture
     const { signal } = capture.controller
-    if (capture.pending >= 16) {
-      void this.failContinuous(room, revision)
+    if (capture.pending >= MAX_PENDING_TRANSCRIPT_READS) {
+      void this.failCapture(room, revision)
       return
     }
     capture.pending += 1
@@ -144,12 +165,12 @@ export class LiveKitRealtimeSession {
       if (!value.ok) throw value.error
       const text = value.text.trim()
       if (text) await this.onFinalTranscript(text)
-    }).catch(() => this.failContinuous(room, revision)).finally(() => {
+    }).catch(() => this.failCapture(room, revision)).finally(() => {
       capture.pending -= 1
     })
   }
 
-  async failContinuous(room, revision) {
+  async failCapture(room, revision) {
     if (this.room !== room || revision !== this.microphoneRevision) return
     const closing = this.disconnect()
     const failureRevision = this.microphoneRevision
@@ -231,7 +252,7 @@ export class LiveKitRealtimeSession {
 
   resetContinuousCapture() {
     const previous = this.continuousCapture
-    this.continuousCapture = { controller: new AbortController(), queue: Promise.resolve(), pending: 0 }
+    this.continuousCapture = { controller: new AbortController(), queue: Promise.resolve(), pending: 0, pendingIgnored: 0 }
     previous?.controller.abort()
   }
 
