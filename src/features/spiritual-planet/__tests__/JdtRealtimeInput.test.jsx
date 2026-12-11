@@ -3,7 +3,9 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import JdtRealtimeInput from '../digital-human/JdtRealtimeInput'
 
-const { sessions, pendingConnect } = vi.hoisted(() => ({ sessions: [], pendingConnect: { promise: null } }))
+const { sessions, pendingConnect, pendingMicrophone } = vi.hoisted(() => ({
+  sessions: [], pendingConnect: { promise: null }, pendingMicrophone: { promise: null },
+}))
 vi.mock('../digital-human/LiveKitRealtimeSession', () => ({
   LiveKitRealtimeSession: class {
     constructor(options) {
@@ -16,7 +18,10 @@ vi.mock('../digital-human/LiveKitRealtimeSession', () => ({
         if (pendingConnect.promise) await pendingConnect.promise
         this.options.onStateChange('IDLE')
       })
-      this.setMicrophoneEnabled = vi.fn(async () => this.options.onStateChange('LISTENING'))
+      this.setMicrophoneEnabled = vi.fn(async () => {
+        if (pendingMicrophone.promise) await pendingMicrophone.promise
+        this.options.onStateChange('LISTENING')
+      })
       this.disconnect = vi.fn(async () => {})
       sessions.push(this)
     }
@@ -37,6 +42,7 @@ function configuredFetch() {
 afterEach(() => {
   sessions.length = 0
   pendingConnect.promise = null
+  pendingMicrophone.promise = null
   vi.useRealTimers()
 })
 
@@ -109,6 +115,69 @@ it('disconnects a stalled room at the deadline and ignores the old connection af
   await act(async () => { finish() })
   expect(stalled.setMicrophoneEnabled).not.toHaveBeenCalled()
   expect(screen.getByRole('status').textContent).toBe('LISTENING')
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('uses one token request for two start clicks before React repaints', async () => {
+  configuredFetch()
+  render(<DraftHarness />)
+  const start = screen.getByRole('button', { name: '开始实时转写' })
+  await act(async () => {
+    fireEvent.click(start)
+    fireEvent.click(start)
+  })
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(sessions).toHaveLength(1)
+  expect(screen.getByRole('status').textContent).toBe('LISTENING')
+})
+
+it('keeps Start disabled while the connected room is still waiting for microphone permission', async () => {
+  configuredFetch()
+  let finishMicrophone
+  pendingMicrophone.promise = new Promise(resolve => { finishMicrophone = resolve })
+  render(<DraftHarness />)
+  const start = screen.getByRole('button', { name: '开始实时转写' })
+  await act(async () => fireEvent.click(start))
+  const room = sessions.at(-1)
+  expect(room.setMicrophoneEnabled).toHaveBeenCalledWith(true)
+  expect.soft(screen.getByRole('status').textContent).toBe('CONNECTING')
+  expect.soft(start.disabled).toBe(true)
+  expect(screen.getByRole('button', { name: '断开实时语音' }).disabled).toBe(false)
+  await act(async () => fireEvent.click(start))
+  await act(async () => finishMicrophone())
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(room.disconnect).not.toHaveBeenCalled()
+  expect(screen.getByRole('status').textContent).toBe('LISTENING')
+})
+
+it.each(['explicit stop', 'timeout'])('retires pending microphone permission after %s and lets a fresh start listen', async (action) => {
+  vi.useFakeTimers()
+  configuredFetch()
+  let finishMicrophone
+  pendingMicrophone.promise = new Promise(resolve => { finishMicrophone = resolve })
+  render(<DraftHarness initialText="保留草稿" />)
+  const start = screen.getByRole('button', { name: '开始实时转写' })
+  await act(async () => fireEvent.click(start))
+  const retired = sessions.at(-1)
+  expect.soft(screen.getByRole('status').textContent).toBe('CONNECTING')
+  if (action === 'explicit stop') fireEvent.click(screen.getByRole('button', { name: '断开实时语音' }))
+  else await act(async () => vi.advanceTimersByTimeAsync(10_000))
+  expect(retired.disconnect).toHaveBeenCalledOnce()
+  expect(screen.getByRole('status').textContent).toBe('DISCONNECTED')
+
+  pendingMicrophone.promise = null
+  await act(async () => fireEvent.click(start))
+  const current = sessions.at(-1)
+  expect(current).not.toBe(retired)
+  expect(current.setMicrophoneEnabled).toHaveBeenCalledOnce()
+  await act(async () => {
+    finishMicrophone()
+    retired.options.onFinalTranscript('旧房间文字')
+  })
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(current.disconnect).not.toHaveBeenCalled()
+  expect(screen.getByRole('status').textContent).toBe('LISTENING')
+  expect(screen.getByLabelText('reviewed draft').value).toBe('保留草稿')
   expect(screen.queryByRole('alert')).toBeNull()
 })
 

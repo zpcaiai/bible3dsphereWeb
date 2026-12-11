@@ -28,7 +28,7 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
     if (blocked) { disconnect() }
   }, [blocked])
   async function start() {
-    if (!canStart || session.current?.getState() === 'RECOVERING') return
+    if (!canStart || request.current || session.current?.getState() === 'RECOVERING') return
     disconnect(); const current = epoch.current
     const allowed = () => epoch.current === current && controls.current.consent === true && !controls.current.blocked && controls.current.revision === revision
     const controller = new AbortController(); request.current = controller
@@ -50,7 +50,11 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
       if (typeof data.token !== 'string' || typeof data.url !== 'string' || !data.url.startsWith('wss://')) throw new Error('Invalid realtime token response')
       const connection = new LiveKitRealtimeSession({
         continuousTranscription: true,
-        onStateChange: (next) => { if (epoch.current === current) setState(next) },
+        onStateChange: (next) => {
+          if (!allowed()) return
+          // Joining the room reaches IDLE before the browser publishes the microphone.
+          setState(request.current === controller && next === 'IDLE' ? 'CONNECTING' : next)
+        },
         onFinalTranscript: (text) => {
           if (!allowed()) return
           const previous = currentDraft.current.value
