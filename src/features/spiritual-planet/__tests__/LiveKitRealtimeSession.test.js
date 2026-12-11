@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { RoomEvent } from 'livekit-client'
 import { LiveKitRealtimeSession, REALTIME_STATES } from '../digital-human/LiveKitRealtimeSession'
 
-async function continuousFixture(onFinalTranscript = vi.fn()) {
+function roomFixture() {
   let handler
   const events = new Map()
   const room = {
@@ -11,13 +11,18 @@ async function continuousFixture(onFinalTranscript = vi.fn()) {
     registerTextStreamHandler: (_topic, next) => { handler = next }, unregisterTextStreamHandler: vi.fn(),
     localParticipant: { identity: 'local-user', setMicrophoneEnabled: vi.fn().mockResolvedValue({ trackSid: 'mic-track' }) },
   }
-  const session = new LiveKitRealtimeSession({ continuousTranscription: true, roomFactory: () => room, onFinalTranscript })
-  await session.connect('fixture-token', 'wss://unused.example.test')
-  await session.setMicrophoneEnabled(true)
   const send = (id, readAll, identity = 'local-user', track = 'mic-track') => {
     handler({ info: { id, attributes: { 'lk.transcription_final': 'true', 'lk.transcribed_track_id': track } }, readAll }, { identity })
   }
-  return { session, room, events, send, onFinalTranscript }
+  return { room, events, send }
+}
+
+async function continuousFixture(onFinalTranscript = vi.fn()) {
+  const fixture = roomFixture()
+  const session = new LiveKitRealtimeSession({ continuousTranscription: true, roomFactory: () => fixture.room, onFinalTranscript })
+  await session.connect('fixture-token', 'wss://unused.example.test')
+  await session.setMicrophoneEnabled(true)
+  return { ...fixture, session, onFinalTranscript }
 }
 
 describe('opt-in continuous transcription', () => {
@@ -27,7 +32,7 @@ describe('opt-in continuous transcription', () => {
     const first = vi.fn(() => new Promise((resolve) => { finishFirst = resolve }))
     fixture.send('one', first)
     fixture.send('two', vi.fn().mockResolvedValue('今天我们一起学习新的知识。'))
-    await vi.waitFor(() => expect(first).toHaveBeenCalledWith({ maxSize: 16_000 }))
+    await vi.waitFor(() => expect(first).toHaveBeenCalledWith({ maxSize: 16_000, signal: expect.any(AbortSignal) }))
     expect(fixture.onFinalTranscript).not.toHaveBeenCalled()
     finishFirst('你好，')
     await vi.waitFor(() => expect(fixture.onFinalTranscript.mock.calls.map(([text]) => text)).toEqual(['你好，', '今天我们一起学习新的知识。']))
@@ -63,6 +68,44 @@ describe('opt-in continuous transcription', () => {
     finishRead('已经撤销的旧话')
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(fixture.onFinalTranscript.mock.calls.map(([text]) => text)).not.toContain('已经撤销的旧话')
+  })
+
+  it.each(['recovery', 'room replacement'])('gives the new capture its own queue after %s', async (transition) => {
+    const fixture = await continuousFixture()
+    const outstanding = []
+    for (let index = 0; index < 16; index += 1) {
+      fixture.send(`retired-${index}`, ({ signal }) => new Promise((resolve, reject) => {
+        outstanding.push({ signal, resolve, reject })
+      }))
+    }
+    await vi.waitFor(() => expect(outstanding).toHaveLength(16))
+
+    let current = fixture
+    if (transition === 'room replacement') {
+      current = roomFixture()
+      fixture.session.roomFactory = () => current.room
+      await fixture.session.connect('replacement-token', 'wss://unused.example.test')
+    } else {
+      fixture.events.get(RoomEvent.Reconnecting)()
+      fixture.events.get(RoomEvent.Reconnected)()
+    }
+    await fixture.session.setMicrophoneEnabled(true)
+    const readFresh = vi.fn().mockResolvedValue('新会话的文字')
+    current.send('fresh', readFresh)
+    expect.soft(fixture.session.getState()).toBe(REALTIME_STATES.LISTENING)
+    try {
+      await vi.waitFor(() => expect(fixture.onFinalTranscript).toHaveBeenCalledWith('新会话的文字'))
+      expect(readFresh).toHaveBeenCalledOnce()
+      expect(outstanding.every(read => read.signal?.aborted)).toBe(true)
+    } finally {
+      outstanding.forEach((read, index) => {
+        if (index % 2) read.resolve('上一轮的文字')
+        else read.reject(new Error('retired reader completed with an error'))
+      })
+    }
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(fixture.onFinalTranscript.mock.calls).toEqual([['新会话的文字']])
+    expect(current.room.disconnect).not.toHaveBeenCalled()
   })
 
   it('disconnects instead of accumulating more than sixteen pending final reads', async () => {
