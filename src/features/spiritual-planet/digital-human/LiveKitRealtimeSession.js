@@ -62,6 +62,7 @@ export class LiveKitRealtimeSession {
       this.setState(REALTIME_STATES.DISCONNECTED)
     })
     room.registerTextStreamHandler('lk.transcription', (reader, participantInfo) => {
+      if (this.room !== room) return
       const attributes = reader.info?.attributes || {}
       const discard = () => reader.readAll({ maxSize: 16_000 }).catch(() => {})
       if (String(attributes['lk.transcription_final']).toLowerCase() !== 'true') { discard(); return }
@@ -192,10 +193,15 @@ export class LiveKitRealtimeSession {
     if (speaking === this.avatarSpeaking) return
     this.avatarSpeaking = speaking
     if (speaking) {
+      const room = this.room
       this.microphoneRevision += 1
       this.resetContinuousCapture()
       this.setState(REALTIME_STATES.AVATAR_SPEAKING)
-      if (this.room) this.room.localParticipant.setMicrophoneEnabled(false).catch(() => this.disconnect())
+      if (room) {
+        void room.localParticipant.setMicrophoneEnabled(false).catch(() => {
+          if (this.room === room) return this.disconnect().catch(() => {})
+        })
+      }
     } else if (this.state === REALTIME_STATES.AVATAR_SPEAKING) {
       this.setState(!this.room ? REALTIME_STATES.DISCONNECTED : this.turnBlocked ? REALTIME_STATES.PROCESSING : this.connectionState)
     }
@@ -206,9 +212,13 @@ export class LiveKitRealtimeSession {
     this.activeTranscript = null
     this.transcriptInFlight = false
     this.turnBlocked = true
-    if (this.room) {
+    const room = this.room
+    if (room) {
       try { await this.setMicrophoneEnabled(false) }
-      catch (error) { await this.disconnect(); throw error }
+      catch (error) {
+        if (this.room === room) await this.disconnect()
+        throw error
+      }
     }
   }
 

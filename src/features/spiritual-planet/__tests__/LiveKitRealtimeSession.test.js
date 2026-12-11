@@ -55,6 +55,21 @@ describe('opt-in continuous transcription', () => {
     expect(fixture.session.getState()).toBe(REALTIME_STATES.LISTENING)
   })
 
+  it('ignores a retired room callback before reserving a segment ID', async () => {
+    const fixture = await continuousFixture()
+    const replacement = roomFixture()
+    fixture.session.roomFactory = () => replacement.room
+    await fixture.session.connect('replacement-token', 'wss://unused.example.test')
+    await fixture.session.setMicrophoneEnabled(true)
+
+    const retiredRead = vi.fn().mockResolvedValue('旧房间文字')
+    fixture.send('segment-1', retiredRead)
+    replacement.send('segment-1', vi.fn().mockResolvedValue('当前房间文字'))
+    await vi.waitFor(() => expect(fixture.onFinalTranscript.mock.calls).toEqual([['当前房间文字']]))
+    expect(retiredRead).not.toHaveBeenCalled()
+    expect(replacement.room.disconnect).not.toHaveBeenCalled()
+  })
+
   it.each(['disconnect', 'turn', 'reconnect'])('discards delayed text after %s and releases the new capture queue', async (action) => {
     const fixture = await continuousFixture()
     let finishRead
@@ -165,6 +180,41 @@ describe('opt-in continuous transcription', () => {
 })
 
 describe('LiveKitRealtimeSession half-duplex policy', () => {
+  it.each([
+    ['avatar playback', 'retired'],
+    ['text turn', 'retired'],
+    ['avatar playback', 'current'],
+    ['text turn', 'current'],
+  ])('scopes a rejected mute during %s to the %s room', async (operation, ownership) => {
+    const fixture = await continuousFixture()
+    let rejectMute
+    fixture.room.localParticipant.setMicrophoneEnabled.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      rejectMute = reject
+    }))
+    let turnRejected
+    if (operation === 'avatar playback') fixture.session.setAvatarSpeaking(true)
+    else turnRejected = expect(fixture.session.beginTurn()).rejects.toThrow('fixture mute failed')
+
+    let active = fixture
+    if (ownership === 'retired') {
+      active = roomFixture()
+      fixture.session.roomFactory = () => active.room
+      await fixture.session.connect('replacement-token', 'wss://unused.example.test')
+      await fixture.session.setMicrophoneEnabled(true)
+    }
+    rejectMute(new Error('fixture mute failed'))
+    await turnRejected
+    await new Promise(resolve => setTimeout(resolve, 0))
+    if (ownership === 'retired') {
+      expect(fixture.session.room).toBe(active.room)
+      expect(fixture.session.getState()).toBe(REALTIME_STATES.LISTENING)
+      expect(active.room.disconnect).not.toHaveBeenCalled()
+    } else {
+      expect(active.room.disconnect).toHaveBeenCalledOnce()
+      expect(fixture.session.getState()).toBe(REALTIME_STATES.DISCONNECTED)
+    }
+  })
+
   it.each([
     [RoomEvent.Reconnecting, REALTIME_STATES.RECOVERING],
     [RoomEvent.Disconnected, REALTIME_STATES.DISCONNECTED],
