@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { JdtLipSyncSession } from '../digital-human/JdtLipSyncSession'
-import { VISEMES } from '../digital-human/JdtLipSyncMedia'
+import { PCM_RATE, VISEMES } from '../digital-human/JdtLipSyncMedia'
 
 const origin = 'https://metaperson.avatarsdk.com'
 function readyInput() {
@@ -63,5 +63,26 @@ describe('Xiaodi exact-audio avatar protocol', () => {
     x.event('avatar_state_changed', { avatarState: 'Speaking' }); x.event('avatar_state_changed', { avatarState: 'Ready' }); await x.playing
     vi.useFakeTimers(); const y = begin(); const caught = y.playing.catch((e) => e)
     await vi.advanceTimersByTimeAsync(30001); expect((await caught).message).toContain('timed out')
+  })
+  it.each(['delayed startup', 'waiting for touch'])('allows the full audio duration after %s', async (start) => {
+    vi.useFakeTimers()
+    const input = readyInput()
+    input.samples = new Float32Array(35 * PCM_RATE).fill(0.1)
+    const x = begin(input)
+    const result = x.playing.then(() => 'completed', (error) => error.message)
+    x.ready()
+    if (start === 'waiting for touch') {
+      x.event('avatar_state_changed', { avatarState: 'WaitingForTouch' })
+      expect(x.states.at(-1)).toBe('WAITING_FOR_TOUCH')
+    }
+    await vi.advanceTimersByTimeAsync(29_000)
+    x.event('avatar_state_changed', { avatarState: 'Speaking' })
+    await vi.advanceTimersByTimeAsync(37_000)
+    expect(x.states.at(-1)).toBe('SPEAKING')
+    expect(x.frame.isConnected).toBe(true)
+    x.event('avatar_state_changed', { avatarState: 'Ready' })
+    expect(await result).toBe('completed')
+    expect(x.frame.isConnected).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
