@@ -11,10 +11,14 @@ function roomFixture() {
     registerTextStreamHandler: (_topic, next) => { handler = next }, unregisterTextStreamHandler: vi.fn(),
     localParticipant: { identity: 'local-user', setMicrophoneEnabled: vi.fn().mockResolvedValue({ trackSid: 'mic-track' }) },
   }
-  const send = (id, readAll, identity = 'local-user', track = 'mic-track') => {
-    handler({ info: { id, attributes: { 'lk.transcription_final': 'true', 'lk.transcribed_track_id': track } }, readAll }, { identity })
+  const sendStream = (id, methods, identity = 'local-user', track = 'mic-track') => {
+    handler({ info: { id, attributes: { 'lk.transcription_final': 'true', 'lk.transcribed_track_id': track } }, ...methods }, { identity })
   }
-  return { room, events, send }
+  const send = (id, readAll, identity, track) => sendStream(id, {
+    readAll,
+    async *withAbortSignal(signal) { yield await readAll({ signal }) },
+  }, identity, track)
+  return { room, events, send, sendStream }
 }
 
 async function continuousFixture(onFinalTranscript = vi.fn()) {
@@ -32,7 +36,7 @@ describe('opt-in continuous transcription', () => {
     const first = vi.fn(() => new Promise((resolve) => { finishFirst = resolve }))
     fixture.send('one', first)
     fixture.send('two', vi.fn().mockResolvedValue('今天我们一起学习新的知识。'))
-    await vi.waitFor(() => expect(first).toHaveBeenCalledWith({ maxSize: 16_000, signal: expect.any(AbortSignal) }))
+    await vi.waitFor(() => expect(first).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) }))
     expect(fixture.onFinalTranscript).not.toHaveBeenCalled()
     finishFirst('你好，')
     await vi.waitFor(() => expect(fixture.onFinalTranscript.mock.calls.map(([text]) => text)).toEqual(['你好，', '今天我们一起学习新的知识。']))
@@ -118,6 +122,37 @@ describe('opt-in continuous transcription', () => {
     for (const finish of finishes) finish('stale')
     expect(fixture.session.getState()).toBe(REALTIME_STATES.ERROR)
     expect(fixture.onFinalTranscript).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['at the UTF-8 limit', 1000],
+    ['over the UTF-8 limit', 1001],
+  ])('uses the actual streamed byte count %s', async (_label, asciiBytes) => {
+    const fixture = await continuousFixture()
+    const exceedsLimit = asciiBytes > 1000
+    const chunks = ['语'.repeat(5000), 'a'.repeat(asciiBytes)]
+    if (exceedsLimit) chunks.push('the reader must not reach this chunk')
+    const all = vi.fn().mockResolvedValue(chunks.join(''))
+    const readChunk = vi.fn()
+    fixture.sendStream('multibyte-final', {
+      readAll: all,
+      async *withAbortSignal() {
+        for (const chunk of chunks) {
+          readChunk()
+          yield chunk
+        }
+      },
+    })
+    if (exceedsLimit) {
+      await vi.waitFor(() => expect(fixture.room.disconnect).toHaveBeenCalledOnce())
+      expect(fixture.session.getState()).toBe(REALTIME_STATES.ERROR)
+      expect(fixture.onFinalTranscript).not.toHaveBeenCalled()
+    } else {
+      await vi.waitFor(() => expect(fixture.onFinalTranscript).toHaveBeenCalledWith(chunks.join('')))
+      expect(fixture.session.getState()).toBe(REALTIME_STATES.LISTENING)
+    }
+    expect(readChunk).toHaveBeenCalledTimes(2)
+    expect(all).not.toHaveBeenCalled()
   })
 
   it('closes capture after a stream read failure without accepting later text', async () => {

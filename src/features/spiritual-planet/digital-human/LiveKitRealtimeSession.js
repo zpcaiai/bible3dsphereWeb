@@ -1,5 +1,17 @@
 import { Room, RoomEvent, Track } from 'livekit-client'
 
+async function readContinuousText(reader, signal) {
+  const encoder = new TextEncoder()
+  let bytes = 0
+  let text = ''
+  for await (const chunk of reader.withAbortSignal(signal)) {
+    bytes += encoder.encode(chunk).byteLength
+    if (bytes > 16_000) throw new Error('LiveKit transcription exceeds the 16,000-byte limit')
+    text += chunk
+  }
+  return text
+}
+
 export const REALTIME_STATES = Object.freeze({
   DISCONNECTED: 'DISCONNECTED', CONNECTING: 'CONNECTING', IDLE: 'IDLE', LISTENING: 'LISTENING',
   PROCESSING: 'PROCESSING', AVATAR_SPEAKING: 'AVATAR_SPEAKING', RECOVERING: 'RECOVERING', ERROR: 'ERROR',
@@ -122,7 +134,7 @@ export class LiveKitRealtimeSession {
     // rejection handler now, even when an earlier stream is still incomplete.
     const result = Promise.resolve().then(() => {
       if (signal.aborted) throw signal.reason
-      return reader.readAll({ maxSize: 16_000, signal })
+      return readContinuousText(reader, signal)
     })
       .then((text) => ({ ok: true, text }), (error) => ({ ok: false, error }))
     capture.queue = capture.queue.then(async () => {
