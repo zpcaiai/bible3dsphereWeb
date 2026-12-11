@@ -3,11 +3,14 @@ import { API_BASE, authFetchInit, bearerHeaders } from '../../../api'
 import { getToken } from '../../../auth'
 import { LiveKitRealtimeSession } from './LiveKitRealtimeSession'
 
+const DRAFT_LIMIT = 4000
+
 export default function JdtRealtimeInput({ consent, blocked, revision, onTranscript, lang, draft = '' }) {
   const session = useRef(null), request = useRef(null), epoch = useRef(0), transcript = useRef(onTranscript)
   transcript.current = onTranscript
-  const controls = useRef({ consent, blocked, revision })
-  controls.current = { consent, blocked, revision }
+  const hasDraftCapacity = draft.length < DRAFT_LIMIT
+  const controls = useRef({ consent, blocked, revision, hasDraftCapacity })
+  controls.current = { consent, blocked, revision, hasDraftCapacity }
   // Reconcile changed parent drafts, including manual edits. Keep an optimistic
   // projection between batched final callbacks until the parent acknowledges it.
   const currentDraft = useRef({ prop: draft, value: draft, revision })
@@ -15,8 +18,11 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
     currentDraft.current = { prop: draft, value: draft, revision }
   }
   const [state, setState] = useState('DISCONNECTED'), [error, setError] = useState('')
-  const canStart = consent && !blocked && draft.length < 4000 && !['CONNECTING', 'LISTENING', 'PROCESSING', 'RECOVERING'].includes(state)
+  const canStart = consent && !blocked && hasDraftCapacity && !['CONNECTING', 'LISTENING', 'PROCESSING', 'RECOVERING'].includes(state)
   const en = lang === 'en'
+  const draftLimitMessage = en
+    ? 'The draft reached the input length limit. Review or shorten it to resume realtime input.'
+    : '草稿已达到长度限制。请核对内容，或缩短后再开始实时转写。'
   function disconnect() {
     ++epoch.current; request.current?.abort(); request.current = null
     const previous = session.current; session.current = null
@@ -27,10 +33,17 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
   useEffect(() => {
     if (blocked) { disconnect() }
   }, [blocked])
+  useEffect(() => {
+    if (!hasDraftCapacity && (request.current || session.current)) {
+      disconnect()
+      setError(draftLimitMessage)
+    }
+  }, [hasDraftCapacity, draftLimitMessage])
   async function start() {
     if (!canStart || request.current || session.current?.getState() === 'RECOVERING') return
     disconnect(); const current = epoch.current
-    const allowed = () => epoch.current === current && controls.current.consent === true && !controls.current.blocked && controls.current.revision === revision
+    const allowed = () => epoch.current === current && controls.current.consent === true
+      && !controls.current.blocked && controls.current.revision === revision && controls.current.hasDraftCapacity
     const controller = new AbortController(); request.current = controller
     const timeoutMessage = en ? 'Realtime timed out; use recorded input.' : '实时语音超时，可使用录音转写。'
     const timer = setTimeout(() => {
@@ -60,14 +73,14 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
           const previous = currentDraft.current.value
           const separator = /[A-Za-z0-9.!?;:,]$/.test(previous) && /^[A-Za-z0-9]/.test(text) ? ' ' : ''
           const combined = previous + separator + text
-          let bounded = combined.slice(0, 4000)
+          let bounded = combined.slice(0, DRAFT_LIMIT)
           const last = bounded.charCodeAt(bounded.length - 1)
           if (last >= 0xD800 && last <= 0xDBFF) bounded = bounded.slice(0, -1)
           currentDraft.current.value = bounded
           transcript.current?.(bounded)
-          if (combined.length >= 4000) {
+          if (combined.length >= DRAFT_LIMIT) {
             disconnect()
-            setError(en ? 'Transcription reached the input length limit; review the text.' : '转写已达到输入长度限制，请核对文字。')
+            setError(draftLimitMessage)
           }
         },
       })

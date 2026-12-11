@@ -247,6 +247,66 @@ it('preserves an edit batched in the same React turn as a final clause', async (
   expect(screen.getByLabelText('reviewed draft').value).toBe('手工修订：新语音')
 })
 
+it.each(['live capture', 'pending microphone permission'])('stops %s when a manual edit fills the draft', async (phase) => {
+  configuredFetch()
+  let finishPermission
+  if (phase === 'pending microphone permission') {
+    pendingMicrophone.promise = new Promise(resolve => { finishPermission = resolve })
+  }
+  render(<DraftHarness initialText="保留草稿" />)
+  const start = screen.getByRole('button', { name: '开始实时转写' })
+  const draft = screen.getByLabelText('reviewed draft')
+  await act(async () => fireEvent.click(start))
+  const retired = sessions.at(-1)
+  expect(retired.setMicrophoneEnabled).toHaveBeenCalledWith(true)
+  const fullDraft = '字'.repeat(4000)
+  fireEvent.change(draft, { target: { value: fullDraft } })
+  expect.soft(retired.disconnect).toHaveBeenCalledOnce()
+  expect.soft(screen.getByRole('status').textContent).toBe('DISCONNECTED')
+  expect(start.disabled).toBe(true)
+  expect.soft(screen.queryByRole('alert')?.textContent ?? '').toContain('长度限制')
+
+  await act(async () => {
+    finishPermission?.()
+    retired.options.onFinalTranscript('上一轮的文字')
+  })
+  expect(draft.value).toBe(fullDraft)
+  expect(screen.getByRole('status').textContent).toBe('DISCONNECTED')
+  pendingMicrophone.promise = null
+  fireEvent.change(draft, { target: { value: '手动缩短后的草稿' } })
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(start.disabled).toBe(false)
+  await act(async () => fireEvent.click(start))
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(sessions.at(-1)).not.toBe(retired)
+  expect(screen.getByRole('status').textContent).toBe('LISTENING')
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(draft.value).toBe('手动缩短后的草稿')
+})
+
+it('aborts a pending room token when a manual edit fills the draft', async () => {
+  let finishToken
+  const fetch = vi.fn(() => new Promise(resolve => { finishToken = resolve }))
+  vi.stubGlobal('fetch', fetch)
+  render(<DraftHarness lang="en" />)
+  const start = screen.getByRole('button', { name: 'Start realtime input' })
+  fireEvent.click(start)
+  const signal = fetch.mock.calls[0][1].signal
+  const fullDraft = 'a'.repeat(4000)
+  const draft = screen.getByLabelText('reviewed draft')
+  fireEvent.change(draft, { target: { value: fullDraft } })
+  expect.soft(signal.aborted).toBe(true)
+  await act(async () => finishToken({
+    ok: true, json: async () => ({ token: 'late-token', url: 'wss://unused.example.test' }),
+  }))
+  expect(sessions).toHaveLength(0)
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(screen.getByRole('status').textContent).toBe('DISCONNECTED')
+  expect(screen.getByRole('alert').textContent).toContain('input length limit')
+  expect(start.disabled).toBe(true)
+  expect(draft.value).toBe(fullDraft)
+})
+
 it('stops capture at the input bound without splitting a surrogate pair', async () => {
   configuredFetch()
   render(<DraftHarness initialText={'字'.repeat(3999)} />)
