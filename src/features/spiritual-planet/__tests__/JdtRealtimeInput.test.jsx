@@ -206,10 +206,15 @@ it('offers recorded input when the transcription worker readiness times out', as
   expect(screen.getByRole('alert').textContent).toBe('Realtime timed out; use recorded input.')
 })
 
-async function actualAgentWait() {
+async function actualAgentWait({ connected = false } = {}) {
   const { LiveKitRealtimeSession } = await vi.importActual('../digital-human/LiveKitRealtimeSession')
   const handlers = new Map()
   const room = { remoteParticipants: new Map(),
+    connect: vi.fn(async () => {}),
+    disconnect: vi.fn(async () => {}),
+    localParticipant: { setMicrophoneEnabled: vi.fn(async () => ({ trackSid: 'TR_mic' })) },
+    registerTextStreamHandler: vi.fn(),
+    unregisterTextStreamHandler: vi.fn(),
     on: (event, callback) => {
       const set = handlers.get(event) || new Set()
       set.add(callback)
@@ -217,9 +222,10 @@ async function actualAgentWait() {
     },
     off: (event, callback) => handlers.get(event)?.delete(callback),
   }
-  const session = new LiveKitRealtimeSession()
-  session.room = room
-  const publish = (event) => handlers.get(event)?.forEach(callback => callback())
+  const session = new LiveKitRealtimeSession({ roomFactory: () => room })
+  if (connected) await session.connect('room-token', 'wss://room.example.test')
+  else session.room = room
+  const publish = (event, ...args) => handlers.get(event)?.forEach(callback => callback(...args))
   return { session, room, handlers, publish }
 }
 
@@ -232,7 +238,7 @@ it('uses LiveKit agent attributes and releases the readiness listeners on succes
   publish(RoomEvent.ParticipantConnected)
   await Promise.resolve()
   expect(ready).not.toHaveBeenCalled()
-  const agent = { isAgent: true, attributes: { 'lk.agent.state': 'initializing' } }
+  const agent = { sid: 'PA_agent', isAgent: true, attributes: { 'lk.agent.state': 'initializing' } }
   room.remoteParticipants.set('agent', agent)
   publish(RoomEvent.ParticipantConnected)
   await Promise.resolve()
@@ -257,6 +263,44 @@ it.each(['abort', 'room close', 'deadline'])('releases LiveKit readiness listene
   await assertClosed
   expect([...handlers.values()].every(set => set.size === 0)).toBe(true)
   expect(vi.getTimerCount()).toBe(0)
+})
+
+it('mutes and retires the LiveKit room when the selected transcription agent leaves', async () => {
+  const { session, room, publish } = await actualAgentWait({ connected: true })
+  const agent = { sid: 'PA_agent', isAgent: true, attributes: { 'lk.agent.state': 'listening' } }
+  room.remoteParticipants.set('agent', agent)
+  await session.waitForTranscriptionAgent(new AbortController().signal)
+  await session.setMicrophoneEnabled(true)
+
+  publish(RoomEvent.ParticipantDisconnected, { sid: 'PA_other' })
+  expect(session.getState()).toBe('LISTENING')
+  expect(room.localParticipant.setMicrophoneEnabled.mock.calls).toEqual([[true]])
+
+  room.remoteParticipants.delete('agent')
+  publish(RoomEvent.ParticipantDisconnected, { sid: agent.sid })
+  await vi.waitFor(() => expect(session.getState()).toBe('ERROR'), { timeout: 250 })
+  expect(room.localParticipant.setMicrophoneEnabled.mock.calls).toEqual([[true], [false]])
+  expect(room.disconnect).toHaveBeenCalledOnce()
+  expect(session.room).toBeNull()
+})
+
+it.each(['ERROR', 'DISCONNECTED'])('keeps the draft after unexpected %s and waits for manual restart', async (terminalState) => {
+  configuredFetch()
+  render(<DraftHarness initialText="保留草稿" />)
+  const start = screen.getByRole('button', { name: '开始实时转写' })
+  await act(async () => fireEvent.click(start))
+  const interrupted = sessions.at(-1)
+  await act(async () => interrupted.options.onStateChange(terminalState))
+
+  expect(screen.getByRole('alert').textContent).toBe('实时转写已断开。草稿已保留，可重新开始或使用录音转写。')
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(screen.getByLabelText('reviewed draft').value).toBe('保留草稿')
+  await act(async () => fireEvent.click(start))
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(sessions.at(-1)).not.toBe(interrupted)
+  await act(async () => interrupted.options.onStateChange('ERROR'))
+  expect(screen.getByRole('status').textContent).toBe('LISTENING')
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 it.each(['explicit stop', 'timeout'])('retires pending microphone permission after %s and lets a fresh start listen', async (action) => {
