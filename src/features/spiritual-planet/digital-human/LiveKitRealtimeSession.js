@@ -29,6 +29,7 @@ export class LiveKitRealtimeSession {
     this.roomFactory = roomFactory
     this.seenSegments = new Set()
     this.microphoneTrackSid = null
+    this.transcriptionAgentSid = null
     this.turnBlocked = false
     this.avatarSpeaking = false
     this.connectionState = REALTIME_STATES.DISCONNECTED
@@ -58,9 +59,15 @@ export class LiveKitRealtimeSession {
     room.on(RoomEvent.Reconnected, () => { if (this.room === room) { this.connectionState = REALTIME_STATES.IDLE; this.setState(this.avatarSpeaking ? REALTIME_STATES.AVATAR_SPEAKING : this.turnBlocked ? REALTIME_STATES.PROCESSING : REALTIME_STATES.IDLE) } })
     room.on(RoomEvent.Disconnected, () => {
       if (this.room !== room) return
+      this.transcriptionAgentSid = null
       this.invalidateCapture()
       this.connectionState = REALTIME_STATES.DISCONNECTED
       this.setState(REALTIME_STATES.DISCONNECTED)
+    })
+    room.on(RoomEvent.ParticipantDisconnected, (participant) => {
+      if (this.room === room && this.transcriptionAgentSid && participant.sid === this.transcriptionAgentSid) {
+        void this.failCapture(room, this.microphoneRevision)
+      }
     })
     room.registerTextStreamHandler('lk.transcription', (reader, participantInfo) => {
       if (this.room !== room) return
@@ -118,11 +125,14 @@ export class LiveKitRealtimeSession {
       const check = () => {
         if (signal.aborted || this.room !== room) {
           cancel()
-        } else if (Array.from(room.remoteParticipants.values()).some(participant =>
-          participant.isAgent && participant.attributes['lk.agent.state'] === 'listening'
-        )) {
-          finish(resolve)
+          return
         }
+        const agent = Array.from(room.remoteParticipants.values()).find(participant =>
+          participant.sid && participant.isAgent && participant.attributes['lk.agent.state'] === 'listening'
+        )
+        if (!agent) return
+        this.transcriptionAgentSid = agent.sid
+        finish(resolve)
       }
       const timer = setTimeout(() => {
         finish(reject, new DOMException('The transcription agent did not become ready', 'TimeoutError'))
@@ -302,6 +312,7 @@ export class LiveKitRealtimeSession {
     this.invalidateCapture()
     const room = this.room
     this.room = null
+    this.transcriptionAgentSid = null
     this.reconnectMute = null
     this.seenSegments.clear()
     this.turnBlocked = false

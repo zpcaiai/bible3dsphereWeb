@@ -69,6 +69,11 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
           if (!allowed()) return
           // The room can be joined before its transcription agent is listening.
           setState(request.current === controller && next === 'IDLE' ? 'CONNECTING' : next)
+          if (request.current !== controller && (next === 'DISCONNECTED' || next === 'ERROR')) {
+            setError(en
+              ? 'Realtime input disconnected. Your draft is kept. Start again or use recorded input.'
+              : '实时转写已断开。草稿已保留，可重新开始或使用录音转写。')
+          }
         },
         onFinalTranscript: (text) => {
           if (!allowed()) return
