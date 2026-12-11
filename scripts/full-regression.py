@@ -99,7 +99,7 @@ try:
     before = snapshot()
     (OUTPUT / 'source-before.json').write_text(json.dumps(before, indent=2))
     assert all(not value['trackedStatus'] for value in before.values()), 'Tracked sources must start clean'
-    assert before['backend']['head'] == '60c2a551171f828e61051ac9b1d407ed2a055cf1'
+    assert before['backend']['head'] == 'a32a1a5e39490d116cf7ad1999254cc0214ad9b6'
     run('release-proof-unit', FRONTEND, [sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_release_html.py', '-v'])
     run('frontend-build', FRONTEND, ['npm', 'run', 'build'])
     # The ordinary build may write generated translations, so finish it first.
