@@ -104,6 +104,20 @@ async function toPlayableAudioSource(blob) {
   return { url: `data:${blob.type || 'audio/mpeg'};base64,${encoded}`, revoke: false }
 }
 
+function releaseBubbleAudio(session) {
+  const { audio, objectUrl, revoke } = session
+  session.audio = null
+  session.objectUrl = ''
+  session.revoke = false
+  if (audio) {
+    audio.onended = null
+    audio.onerror = null
+    audio.pause?.()
+    audio.src = ''
+  }
+  if (revoke && objectUrl) URL.revokeObjectURL?.(objectUrl)
+}
+
 function renderPortraitMouth(viseme, jawOpen, lipRound, lipPress, speaking, mood) {
   const activeOpacity = speaking ? Math.min(0.76, 0.28 + jawOpen * 0.45 + lipPress * 0.2) : 0.16
   if (viseme === VISEME_SHAPES.BILABIAL) {
@@ -312,15 +326,7 @@ function JdtConversation({ user, onOpenSafety }) {
     bubbleTtsRef.current = null
     if (active) {
       active.controller?.abort()
-      if (active.audio) {
-        active.audio.onended = null
-        active.audio.onerror = null
-        active.audio.pause?.()
-        active.audio.src = ''
-      }
-      if (active.revoke && active.objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-        URL.revokeObjectURL(active.objectUrl)
-      }
+      releaseBubbleAudio(active)
       active.loop?.stop()
       if (cancelSynth && active.utteranceActive) {
         globalThis.speechSynthesis?.cancel?.()
@@ -355,15 +361,7 @@ function JdtConversation({ user, onOpenSafety }) {
     bubbleTtsRef.current = null
     if (active) {
       active.controller?.abort()
-      if (active.audio) {
-        active.audio.onended = null
-        active.audio.onerror = null
-        active.audio.pause?.()
-        active.audio.src = ''
-      }
-      if (active.revoke && active.objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-        URL.revokeObjectURL(active.objectUrl)
-      }
+      releaseBubbleAudio(active)
       active.loop?.stop()
       if (active.utteranceActive) globalThis.speechSynthesis?.cancel?.()
     }
@@ -519,7 +517,8 @@ function JdtConversation({ user, onOpenSafety }) {
 
     const { langCode, voiceName } = detectSpeechLocale(spokenText, lang)
     const startBrowserUtterance = () => {
-      if (bubbleGenRef.current !== gen) return
+      // A decode failure can fire error and also reject play().
+      if (bubbleGenRef.current !== gen || session.utteranceActive) return
       const synth = globalThis.speechSynthesis
       const Utterance = globalThis.SpeechSynthesisUtterance
       if (!synth || typeof synth.speak !== 'function' || typeof Utterance !== 'function') {
@@ -529,6 +528,8 @@ function JdtConversation({ user, onOpenSafety }) {
           : '当前浏览器暂不支持语音朗读，已保留文字内容。')
         return
       }
+      releaseBubbleAudio(session)
+      loop.stop()
       synth.cancel?.()
       const utterance = new Utterance(spokenText)
       const matchedVoice = pickVoiceFor(spokenText)
@@ -560,8 +561,7 @@ function JdtConversation({ user, onOpenSafety }) {
     }
 
     if (typeof globalThis.Audio === 'function') {
-      let playedViaServer = false
-      let serverDiagnostic = ''
+      let serverFailed = false
       try {
         const response = await fetch(`${API_BASE}/tts`, {
           method: 'POST',
@@ -580,50 +580,28 @@ function JdtConversation({ user, onOpenSafety }) {
               if (source.revoke) URL.revokeObjectURL(source.url)
               return
             }
-            const audio = new globalThis.Audio(source.url)
-            session.audio = audio
             session.objectUrl = source.url
             session.revoke = source.revoke
+            const audio = new globalThis.Audio(source.url)
+            session.audio = audio
             audio.onended = () => {
               if (bubbleGenRef.current === gen) stopBubbleTts({ cancelSynth: false })
             }
-            audio.onerror = () => {
-              if (bubbleGenRef.current !== gen) return
-              audio.onended = null
-              audio.onerror = null
-              session.audio = null
-              if (session.revoke && session.objectUrl) {
-                URL.revokeObjectURL(session.objectUrl)
-                session.objectUrl = ''
-                session.revoke = false
-              }
-              startBrowserUtterance()
-            }
+            audio.onerror = startBrowserUtterance
             const playPromise = audio.play?.()
             if (playPromise && typeof playPromise.then === 'function') {
               await playPromise
             }
-            if (bubbleGenRef.current !== gen || controller.signal.aborted) return
+            if (bubbleGenRef.current !== gen || controller.signal.aborted || session.audio !== audio) return
             loop.start({ mediaElement: audio })
-            playedViaServer = true
+            return
           }
         }
-      } catch (caught) {
-        serverDiagnostic = String(caught?.message || 'tts-fallback')
-        if (session.audio) {
-          session.audio.onended = null
-          session.audio.onerror = null
-          session.audio.pause?.()
-          session.audio = null
-        }
-        if (session.revoke && session.objectUrl) {
-          URL.revokeObjectURL(session.objectUrl)
-          session.objectUrl = ''
-          session.revoke = false
-        }
+      } catch {
+        serverFailed = true
       }
-      if (playedViaServer || bubbleGenRef.current !== gen || controller.signal.aborted) return
-      if (serverDiagnostic && !globalThis.speechSynthesis) {
+      if (bubbleGenRef.current !== gen || controller.signal.aborted) return
+      if (serverFailed && !globalThis.speechSynthesis) {
         stopBubbleTts({ cancelSynth: false })
         setPlaybackError(lang === 'en'
           ? 'Voice playback is unavailable right now; text remains available.'

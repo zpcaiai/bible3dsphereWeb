@@ -1190,6 +1190,66 @@ describe('小迪 digital-human conversation', () => {
     }
   })
 
+  it.each(['error-and-rejection', 'late-media-error'])(
+    'releases the failed bubble audio and starts one browser utterance (%s)',
+    async (timing) => {
+      await start()
+      const reply = '我们可以先写下两个想法。'
+      fetchMock.mockImplementation((url) => {
+        if (String(url).endsWith('/tts')) {
+          return Promise.resolve({ ok: true, blob: async () => new Blob(['voice'], { type: 'audio/mpeg' }) })
+        }
+        return json(answer(reply))
+      })
+      const speak = vi.fn()
+      const cancel = vi.fn()
+      const revoke = vi.fn()
+      let audio
+      vi.stubGlobal('Audio', class {
+        constructor(src) { this.src = src; audio = this }
+        pause = vi.fn()
+        async play() {
+          if (timing === 'error-and-rejection') {
+            this.onerror()
+            throw new DOMException('Could not decode audio', 'NotSupportedError')
+          }
+        }
+      })
+      vi.stubGlobal('URL', class extends URL {
+        static createObjectURL = () => 'blob:failed-bubble'
+        static revokeObjectURL = revoke
+      })
+      vi.stubGlobal('SpeechSynthesisUtterance', class {
+        constructor(text) { this.text = text }
+      })
+      vi.stubGlobal('speechSynthesis', { speak, cancel, getVoices: () => [] })
+
+      fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '帮我想想' } })
+      fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+      const article = (await screen.findByText(reply)).closest('article')
+      const button = article.querySelector('.jdt-bubble-tts')
+      await act(async () => { fireEvent.click(button) })
+      if (timing === 'late-media-error') {
+        expect(speak).not.toHaveBeenCalled()
+        act(() => audio.onerror())
+      }
+
+      expect.soft(speak).toHaveBeenCalledOnce()
+      expect(speak.mock.calls[0][0].text).toBe(reply)
+      expect.soft(audio.pause).toHaveBeenCalledOnce()
+      expect.soft(audio.src).toBe('')
+      expect(revoke).toHaveBeenCalledOnce()
+      expect(revoke).toHaveBeenCalledWith('blob:failed-bubble')
+      expect(button.getAttribute('aria-pressed')).toBe('true')
+      expect(document.querySelector('.jdt-avatar').dataset.speaking).toBe('true')
+      cancel.mockClear()
+      fireEvent.click(button)
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(button.getAttribute('aria-pressed')).toBe('false')
+      expect(document.querySelector('.jdt-avatar').dataset.viseme).toBe('REST')
+    },
+  )
+
   it('reads safe message bubbles aloud with 5-viseme lip-sync & facial expressions and blocks unreviewed theological speech', async () => {
     const persist = vi.spyOn(Storage.prototype, 'setItem')
     let activeUtterance = null
