@@ -66,6 +66,65 @@ describe('小迪 digital-human conversation', () => {
     expect(screen.getByText('一周可以分三次，每次学习一小时。')).toBeTruthy()
   })
 
+  it.each([true, false])('reconciles pending memory when settings are reopened (server commit: %s)', async (committed) => {
+    await start()
+    const readMemory = vi.fn()
+    const sent = vi.fn()
+    let enabled = true
+    let originalSignal, settleRevocation
+    fetchMock.mockImplementation((url, init) => {
+      if (url.endsWith('/memory')) {
+        readMemory(enabled)
+        return json({ enabled, items: [] })
+      }
+      if (url.endsWith('/memory/consent')) return new Promise((resolve) => {
+        originalSignal = init.signal
+        settleRevocation = () => {
+          enabled = !committed
+          resolve(committed ? json({ enabled, items: [] }) : json({ detail: '变更失败' }, 503))
+        }
+      })
+      if (url.endsWith('/agent/chat')) {
+        sent(JSON.parse(init.body))
+        return json(answer(`设置生命周期回复-${sent.mock.calls.length}`))
+      }
+      return json(answer())
+    })
+    const settings = screen.getByRole('button', { name: '设置语音、记忆与工具' })
+    const consent = () => screen.getByLabelText('我同意保存并使用偏好记忆')
+    const open = () => {
+      fireEvent.click(settings)
+      fireEvent.click(screen.getByText('语音、记忆与工具', { exact: true }))
+    }
+    const ask = async (index) => {
+      fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: `设置生命周期问题-${index}` } })
+      fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+      await screen.findByText(`设置生命周期回复-${index}`)
+    }
+
+    open()
+    await waitFor(() => expect(consent().checked).toBe(true))
+    fireEvent.click(consent())
+    expect(originalSignal).toBeTruthy()
+    fireEvent.click(settings)
+    await act(async () => {})
+    open()
+    await act(async () => {})
+
+    expect.soft(originalSignal.aborted).toBe(false)
+    expect.soft(readMemory).toHaveBeenCalledOnce()
+    expect.soft(consent().disabled).toBe(true)
+    await ask(1)
+    expect.soft(sent.mock.calls[0][0].useMemory).toBe(false)
+
+    await act(async () => { settleRevocation() })
+    expect(readMemory.mock.calls).toEqual([[true], [!committed]])
+    expect(consent().disabled).toBe(false)
+    expect(consent().checked).toBe(!committed)
+    await ask(2)
+    expect(sent.mock.calls[1][0].useMemory).toBe(!committed)
+  })
+
   it.each([
     ['in-flight edits', '手写草稿', '手写草稿加上补充', '新的语音内容', '手写草稿加上补充\n新的语音内容'],
     ['existing newline', '手写草稿\n', '手写草稿\n', '新的语音内容', '手写草稿\n新的语音内容'],
