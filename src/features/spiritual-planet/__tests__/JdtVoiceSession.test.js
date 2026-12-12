@@ -64,6 +64,87 @@ it('does not decode or play a late audio response after interruption', async () 
   session.dispose()
 })
 
+it.each([
+  ['resume', 'zh'], ['load', 'en'], ['decode', 'zh'], ['interrupt', 'zh'], ['presenter', 'zh'],
+])('bounds reviewed audio preparation (%s)', async (phase, language) => {
+  const previousLanguage = getRuntimeLang()
+  setRuntimeLang(language)
+  vi.useFakeTimers()
+  let finish
+  const pendingPhase = new Promise((resolve) => { finish = resolve })
+  const bytes = new ArrayBuffer(128)
+  const decoded = { duration: 2 }
+  const output = { start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn() }
+  const createBufferSource = vi.fn(() => output)
+  const loadAudio = vi.fn(() => ['load', 'interrupt'].includes(phase) ? pendingPhase : Promise.resolve(bytes))
+  const decodeAudioData = vi.fn(() => phase === 'decode' ? pendingPhase : Promise.resolve(decoded))
+  class Context {
+    resume() { return phase === 'resume' ? pendingPhase : Promise.resolve() }
+    close() { return Promise.resolve() }
+    decodeAudioData = decodeAudioData
+    createBufferSource = createBufferSource
+    createAnalyser() { return { connect: vi.fn(), disconnect: vi.fn() } }
+  }
+  vi.stubGlobal('AudioContext', Context)
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  const presenter = phase === 'presenter' ? {
+    play: vi.fn((_buffer, _signal, { onState }) => {
+      onState('WAITING_FOR_TOUCH')
+      return pendingPhase
+    }),
+    stop: vi.fn(),
+  } : null
+  const onState = vi.fn()
+  const onError = vi.fn()
+  const session = new JdtVoiceSession({ onState, onError })
+  const pending = session.play(loadAudio, { presenter })
+  const signal = session.playbackRequest.signal
+  try {
+    await vi.advanceTimersByTimeAsync(34999)
+    expect(onError).not.toHaveBeenCalled()
+    expect(signal.aborted).toBe(false)
+    if (phase === 'interrupt') session.interrupt()
+    await vi.advanceTimersByTimeAsync(1)
+
+    if (phase === 'presenter') {
+      expect(presenter.play).toHaveBeenCalledOnce()
+      expect(onState).toHaveBeenLastCalledWith('WAITING_FOR_TOUCH')
+      expect(signal.aborted).toBe(false)
+      expect(onError).not.toHaveBeenCalled()
+      finish()
+      await pending
+      expect(onState).toHaveBeenLastCalledWith('IDLE')
+      return
+    }
+
+    expect.soft(signal.aborted).toBe(true)
+    expect.soft(session.playbackRequest).toBeNull()
+    if (phase === 'interrupt') {
+      expect(onError).not.toHaveBeenCalled()
+      expect(onState).toHaveBeenLastCalledWith('IDLE')
+    } else {
+      expect.soft(onState).toHaveBeenLastCalledWith('ERROR')
+      expect(onError).toHaveBeenCalledOnce()
+      expect(onError.mock.calls[0][0].message).toBe(language === 'en'
+        ? 'Speech preparation timed out. You can continue in text.'
+        : '语音准备超时，可以继续文字对话。')
+    }
+
+    finish(phase === 'decode' ? decoded : bytes)
+    await pending
+    expect(createBufferSource).not.toHaveBeenCalled()
+    if (phase === 'resume') expect(loadAudio).not.toHaveBeenCalled()
+    if (phase === 'load' || phase === 'interrupt') expect(decodeAudioData).not.toHaveBeenCalled()
+  } finally {
+    session.dispose()
+    finish()
+    await pending
+    vi.useRealTimers()
+    setRuntimeLang(previousLanguage)
+  }
+})
+
 it('requires explicit consent before requesting hardware and rejects unavailable capture', async () => {
   const getUserMedia = vi.fn()
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
