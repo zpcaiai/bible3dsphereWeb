@@ -6,7 +6,9 @@ from http.client import HTTPException, HTTPSConnection
 from urllib.parse import urlparse, parse_qs
 import asyncio
 import json
+from aiohttp import ClientError
 import edge_tts
+from edge_tts.exceptions import EdgeTTSException
 
 TTS_BACKEND = "stephenzao-biblesphere.hf.space"
 MAX_POST_BYTES = 32768
@@ -144,8 +146,9 @@ class handler(BaseHTTPRequestHandler):
             return
         try:
             audio = asyncio.run(_synth(text, voice, rate, pitch))
-        except Exception as e:  # noqa: BLE001
-            self._json(502, {"ok": False, "error": str(e)})
+        except (ClientError, EdgeTTSException, OSError, ValueError) as error:
+            self.log_error("Edge TTS transport or input error (%s)", type(error).__name__)
+            self._json(502, {"ok": False, "error": "voice playback unavailable"})
             return
         if not audio:
             self._json(502, {"ok": False, "error": "empty audio"})
