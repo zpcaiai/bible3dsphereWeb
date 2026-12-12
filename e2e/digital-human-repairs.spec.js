@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { chromium, expect, test } from '@playwright/test'
 import fs from 'node:fs/promises'
 import crypto from 'node:crypto'
 
@@ -161,10 +161,23 @@ test('scripture: Samuel anointing David uses the actual relationship reference',
 })
 
 test.describe('conversation header layout', () => {
-  test.describe('Xiaodi 3D preview', () => {
-    test.use({ launchOptions: { args: ['--enable-webgl', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] } })
+  const webglTest = test.extend({
+    page: async ({ baseURL }, use) => {
+      const browser = await chromium.launch({
+        channel: 'chrome',
+        args: ['--enable-webgl', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+      })
+      try {
+        const page = await browser.newPage({ baseURL, isMobile: true, hasTouch: true })
+        await use(page)
+      } finally {
+        await browser.close()
+      }
+    },
+  })
 
-    test('uses the existing portrait during WebGL loss and resumes rendering on recovery', async ({ page }, info) => {
+  test.describe('Xiaodi 3D preview', () => {
+    webglTest('uses the existing portrait during WebGL loss and resumes rendering on recovery', async ({ page }, info) => {
       await page.setViewportSize({ width: 390, height: 844 })
       await openPublicDemo(page)
       await page.getByRole('button', { name: '心迹', exact: true }).click()
