@@ -271,6 +271,7 @@ function JdtConversation({ user, onOpenSafety }) {
   const [lipRuntime, setLipRuntime] = useState(null), [lipEnabled, setLipEnabled] = useState(false)
   const lipHost = useRef(null)
   const voice = useRef(null), mouth = useRef(0), options = useRef(null)
+  const memoryChange = useRef(null)
   const expressionRef = useRef({ ...NEUTRAL_ANIMATION_FRAME, mood: 'IDLE' })
   const cueRef = useRef(null)
   const bubbleTtsRef = useRef(null), bubbleGenRef = useRef(0)
@@ -742,7 +743,7 @@ function JdtConversation({ user, onOpenSafety }) {
       <p>{c.intro}</p>
       <p className="jdt-disclosure">{c.disclosure}</p>
       {signedIn && <><button type="button" className="jdt-quiet" aria-expanded={features} onClick={() => toggleVoicePanel(false)}>{lang === 'en' ? 'Configure voice, memory and tools' : '设置语音、记忆与工具'}</button>
-        {features && <JdtCapabilitiesPanel lang={lang} defaultOpen={quickVoiceOpen} defaultVoice={quickVoiceOpen} onInvalidate={invalidateCapabilities} onAvatarRuntime={setLipRuntime} onOptions={(value) => { options.current = value }} />}</>}
+        {features && <JdtCapabilitiesPanel lang={lang} defaultOpen={quickVoiceOpen} defaultVoice={quickVoiceOpen} onInvalidate={invalidateCapabilities} onAvatarRuntime={setLipRuntime} onOptions={(value) => { options.current = value }} memoryChange={memoryChange} />}</>}
       {onOpenSafety && <button type="button" className="jdt-quiet" onClick={onOpenSafety}>{c.safety} ↗</button>}
     </aside>
     <div className="jdt-conversation">

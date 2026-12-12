@@ -7,7 +7,7 @@ function isMemorySnapshot(snapshot) {
     && snapshot.items.every((item) => typeof item?.id === 'string' && typeof item.kind === 'string' && typeof item.value === 'string')
 }
 
-export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatarRuntime, lang = 'zh', defaultOpen = false, defaultVoice = false }) {
+export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatarRuntime, memoryChange, lang = 'zh', defaultOpen = false, defaultVoice = false }) {
   const en = lang === 'en'
   const text = useCallback((zh, english) => en ? english : zh, [en])
   const [memory, setMemory] = useState({ enabled: false, items: [] })
@@ -23,11 +23,14 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
   const [tool, setTool] = useState('calculator'), [argument, setArgument] = useState('')
   const [result, setResult] = useState(null), [exported, setExported] = useState(null)
   const detailsRef = useRef(null)
+  const localMemoryChange = useRef(null)
+  const pendingMemoryChange = memoryChange ?? localMemoryChange
   const requests = useRef(new Set()), active = useRef(true), options = useRef(onOptions)
   options.current = onOptions
   const avatarRuntime = useRef(onAvatarRuntime); avatarRuntime.current = onAvatarRuntime
-  const api = useCallback(async (path, method = 'GET', body) => {
-    const controller = new AbortController(); requests.current.add(controller)
+  const api = useCallback(async (path, method = 'GET', body, { keepOnUnmount = false } = {}) => {
+    const controller = new AbortController()
+    if (!keepOnUnmount) requests.current.add(controller)
     const timer = setTimeout(() => controller.abort(), 16000)
     try {
       const response = await fetch(`${API_BASE}/agent/jdt/${path}`, authFetchInit(getToken(), {
@@ -47,13 +50,15 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
   useEffect(() => {
     let current = true
     setMemoryState('loading'); setMemoryError('')
-    api('memory').then((snapshot) => {
+    const previousChange = pendingMemoryChange.current
+    const snapshotRequest = previousChange ? previousChange.then(() => current ? api('memory') : null) : api('memory')
+    snapshotRequest.then((snapshot) => {
       if (!current) return
       if (!isMemorySnapshot(snapshot)) throw new Error(text('记忆服务暂不可用', 'Memory unavailable'))
       setMemory(snapshot); setMemoryState('ready')
     }).catch((caught) => { if (current) { setMemoryState('error'); setMemoryError(caught.name === 'AbortError' ? text('记忆读取超时，请重新读取。', 'Memory timed out; reload to reconcile.') : caught.message) } })
     return () => { current = false }
-  }, [api, text, memoryRevision]) // Account/tenant changes remount the parent conversation.
+  }, [api, text, memoryRevision, pendingMemoryChange]) // Account/tenant changes remount the parent conversation.
   useEffect(() => {
     let current = true
     setRuntimeError('')
@@ -95,7 +100,15 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
   }
   function changeMemory(path, method, body) {
     return action(async () => {
-      const snapshot = await api(path, method, body)
+      // A visibility change does not cancel an already submitted write. A
+      // reopened panel waits for it to settle before reading a fresh snapshot.
+      const operation = api(path, method, body, { keepOnUnmount: true })
+      const clearPending = () => {
+        if (pendingMemoryChange.current === settled) pendingMemoryChange.current = null
+      }
+      const settled = operation.then(clearPending, clearPending)
+      pendingMemoryChange.current = settled
+      const snapshot = await operation
       if (!active.current) return
       if (!isMemorySnapshot(snapshot)) throw new Error(text('记忆服务返回的状态不完整。', 'The memory service returned an incomplete status.'))
       setMemory(snapshot)
@@ -112,6 +125,7 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
   }, [defaultVoice])
   const labels = { preferred_name:text('称呼', 'Preferred name'), language:text('语言', 'Language'), reply_style:text('表达风格', 'Reply style'), learning_goal:text('学习目标', 'Learning goal'), interests:text('兴趣', 'Interests') }
   const customVoice = runtime?.voice?.profile?.voiceKind === 'CONFIGURED_VOICE'
+  const waitingForMemory = memoryMutationPending || (memoryState === 'loading' && Boolean(pendingMemoryChange.current))
   return <details ref={detailsRef} className="jdt-capabilities"><summary>{text('语音、记忆与工具', 'Voice, memory and tools')}</summary>
     {(error || memoryError || runtimeError) && <p role="alert">{[error, memoryError, runtimeError].filter(Boolean).join(' · ')}</p>}
     {memoryError && <button type="button" disabled={pending} onClick={() => { onInvalidate?.(); setError(''); setMemoryRevision((revision) => revision + 1) }}>{text('重新读取偏好记忆', 'Reload preferences')}</button>}
@@ -126,7 +140,7 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
     </fieldset>
     <fieldset disabled={pending || memoryState !== 'ready'}><legend>{text('偏好记忆', 'Preference memory')}</legend>
       <p>{text('默认关闭。只保存你明确填写的简短非敏感偏好，保留 7 天，可查看、删除、导出或关闭。不会保存聊天记录。', 'Off by default. Save only explicit non-sensitive preferences for 7 days; view, delete, export or revoke. Chat is not stored.')}</p>
-      {memoryMutationPending && <p role="status">{text('正在确认偏好变更，本次等待期间的新对话不会使用偏好记忆。', 'Confirming your preference change. New messages will use no saved preferences while it is pending.')}</p>}
+      {waitingForMemory && <p role="status">{text('正在确认偏好变更，本次等待期间的新对话不会使用偏好记忆。', 'Confirming your preference change. New messages will use no saved preferences while it is pending.')}</p>}
       <label><input type="checkbox" checked={memory.enabled} disabled={pending || memoryState !== 'ready'} onChange={(e) => void changeMemory('memory/consent', 'PUT', { enabled: e.target.checked })} />{text('我同意保存并使用偏好记忆', 'I consent to storing and using preferences')}</label>
       <form onSubmit={(e) => { e.preventDefault(); void changeMemory('memory', 'POST', { kind, value }) }}>
         <select aria-label={text('偏好类型', 'Preference type')} value={kind} onChange={(e) => setKind(e.target.value)}>{Object.entries(labels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
