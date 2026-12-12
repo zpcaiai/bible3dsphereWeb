@@ -1188,6 +1188,108 @@ describe('小迪 digital-human conversation', () => {
     }
   })
 
+  it.each([
+    ['active recording', 'visibilitychange'],
+    ['pending permission', 'pagehide'],
+  ])('releases the recording microphone when the page leaves the foreground (%s)', async (phase, event) => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const stop = vi.fn()
+    const stream = { getTracks: () => [{ stop }] }
+    let grant
+    const microphone = vi.fn(() => phase === 'active recording' ? Promise.resolve(stream)
+      : new Promise(resolve => { grant = () => resolve(stream) }))
+    const makeRecorder = vi.fn()
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: microphone } })
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    vi.stubGlobal('AudioContext', class {
+      async resume() {}
+      async close() {}
+      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+      createAnalyser() { return { disconnect() {} } }
+    })
+    vi.stubGlobal('MediaRecorder', class {
+      constructor() { makeRecorder() }
+      static isTypeSupported() { return true }
+      start() { this.state = 'recording' }
+      stop() { this.state = 'inactive'; this.onstop?.() }
+    })
+    await start()
+    fireEvent.click(screen.getByRole('button', { name: '开启语音' }))
+    fireEvent.click(screen.getByRole('button', { name: '一键同意并启用语音' }))
+    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    fireEvent.change(draft, { target: { value: '保留文字草稿' } })
+    fireEvent.click(screen.getByRole('button', { name: '开始录音／监听打断' }))
+    await waitFor(() => expect(microphone).toHaveBeenCalledOnce())
+    if (phase === 'active recording') {
+      await screen.findByRole('button', { name: '结束录音' })
+      visibility.mockReturnValue('hidden')
+      fireEvent(document, new Event(event))
+    } else {
+      fireEvent(window, new Event(event))
+      await act(async () => { grant() })
+    }
+    expect(stop).toHaveBeenCalledOnce()
+    expect(makeRecorder).toHaveBeenCalledTimes(phase === 'active recording' ? 1 : 0)
+    expect(draft.value).toBe('保留文字草稿')
+    expect(screen.getByRole('button', { name: '开始录音／监听打断' }).disabled).toBe(true)
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/speech/transcribe'))).toHaveLength(0)
+    visibility.mockReturnValue('visible')
+    fireEvent(event === 'pagehide' ? window : document, new Event(event === 'pagehide' ? 'pageshow' : event))
+    expect(screen.getByRole('button', { name: '开始录音／监听打断' }).disabled).toBe(false)
+    expect(microphone).toHaveBeenCalledOnce()
+  })
+
+  it.each(['requesting token', 'listening'])('retires realtime input when the page becomes hidden (%s)', async (phase) => {
+    const { LiveKitRealtimeSession } = await import('../digital-human/LiveKitRealtimeSession')
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const connect = vi.spyOn(LiveKitRealtimeSession.prototype, 'connect').mockResolvedValue(undefined)
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'waitForTranscriptionAgent').mockResolvedValue(undefined)
+    let deliver
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'setMicrophoneEnabled').mockImplementation(async function () {
+      deliver = this.onFinalTranscript
+      this.setState('LISTENING')
+    })
+    const disconnect = vi.spyOn(LiveKitRealtimeSession.prototype, 'disconnect').mockResolvedValue(undefined)
+    const tokenPayload = { token: 'test-room', url: 'wss://example.test' }
+    let grant
+    const token = vi.fn(() => phase === 'listening' ? json(tokenPayload)
+      : new Promise(resolve => { grant = async () => resolve(await json(tokenPayload)) }))
+    await start()
+    fetchMock.mockImplementation((url, options) => {
+      if (url.endsWith('/livekit/token')) return token(options.signal)
+      if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+      return json(answer())
+    })
+    fireEvent.click(screen.getByRole('button', { name: '开启语音' }))
+    fireEvent.click(screen.getByRole('button', { name: '一键同意并启用语音' }))
+    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    fireEvent.change(draft, { target: { value: '原来的文字草稿' } })
+    fireEvent.change(screen.getByLabelText('语音输入方式'), { target: { value: 'livekit' } })
+    const startRealtime = await screen.findByRole('button', { name: '开始实时转写' })
+    fireEvent.click(startRealtime)
+    await waitFor(() => expect(token).toHaveBeenCalledOnce())
+    if (phase === 'listening') await screen.findByText('LISTENING')
+
+    visibility.mockReturnValue('hidden')
+    fireEvent(document, new Event('visibilitychange'))
+    if (phase === 'listening') {
+      expect(disconnect).toHaveBeenCalledOnce()
+      act(() => deliver('过期的实时转写'))
+    } else {
+      expect(token.mock.calls[0][0].aborted).toBe(true)
+      await act(async () => { await grant() })
+      expect(connect).not.toHaveBeenCalled()
+    }
+    expect(startRealtime.disabled).toBe(true)
+    expect(draft.value).toBe('原来的文字草稿')
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    expect(startRealtime.disabled).toBe(false)
+    expect(token).toHaveBeenCalledOnce()
+  })
+
   it('uses the actual bubble audio position and rests while playback is paused or stalled', async () => {
     await start()
     const spoken = '不我啊理'
