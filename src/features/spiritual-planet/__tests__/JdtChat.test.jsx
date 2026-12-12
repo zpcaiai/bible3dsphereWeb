@@ -691,4 +691,110 @@ describe('小迪 digital-human conversation', () => {
     expect(turns[1].useMemory).toBeUndefined()
     expect(turns[1].searchQuery).toBeUndefined()
   })
+
+  it('opens voice capabilities auto-expanded with prepareSpeech via compose quick entry and supports 1-tap voice consent', async () => {
+    fetchMock.mockImplementation((url, init) => {
+      if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+      if (url.endsWith('/runtime')) return json({ voice: { configured: true }, livekit: { configured: false } })
+      if (url.endsWith('/chat')) {
+        const body = JSON.parse(init.body)
+        turns.push(body)
+        return json(answer('快捷开启语音回复'))
+      }
+      return json({ jdtConfigured: true })
+    })
+    render(<JdtChat user={USER} />)
+    await screen.findByText('文字对话')
+    fireEvent.click(screen.getByRole('button', { name: /开启语音/ }))
+    const details = document.querySelector('details.jdt-capabilities')
+    expect(details?.open).toBe(true)
+    const prepareToggle = await screen.findByLabelText('为新回答准备朗读（逐条核对确认）')
+    await waitFor(() => expect(prepareToggle.checked).toBe(true))
+
+    const talkBtn = screen.getByRole('button', { name: '开始录音／监听打断' })
+    expect(talkBtn.disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: '一键同意并启用语音' }))
+    expect(talkBtn.disabled).toBe(false)
+
+    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '测试快捷语音' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    await screen.findByText('快捷开启语音回复')
+    expect(turns[0].prepareSpeech).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: /收起语音/ }))
+    expect(document.querySelector('details.jdt-capabilities')).toBeNull()
+  })
+
+  it('reads safe message bubbles aloud with 5-viseme lip-sync & facial expressions and blocks unreviewed theological speech', async () => {
+    const persist = vi.spyOn(Storage.prototype, 'setItem')
+    let activeUtterance = null
+    class FakeUtterance {
+      constructor(text) {
+        this.text = text
+        this.lang = 'zh-CN'
+      }
+    }
+    const speakSpy = vi.fn((u) => { activeUtterance = u })
+    const cancelSpy = vi.fn()
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance)
+    vi.stubGlobal('speechSynthesis', {
+      speak: speakSpy,
+      cancel: cancelSpy,
+      getVoices: () => [{ name: 'Xiaoxiao', lang: 'zh-CN' }],
+    })
+
+    await start()
+    fetchMock.mockImplementation((url, init) => {
+      if (String(url).endsWith('/tts')) return json({ detail: 'TTS_NOT_CONFIGURED' }, 503)
+      if (String(url).endsWith('/chat')) {
+        const body = JSON.parse(init.body)
+        turns.push(body)
+        const replyText = turns.length === 1
+          ? '不把我们啊理念'
+          : '基督信仰提醒我们在教会与祷告中彼此守望。'
+        return json(answer(replyText))
+      }
+      return json({ jdtConfigured: true })
+    })
+
+    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '测试朗读' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    await screen.findByText('不把我们啊理念')
+
+    const avatar = document.querySelector('.jdt-avatar')
+    expect(avatar.dataset.speaking).toBe('false')
+    expect(avatar.dataset.viseme).toBe('REST')
+
+    const readButtons = screen.getAllByRole('button', { name: '🔊 转语音朗读' })
+    expect(readButtons).toHaveLength(2)
+    fireEvent.click(readButtons[1])
+
+    await waitFor(() => expect(speakSpy).toHaveBeenCalledOnce())
+    expect(activeUtterance.text).toBe('不把我们啊理念')
+    expect(screen.getByRole('button', { name: '⏹ 停止朗读' })).toBeTruthy()
+    expect(avatar.dataset.speaking).toBe('true')
+    expect(document.querySelector('[data-testid="jdt-rig-mouth"]').dataset.viseme).toBe('BILABIAL')
+
+    act(() => { activeUtterance.onboundary?.({ charIndex: 2 }) })
+    expect(document.querySelector('[data-testid="jdt-rig-mouth"]').dataset.viseme).toBe('ROUNDED')
+
+    act(() => { activeUtterance.onboundary?.({ charIndex: 4 }) })
+    expect(document.querySelector('[data-testid="jdt-rig-mouth"]').dataset.viseme).toBe('OPEN')
+
+    act(() => { activeUtterance.onboundary?.({ charIndex: 5 }) })
+    expect(document.querySelector('[data-testid="jdt-rig-mouth"]').dataset.viseme).toBe('DENTAL')
+
+    fireEvent.click(screen.getByRole('button', { name: '⏹ 停止朗读' }))
+    expect(cancelSpy).toHaveBeenCalled()
+    expect(avatar.dataset.speaking).toBe('false')
+    expect(avatar.dataset.viseme).toBe('REST')
+
+    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '信仰话题' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    await screen.findByText('基督信仰提醒我们在教会与祷告中彼此守望。')
+    expect(screen.getByText('朗读需独立人工内容审核。')).toBeTruthy()
+    const faithArticle = screen.getByText('基督信仰提醒我们在教会与祷告中彼此守望。').closest('article')
+    expect(faithArticle.querySelector('.jdt-bubble-tts')).toBeNull()
+    expect(persist).not.toHaveBeenCalled()
+  })
 })

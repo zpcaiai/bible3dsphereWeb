@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { API_BASE, authFetchInit, bearerHeaders } from '../../../api'
 import { getToken } from '../../../auth'
 
-export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatarRuntime, lang = 'zh' }) {
+export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatarRuntime, lang = 'zh', defaultOpen = false, defaultVoice = false }) {
   const en = lang === 'en'
   const text = useCallback((zh, english) => en ? english : zh, [en])
   const [memory, setMemory] = useState({ enabled: false, items: [] })
@@ -13,9 +13,10 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
   const [error, setError] = useState(''), [pending, setPending] = useState(false)
   const [kind, setKind] = useState('language'), [value, setValue] = useState('')
   const [query, setQuery] = useState(''), [searchConsent, setSearchConsent] = useState(false)
-  const [search, setSearch] = useState(false), [voice, setVoice] = useState(false)
+  const [search, setSearch] = useState(false), [voice, setVoice] = useState(() => Boolean(defaultVoice))
   const [tool, setTool] = useState('calculator'), [argument, setArgument] = useState('')
   const [result, setResult] = useState(null), [exported, setExported] = useState(null)
+  const detailsRef = useRef(null)
   const requests = useRef(new Set()), active = useRef(true), options = useRef(onOptions)
   options.current = onOptions
   const avatarRuntime = useRef(onAvatarRuntime); avatarRuntime.current = onAvatarRuntime
@@ -70,9 +71,15 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
     } }
     finally { if (active.current) setPending(false) }
   }
+  useEffect(() => {
+    if (defaultOpen && detailsRef.current) detailsRef.current.open = true
+  }, [defaultOpen])
+  useEffect(() => {
+    if (defaultVoice) setVoice(true)
+  }, [defaultVoice])
   const labels = { preferred_name:text('称呼', 'Preferred name'), language:text('语言', 'Language'), reply_style:text('表达风格', 'Reply style'), learning_goal:text('学习目标', 'Learning goal'), interests:text('兴趣', 'Interests') }
   const customVoice = runtime?.voice?.profile?.voiceKind === 'CONFIGURED_VOICE'
-  return <details className="jdt-capabilities"><summary>{text('语音、记忆与工具', 'Voice, memory and tools')}</summary>
+  return <details ref={detailsRef} className="jdt-capabilities"><summary>{text('语音、记忆与工具', 'Voice, memory and tools')}</summary>
     {(error || memoryError || runtimeError) && <p role="alert">{[error, memoryError, runtimeError].filter(Boolean).join(' · ')}</p>}
     {memoryError && <button type="button" disabled={pending} onClick={() => { onInvalidate?.(); setError(''); setMemoryRevision((revision) => revision + 1) }}>{text('重新读取偏好记忆', 'Reload preferences')}</button>}
     {runtimeError && <button type="button" disabled={pending} onClick={() => setRuntimeRevision((revision) => revision + 1)}>{text('重新读取语音状态', 'Reload voice status')}</button>}
