@@ -1,5 +1,8 @@
 import { transcribeAudioBlob } from '../../../api'
+import { getRuntimeLang } from '../../../i18n/runtime'
 import { cueAt, validateSpeechTiming } from './JdtSpeechTiming'
+
+const PLAYBACK_PREPARATION_TIMEOUT_MS = 35000
 
 export function rms(samples) {
   return Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length)
@@ -168,6 +171,7 @@ export class JdtVoiceSession {
   failCapture(error) { this.cancelCapture(); this.reportCaptureState('ERROR'); this.onCaptureError(error) }
 
   stopPlayback() {
+    clearTimeout(this.playbackStartupTimer); this.playbackStartupTimer = null
     ++this.playRevision; this.playbackRequest?.abort(); this.playbackRequest = null
     const presenter = this.presenter; this.presenter = null; presenter?.stop()
     cancelAnimationFrame(this.mouthFrame)
@@ -179,12 +183,20 @@ export class JdtVoiceSession {
 
   interrupt() { this.stopPlayback(); this.onInterrupt(); this.reportPlaybackState('IDLE') }
 
+  failPlayback(error) { this.stopPlayback(); this.onState('ERROR'); this.onError(error) }
+
   async play(loadAudio, { presenter = null } = {}) {
     if (this.disposed) return
     this.stopPlayback()
     const revision = this.playRevision
     const controller = new AbortController(); this.playbackRequest = controller
     this.onState('PREPARING_AUDIO')
+    this.playbackStartupTimer = setTimeout(() => {
+      if (controller.signal.aborted || revision !== this.playRevision || this.disposed) return
+      this.failPlayback(new Error(getRuntimeLang() === 'en'
+        ? 'Speech preparation timed out. You can continue in text.'
+        : '语音准备超时，可以继续文字对话。'))
+    }, PLAYBACK_PREPARATION_TIMEOUT_MS)
     try {
       const context = this.context(); await context.resume()
       if (controller.signal.aborted || revision !== this.playRevision || this.disposed) return
@@ -194,6 +206,7 @@ export class JdtVoiceSession {
       const timing = loaded?.timing ? validateSpeechTiming(loaded.timing) : null
       const buffer = await context.decodeAudioData(bytes)
       if (controller.signal.aborted || revision !== this.playRevision || this.disposed) return
+      clearTimeout(this.playbackStartupTimer); this.playbackStartupTimer = null
       this.timing = timing ? validateSpeechTiming(timing, buffer.duration) : null
       if (presenter) {
         this.presenter = presenter; this.timing = null
@@ -224,7 +237,7 @@ export class JdtVoiceSession {
       this.source.start(); this.onState('SPEAKING'); this.mouthFrame = requestAnimationFrame(animate)
     } catch (error) {
       if (!controller.signal.aborted && revision === this.playRevision && !this.disposed) {
-        this.stopPlayback(); this.onState('ERROR'); this.onError(error)
+        this.failPlayback(error)
       }
     }
   }
