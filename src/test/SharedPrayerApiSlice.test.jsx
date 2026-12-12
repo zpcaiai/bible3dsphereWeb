@@ -174,6 +174,58 @@ describe('Slice w1: SharedPrayerPage (/prayer-share), real GET /api/personal/sea
     expect(focusCall.init.headers['X-Timezone']).toBe('Asia/Shanghai')
   })
 
+  it.each(['timeout', 'caller abort', 'complete'])('keeps the transcription response body cancellable (%s)', async (scenario) => {
+    vi.useFakeTimers()
+    const caller = new AbortController()
+    const cancellation = new DOMException('Recording cancelled', 'AbortError')
+    const result = { transcript: '先核对识别结果', detected_language: 'zh-CN', provider: 'test' }
+    const completed = vi.fn()
+    const failed = vi.fn()
+    let requestSignal, finishBody
+    const json = vi.fn(() => new Promise((resolve, reject) => {
+      finishBody = () => resolve(result)
+      requestSignal.addEventListener('abort', () => reject(requestSignal.reason), { once: true })
+    }))
+    global.fetch = vi.fn(async (_url, { signal }) => {
+      requestSignal = signal
+      return { ok: true, headers: new Headers({ 'content-type': 'application/json' }), json }
+    })
+
+    const pending = transcribeAudioBlob(new Blob(['audio'], { type: 'audio/webm' }), {
+      signal: caller.signal, timeoutMs: 30000,
+    }).then(completed, failed)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(json).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(29999)
+    expect(requestSignal.aborted).toBe(false)
+    expect(completed).not.toHaveBeenCalled()
+    try {
+      if (scenario === 'complete') {
+        finishBody()
+        await pending
+        caller.abort(cancellation)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(completed).toHaveBeenCalledOnce()
+        expect(completed).toHaveBeenCalledWith({
+          transcript: result.transcript, detectedLanguage: 'zh-CN', provider: 'test',
+        })
+        expect(requestSignal.aborted).toBe(false)
+        expect(failed).not.toHaveBeenCalled()
+        return
+      }
+      if (scenario === 'caller abort') caller.abort(cancellation)
+      await vi.advanceTimersByTimeAsync(scenario === 'timeout' ? 1 : 0)
+      expect.soft(requestSignal.aborted).toBe(true)
+      expect(failed).toHaveBeenCalledOnce()
+      if (scenario === 'timeout') expect(failed.mock.calls[0][0].message).toBe('语音转写超时，请稍后重试。')
+      else expect(failed.mock.calls[0][0]).toBe(cancellation)
+      expect(completed).not.toHaveBeenCalled()
+    } finally {
+      finishBody()
+      await pending
+    }
+  })
+
   it('renders all returned groups in PersonalSearchPage, isolates memoryDeck by owner, and offers retry on failure', async () => {
     localStorage.setItem('bible-sphere-user', JSON.stringify({ id: 'user-alice' }))
     localStorage.setItem(
