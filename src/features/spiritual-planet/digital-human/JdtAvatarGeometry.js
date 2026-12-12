@@ -97,7 +97,7 @@ export function applyMouth(scene, energy) {
   mouth.morphTargetInfluences[mouth.morphTargetDictionary.jawOpen] = clamp(energy, 0, 1)
 }
 
-export function applyAvatarExpression(scene, state = {}, timeMs = 0, { reducedMotion = false } = {}) {
+function resolveExpression(state, timeMs, reducedMotion) {
   const rawJaw = Number.isFinite(state?.jawOpen) ? state.jawOpen : (Number.isFinite(state?.energy) ? state.energy : 0)
   const jawOpen = clamp(rawJaw, 0, 1)
   const lipRound = clamp(state?.lipRound, 0, 1)
@@ -111,6 +111,36 @@ export function applyAvatarExpression(scene, state = {}, timeMs = 0, { reducedMo
         ? VISEME_SHAPES.BILABIAL
         : (lipRound >= 0.55 ? VISEME_SHAPES.ROUNDED : (jawOpen >= 0.52 ? VISEME_SHAPES.OPEN : VISEME_SHAPES.DENTAL)))
   )
+
+  const t = Number.isFinite(timeMs) ? timeMs : 0
+  const blink = reducedMotion
+    ? 0
+    : clamp(Number.isFinite(state?.blink) && state.blink > 0 ? state.blink : computeIdleBlink(t), 0, 1)
+  const gazeX = reducedMotion
+    ? 0
+    : clamp(
+      Number.isFinite(state?.gazeX) && (speaking || state.gazeX !== 0)
+        ? state.gazeX
+        : Math.sin(t / 1900) * 0.35,
+      -1,
+      1,
+    )
+  const gazeY = reducedMotion
+    ? 0
+    : clamp(
+      Number.isFinite(state?.gazeY) && (speaking || state.gazeY !== 0)
+        ? state.gazeY
+        : (mood === 'THINKING' ? 0.28 : Math.cos(t / 2300) * 0.18),
+      -0.6,
+      0.6,
+    )
+
+  return { viseme, jawOpen, lipRound, lipPress, blink, gazeX, gazeY, speaking, mood, t }
+}
+
+export function applyAvatarExpression(scene, state = {}, timeMs = 0, { reducedMotion = false } = {}) {
+  const { viseme, jawOpen, lipRound, lipPress, blink, gazeX, gazeY, speaking, mood, t } =
+    resolveExpression(state, timeMs, reducedMotion)
 
   applyMouth(scene, viseme === VISEME_SHAPES.BILABIAL ? Math.min(0.1, jawOpen * 0.3) : jawOpen)
   const mouth = scene.getObjectByName('Mouth')
@@ -148,29 +178,6 @@ export function applyAvatarExpression(scene, state = {}, timeMs = 0, { reducedMo
     mouth.scale.set(mouthBase.sx * gentleSmile, mouthBase.sy, mouthBase.sz)
     mouth.position.z = mouthBase.pz
   }
-
-  const t = Number.isFinite(timeMs) ? timeMs : 0
-  const blink = reducedMotion
-    ? 0
-    : clamp(Number.isFinite(state?.blink) && state.blink > 0 ? state.blink : computeIdleBlink(t), 0, 1)
-  const gazeX = reducedMotion
-    ? 0
-    : clamp(
-      Number.isFinite(state?.gazeX) && (speaking || state.gazeX !== 0)
-        ? state.gazeX
-        : Math.sin(t / 1900) * 0.35,
-      -1,
-      1,
-    )
-  const gazeY = reducedMotion
-    ? 0
-    : clamp(
-      Number.isFinite(state?.gazeY) && (speaking || state.gazeY !== 0)
-        ? state.gazeY
-        : (mood === 'THINKING' ? 0.28 : Math.cos(t / 2300) * 0.18),
-      -0.6,
-      0.6,
-    )
 
   const eyes = []
   const highlights = []
@@ -256,4 +263,62 @@ export function applyAvatarExpression(scene, state = {}, timeMs = 0, { reducedMo
   }
 
   return { viseme, jawOpen, blink, gazeX, gazeY, speaking, mood }
+}
+
+export function validatePortraitManifest(manifest) {
+  if (manifest?.id !== 'xiaodi-david-portrait-preview-v2' || manifest.asset !== 'portrait-v2.glb'
+    || manifest.sourcePortrait !== 'david.webp' || !/^[a-f0-9]{64}$/.test(manifest.sha256)
+    || manifest.sourcePortraitBytes !== 22858
+    || manifest.sourcePortraitSha256 !== 'a13f8451d2a1e16d714a9c80f2ad966493acdd53480d9394d07a5d94f40da0d1'
+    || manifest.reviewState !== 'PREVIEW_ONLY' || manifest.productionApproved !== false
+    || !Number.isInteger(manifest.bytes) || manifest.bytes < 1 || manifest.bytes > 2 * 1024 * 1024) {
+    throw new Error('人物肖像资产校验失败')
+  }
+}
+
+export function bindPortraitExpression(scene) {
+  const parts = []
+  let material
+  let cavity
+  scene.traverse((node) => {
+    if (!node.isMesh) return
+    if (node.material.name === 'DavidPortrait') material = node.material
+    if (node.name === 'OralCavity') cavity = node
+    if (node.morphTargetDictionary) parts.push(node)
+  })
+  const required = ['jawOpen', 'lipRound', 'lipPress', 'dental', 'blink', 'browLift', 'gazeX', 'gazeY', 'headNod', 'headTilt']
+  const surface = parts.find((node) => node.material === material)
+  if (!material || !cavity || required.some((name) => surface?.morphTargetDictionary[name] === undefined)) {
+    throw new Error('人物肖像缺少表情变形')
+  }
+
+  function update(state = {}, timeMs = 0, { reducedMotion = false } = {}) {
+    const expression = resolveExpression(state, timeMs, reducedMotion)
+    const { viseme, lipRound, lipPress, blink, gazeX, gazeY, speaking, mood, t } = expression
+    const jawOpen = viseme === VISEME_SHAPES.BILABIAL ? Math.min(0.04, expression.jawOpen * 0.15) : expression.jawOpen
+    const browLift = speaking ? 0.1 + jawOpen * 0.34 : (mood === 'LISTENING' || mood === 'THINKING' ? 0.24 : 0)
+    const weights = {
+      jawOpen,
+      lipRound: viseme === VISEME_SHAPES.ROUNDED ? Math.max(0.42, lipRound) : 0,
+      lipPress: viseme === VISEME_SHAPES.BILABIAL ? Math.max(0.5, lipPress) : 0,
+      dental: viseme === VISEME_SHAPES.DENTAL ? 0.75 : 0,
+      blink,
+      browLift: reducedMotion ? browLift * 0.35 : browLift,
+      gazeX: gazeX * (1 - blink),
+      gazeY: gazeY * (1 - blink),
+      headNod: reducedMotion ? 0 : (speaking ? jawOpen * 0.72 : Math.sin(t / 1700) * 0.12),
+      headTilt: reducedMotion ? 0 : (mood === 'THINKING' ? 0.6 : Math.sin(t / 3000) * 0.19),
+    }
+    for (const node of parts) {
+      for (const [name, index] of Object.entries(node.morphTargetDictionary)) {
+        node.morphTargetInfluences[index] = weights[name]
+      }
+    }
+    // The closed lips occlude the interior. Hide it in repose to prevent the
+    // interior silhouette from overlapping the face at an oblique angle.
+    cavity.visible = jawOpen > 0.08 && viseme !== VISEME_SHAPES.BILABIAL
+    return { ...expression, jawOpen }
+  }
+
+  return { material, update }
 }
