@@ -725,6 +725,79 @@ describe('小迪 digital-human conversation', () => {
     expect(document.querySelector('details.jdt-capabilities')).toBeNull()
   })
 
+  it.each(['play', 'cancel', 'disconnect-error'])('stops LiveKit before bubble audio (%s)', async (outcome) => {
+    await start()
+    const { LiveKitRealtimeSession } = await import('../digital-human/LiveKitRealtimeSession')
+    let live, release, fail
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'connect').mockImplementation(function () {
+      live = this
+      return Promise.resolve()
+    })
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'waitForTranscriptionAgent').mockResolvedValue(undefined)
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'setMicrophoneEnabled').mockImplementation(function () {
+      this.setState('LISTENING')
+      return Promise.resolve()
+    })
+    const disconnect = vi.spyOn(LiveKitRealtimeSession.prototype, 'disconnect').mockImplementation(() => (
+      new Promise((resolve, reject) => { release = resolve; fail = reject })
+    ))
+    const play = vi.fn(async () => {})
+    let audio
+    vi.stubGlobal('Audio', class {
+      constructor() { audio = this }
+      play = play
+      pause = vi.fn()
+    })
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:voice-test'
+      static revokeObjectURL = vi.fn()
+    })
+    const tts = vi.fn(async () => ({ ok: true, blob: async () => new Blob(['audio'], { type: 'audio/mpeg' }) }))
+    fetchMock.mockImplementation((url) => {
+      if (url.endsWith('/livekit/token')) return json({ token: 'test-room', url: 'wss://example.test' })
+      if (url.endsWith('/tts')) return tts()
+      if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+      return json(answer())
+    })
+    await send('读一段话')
+    fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+    fireEvent.click(screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。'))
+    fireEvent.change(screen.getByLabelText('语音输入方式'), { target: { value: 'livekit' } })
+    const startRealtime = await screen.findByRole('button', { name: '开始实时转写' })
+    fireEvent.click(startRealtime)
+    await screen.findByText('LISTENING')
+    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    fireEvent.change(draft, { target: { value: '保留草稿' } })
+    const reply = screen.getByText('一周可以分三次，每次学习一小时。').closest('article')
+
+    fireEvent.click(reply.querySelector('.jdt-bubble-tts'))
+    await act(async () => {})
+    expect(disconnect).toHaveBeenCalledOnce()
+    expect(tts).not.toHaveBeenCalled()
+    expect(play).not.toHaveBeenCalled()
+    expect(startRealtime.disabled).toBe(true)
+    act(() => live.onFinalTranscript('迟到的转写'))
+    expect(draft.value).toBe('保留草稿')
+
+    if (outcome === 'cancel') {
+      fireEvent.click(reply.querySelector('.jdt-bubble-tts'))
+      await act(async () => release())
+      expect(tts).not.toHaveBeenCalled()
+      expect(play).not.toHaveBeenCalled()
+    } else if (outcome === 'disconnect-error') {
+      await act(async () => fail(new Error('transport close failed')))
+      await screen.findByText('实时语音未断开，已暂停朗读。')
+      expect(tts).not.toHaveBeenCalled()
+    } else {
+      await act(async () => release())
+      await waitFor(() => expect(play).toHaveBeenCalledOnce())
+      expect(startRealtime.disabled).toBe(true)
+      act(() => audio.onended())
+    }
+    expect(startRealtime.disabled).toBe(false)
+    expect(draft.value).toBe('保留草稿')
+  })
+
   it('uses the actual bubble audio position and rests while playback is paused or stalled', async () => {
     await start()
     const spoken = '不我啊理'
