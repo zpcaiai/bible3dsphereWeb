@@ -162,14 +162,14 @@ test('scripture: Samuel anointing David uses the actual relationship reference',
 
 test.describe('conversation header layout', () => {
   const webglTest = test.extend({
-    page: async ({ baseURL }, use) => {
+    page: async ({ baseURL }, runWithPage) => {
       const browser = await chromium.launch({
         channel: 'chrome',
         args: ['--enable-webgl', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
       })
       try {
         const page = await browser.newPage({ baseURL, isMobile: true, hasTouch: true })
-        await use(page)
+        await runWithPage(page)
       } finally {
         await browser.close()
       }
