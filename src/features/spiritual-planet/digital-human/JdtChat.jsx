@@ -709,11 +709,12 @@ function JdtConversation({ user, onOpenSafety }) {
     }
   }
 
+  const portrait = <JdtAvatar busy={busy} frame={avatarFrame} mood={avatarMood} lang={lang} />
   return <section className="jdt-workspace" aria-label={c.title}>
     <aside className="jdt-persona">
       <span className="jdt-eyebrow">SPIRITUAL PLANET / XIAODI</span>
       {lipEnabled ? <figure><div ref={lipHost} aria-label={lang === 'en' ? 'Same-audio avatar playback' : '同音频口型播放区域'} /><figcaption>{lang === 'en' ? 'The avatar loads when a reviewed answer is played. Its audio is sent to the avatar provider.' : '核对回答并朗读时加载人物；该段语音将发送给口型服务。'}</figcaption></figure>
-        : threeD ? <Suspense fallback={<JdtAvatar busy={busy} frame={avatarFrame} mood={avatarMood} lang={lang} />}><JdtAvatarStage mouthRef={mouth} expressionRef={expressionRef} lang={lang} /></Suspense> : <JdtAvatar busy={busy} frame={avatarFrame} mood={avatarMood} lang={lang} />}
+        : threeD ? <Suspense fallback={portrait}><JdtAvatarStage mouthRef={mouth} expressionRef={expressionRef} fallback={portrait} lang={lang} /></Suspense> : portrait}
       <button type="button" className={`jdt-quiet jdt-3d-toggle ${threeD ? 'is-active' : ''}`} onClick={() => { stopBubbleTts(); voice.current?.reset(); setLipEnabled(false); setThreeD((value) => !value) }}>{lang === 'en' ? (threeD ? 'Close 3D preview' : 'Enable 3D preview') : (threeD ? '关闭 3D 预览' : '启用 3D 预览')}</button>
       <span className="jdt-ai-badge">✦ {c.badge}</span>
       <h2>{c.name}<span> {c.tagline}</span></h2>
