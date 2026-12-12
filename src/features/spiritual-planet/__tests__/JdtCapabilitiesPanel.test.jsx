@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import JdtCapabilitiesPanel from '../digital-human/JdtCapabilitiesPanel'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -27,6 +27,62 @@ it('uses server consent, saves explicit preferences and actually revokes them th
   expect(calls.some(([url, init]) => url.endsWith('/consent') && init.body === '{"enabled":false}')).toBe(true)
   expect(options).toHaveBeenLastCalledWith(expect.objectContaining({useMemory:false}))
   expect(invalidate).toHaveBeenCalled()
+})
+
+it('suspends old preferences and hides the old export while saving', async () => {
+  const initial = { enabled: true, items: [{ id: 'first', kind: 'language', value: '日语' }] }
+  const updated = { enabled: true, items: [{ id: 'second', kind: 'language', value: '中文' }] }
+  const response = (data) => ({ ok: true, json: async () => data })
+  let save, snapshot = initial
+  vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+    if (url.endsWith('/runtime')) return response({})
+    if (init.method === 'POST') return new Promise((resolve) => {
+      save = () => { snapshot = updated; resolve(response(updated)) }
+    })
+    return response(snapshot)
+  }))
+  const options = vi.fn()
+  const invalidate = vi.fn()
+  render(<JdtCapabilitiesPanel onOptions={options} onInvalidate={invalidate} />)
+  fireEvent.click(screen.getByText('语音、记忆与工具'))
+  await screen.findByText('语言：日语')
+  await waitFor(() => expect(options).toHaveBeenLastCalledWith(expect.objectContaining({ useMemory: true })))
+  fireEvent.click(screen.getByRole('button', { name: '查看导出' }))
+  expect((await screen.findByLabelText('偏好导出')).textContent).toContain('日语')
+  fireEvent.change(screen.getByLabelText('偏好内容'), { target: { value: '中文' } })
+  fireEvent.click(screen.getByRole('button', { name: '确认保存偏好' }))
+  expect.soft(screen.queryByLabelText('偏好导出')).toBeNull()
+  expect.soft(options).toHaveBeenLastCalledWith(expect.objectContaining({ useMemory: false }))
+  expect.soft(invalidate).toHaveBeenCalledOnce()
+  await act(async () => { save() })
+  await screen.findByText('语言：中文')
+  expect.soft(screen.queryByLabelText('偏好导出')).toBeNull()
+  expect(options).toHaveBeenLastCalledWith(expect.objectContaining({ useMemory: true }))
+  fireEvent.click(screen.getByRole('button', { name: '查看导出' }))
+  expect((await screen.findByLabelText('偏好导出')).textContent).toContain('中文')
+})
+
+it('treats a malformed success response as an unconfirmed preference mutation', async () => {
+  const response = (data) => ({ ok: true, json: async () => data })
+  let reads = 0
+  vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+    if (url.endsWith('/runtime')) return response({})
+    if (init.method === 'DELETE') return response({ enabled: 'true', items: [] })
+    return response({ enabled: ++reads === 1, items: [] })
+  }))
+  const options = vi.fn()
+  render(<JdtCapabilitiesPanel onOptions={options} />)
+  fireEvent.click(screen.getByText('语音、记忆与工具'))
+  const consent = screen.getByLabelText('我同意保存并使用偏好记忆')
+  await waitFor(() => expect(consent.checked).toBe(true))
+  fireEvent.click(screen.getByRole('button', { name: '删除全部偏好' }))
+  expect((await screen.findByRole('alert')).textContent).toContain('记忆变更结果未确认')
+  expect(consent.disabled).toBe(true)
+  expect(options).toHaveBeenLastCalledWith(expect.objectContaining({ useMemory: false }))
+  fireEvent.click(screen.getByRole('button', { name: '重新读取偏好记忆' }))
+  await waitFor(() => expect(consent.disabled).toBe(false))
+  expect(consent.checked).toBe(false)
+  expect(reads).toBe(2)
 })
 
 it('shows actual service failure and keeps search disabled without consent', async () => {

@@ -40,6 +40,32 @@ async function send(text) {
 }
 
 describe('小迪 digital-human conversation', () => {
+  it('sends a new turn without memory while a consent revocation is unconfirmed', async () => {
+    await start()
+    const sent = vi.fn()
+    let confirm
+    fetchMock.mockImplementation((url, init) => {
+      if (url.endsWith('/memory')) return json({ enabled: true, items: [] })
+      if (url.endsWith('/memory/consent')) return new Promise((resolve) => {
+        expect(JSON.parse(init.body)).toEqual({ enabled: false })
+        confirm = () => resolve(json({ enabled: false, items: [] }))
+      })
+      if (url.endsWith('/agent/chat')) sent(JSON.parse(init.body))
+      return json(answer())
+    })
+    fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+    fireEvent.click(screen.getByText('语音、记忆与工具', { exact: true }))
+    const consent = screen.getByLabelText('我同意保存并使用偏好记忆')
+    await waitFor(() => expect(consent.checked).toBe(true))
+    fireEvent.click(consent)
+    await send('帮我安排接下来一周的学习。')
+    expect.soft(sent).toHaveBeenCalledOnce()
+    expect.soft(sent.mock.calls[0][0].useMemory).toBe(false)
+    await act(async () => { confirm() })
+    expect(consent.checked).toBe(false)
+    expect(screen.getByText('一周可以分三次，每次学习一小时。')).toBeTruthy()
+  })
+
   it.each([
     ['in-flight edits', '手写草稿', '手写草稿加上补充', '新的语音内容', '手写草稿加上补充\n新的语音内容'],
     ['existing newline', '手写草稿\n', '手写草稿\n', '新的语音内容', '手写草稿\n新的语音内容'],

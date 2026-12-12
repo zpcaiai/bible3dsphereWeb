@@ -2,12 +2,18 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { API_BASE, authFetchInit, bearerHeaders } from '../../../api'
 import { getToken } from '../../../auth'
 
+function isMemorySnapshot(snapshot) {
+  return typeof snapshot?.enabled === 'boolean' && Array.isArray(snapshot.items)
+    && snapshot.items.every((item) => typeof item?.id === 'string' && typeof item.kind === 'string' && typeof item.value === 'string')
+}
+
 export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatarRuntime, lang = 'zh', defaultOpen = false, defaultVoice = false }) {
   const en = lang === 'en'
   const text = useCallback((zh, english) => en ? english : zh, [en])
   const [memory, setMemory] = useState({ enabled: false, items: [] })
   const [runtime, setRuntime] = useState(null)
   const [memoryState, setMemoryState] = useState('loading'), [memoryError, setMemoryError] = useState('')
+  const [memoryMutationPending, setMemoryMutationPending] = useState(false)
   const [runtimeError, setRuntimeError] = useState('')
   const [memoryRevision, setMemoryRevision] = useState(0), [runtimeRevision, setRuntimeRevision] = useState(0)
   const [error, setError] = useState(''), [pending, setPending] = useState(false)
@@ -43,7 +49,7 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
     setMemoryState('loading'); setMemoryError('')
     api('memory').then((snapshot) => {
       if (!current) return
-      if (typeof snapshot.enabled !== 'boolean' || !Array.isArray(snapshot.items)) throw new Error(text('记忆服务暂不可用', 'Memory unavailable'))
+      if (!isMemorySnapshot(snapshot)) throw new Error(text('记忆服务暂不可用', 'Memory unavailable'))
       setMemory(snapshot); setMemoryState('ready')
     }).catch((caught) => { if (current) { setMemoryState('error'); setMemoryError(caught.name === 'AbortError' ? text('记忆读取超时，请重新读取。', 'Memory timed out; reload to reconcile.') : caught.message) } })
     return () => { current = false }
@@ -60,16 +66,43 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
     return () => { current = false }
   }, [api, text, runtimeRevision])
   useEffect(() => {
-    options.current?.({ useMemory: memoryState === 'ready' && memory.enabled, webSearch: search && searchConsent && query.trim().length >= 2, searchQuery: query, searchConsent, prepareSpeech: voice })
-  }, [memoryState, memory.enabled, search, query, searchConsent, voice])
+    options.current?.({ useMemory: !memoryMutationPending && memoryState === 'ready' && memory.enabled, webSearch: search && searchConsent && query.trim().length >= 2, searchQuery: query, searchConsent, prepareSpeech: voice })
+  }, [memoryMutationPending, memoryState, memory.enabled, search, query, searchConsent, voice])
   async function action(run, memoryMutation = false) {
     if (pending) return
     setPending(true); setError('')
-    try { await run() } catch (caught) { if (active.current) {
-      setError(caught.name === 'AbortError' ? text('操作超时，结果未确认，请重新读取。', 'Timed out; reload to reconcile.') : caught.message)
-      if (memoryMutation) { setMemoryState('error'); setMemoryError(text('记忆变更结果未确认，请重新读取。', 'Preference change is unconfirmed; reload to reconcile.')); setExported(null) }
-    } }
-    finally { if (active.current) setPending(false) }
+    try {
+      if (memoryMutation) {
+        setMemoryMutationPending(true)
+        setExported(null)
+        onInvalidate?.()
+      }
+      await run()
+    } catch (caught) {
+      if (active.current) {
+        setError(caught.name === 'AbortError' ? text('操作超时，结果未确认，请重新读取。', 'Timed out; reload to reconcile.') : caught.message)
+        if (memoryMutation) {
+          setMemoryState('error')
+          setMemoryError(text('记忆变更结果未确认，请重新读取。', 'Preference change is unconfirmed; reload to reconcile.'))
+        }
+      }
+    } finally {
+      if (active.current) {
+        setPending(false)
+        if (memoryMutation) setMemoryMutationPending(false)
+      }
+    }
+  }
+  function changeMemory(path, method, body) {
+    return action(async () => {
+      const snapshot = await api(path, method, body)
+      if (!active.current) return
+      if (!isMemorySnapshot(snapshot)) throw new Error(text('记忆服务返回的状态不完整。', 'The memory service returned an incomplete status.'))
+      setMemory(snapshot)
+      setMemoryState('ready')
+      setMemoryError('')
+      if (method === 'POST') setValue('')
+    }, true)
   }
   useEffect(() => {
     if (defaultOpen && detailsRef.current) detailsRef.current.open = true
@@ -93,18 +126,16 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
     </fieldset>
     <fieldset disabled={pending || memoryState !== 'ready'}><legend>{text('偏好记忆', 'Preference memory')}</legend>
       <p>{text('默认关闭。只保存你明确填写的简短非敏感偏好，保留 7 天，可查看、删除、导出或关闭。不会保存聊天记录。', 'Off by default. Save only explicit non-sensitive preferences for 7 days; view, delete, export or revoke. Chat is not stored.')}</p>
-      <label><input type="checkbox" checked={memory.enabled} disabled={pending || memoryState !== 'ready'} onChange={(e) => {
-        const enabled = e.target.checked; onInvalidate?.(); setExported(null)
-        void action(async () => { const snapshot = await api('memory/consent', 'PUT', { enabled }); if (active.current) setMemory(snapshot) }, true)
-      }} />{text('我同意保存并使用偏好记忆', 'I consent to storing and using preferences')}</label>
-      <form onSubmit={(e) => { e.preventDefault(); void action(async () => { const snapshot = await api('memory', 'POST', { kind, value }); if (active.current) { setMemory(snapshot); setValue(''); onInvalidate?.() } }, true) }}>
+      {memoryMutationPending && <p role="status">{text('正在确认偏好变更，本次等待期间的新对话不会使用偏好记忆。', 'Confirming your preference change. New messages will use no saved preferences while it is pending.')}</p>}
+      <label><input type="checkbox" checked={memory.enabled} disabled={pending || memoryState !== 'ready'} onChange={(e) => void changeMemory('memory/consent', 'PUT', { enabled: e.target.checked })} />{text('我同意保存并使用偏好记忆', 'I consent to storing and using preferences')}</label>
+      <form onSubmit={(e) => { e.preventDefault(); void changeMemory('memory', 'POST', { kind, value }) }}>
         <select aria-label={text('偏好类型', 'Preference type')} value={kind} onChange={(e) => setKind(e.target.value)}>{Object.entries(labels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
         <input aria-label={text('偏好内容', 'Preference value')} value={value} maxLength={240} disabled={!memory.enabled} onChange={(e) => setValue(e.target.value)} />
         <button disabled={!memory.enabled || !value.trim()}>{text('确认保存偏好', 'Confirm preference')}</button>
       </form>
-      <ul>{memory.items.map((item) => <li key={item.id}>{labels[item.kind]}：{item.value} <button type="button" onClick={() => void action(async () => { onInvalidate?.(); const snapshot = await api(`memory/${item.id}`, 'DELETE'); if (active.current) { setMemory(snapshot); setExported(null) } }, true)}>{text('删除', 'Delete')}</button></li>)}</ul>
+      <ul>{memory.items.map((item) => <li key={item.id}>{labels[item.kind]}：{item.value} <button type="button" onClick={() => void changeMemory(`memory/${item.id}`, 'DELETE')}>{text('删除', 'Delete')}</button></li>)}</ul>
       <button type="button" onClick={() => void action(async () => { const data = await api('memory/export'); if (active.current) setExported(data) })}>{text('查看导出', 'View export')}</button>
-      <button type="button" onClick={() => void action(async () => { onInvalidate?.(); const data = await api('memory', 'DELETE'); if (active.current) { setMemory(data); setExported(null) } }, true)}>{text('删除全部偏好', 'Delete all preferences')}</button>
+      <button type="button" onClick={() => void changeMemory('memory', 'DELETE')}>{text('删除全部偏好', 'Delete all preferences')}</button>
       {exported && <pre aria-label={text('偏好导出', 'Preference export')}>{JSON.stringify(exported, null, 2)}</pre>}
     </fieldset>
     <fieldset disabled={pending}><legend>{text('联网检索', 'Web search')}</legend>
