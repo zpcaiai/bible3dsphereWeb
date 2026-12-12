@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { API_BASE, authFetchInit, bearerHeaders } from '../../../api'
 import { getToken } from '../../../auth'
 import { LiveKitRealtimeSession } from './LiveKitRealtimeSession'
@@ -6,8 +6,10 @@ import { LiveKitRealtimeSession } from './LiveKitRealtimeSession'
 const DRAFT_LIMIT = 4000
 const REALTIME_STARTUP_MS = 10_000
 
-export default function JdtRealtimeInput({ consent, blocked, revision, onTranscript, lang, draft = '' }) {
+export default function JdtRealtimeInput({ consent, blocked, revision, onTranscript, lang, draft = '', lifecycle }) {
   const session = useRef(null), request = useRef(null), epoch = useRef(0), transcript = useRef(onTranscript)
+  const localLifecycle = useRef({ disconnect: null, closing: null })
+  const connectionLifecycle = lifecycle ?? localLifecycle.current
   transcript.current = onTranscript
   const hasDraftCapacity = draft.length < DRAFT_LIMIT
   const controls = useRef({ consent, blocked, revision, hasDraftCapacity })
@@ -24,13 +26,28 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
   const draftLimitMessage = en
     ? 'The draft reached the input length limit. Review or shorten it to resume realtime input.'
     : '草稿已达到长度限制。请核对内容，或缩短后再开始实时转写。'
-  function disconnect() {
+  const disconnect = useCallback(() => {
     ++epoch.current; request.current?.abort(); request.current = null
     const previous = session.current; session.current = null
-    if (previous) void previous.disconnect().catch(() => {})
+    if (previous) {
+      const closing = previous.disconnect()
+      connectionLifecycle.closing = closing
+      const settled = () => {
+        if (connectionLifecycle.closing === closing) connectionLifecycle.closing = null
+      }
+      void closing.then(settled, settled)
+    }
     setState('DISCONNECTED')
-  }
-  useEffect(() => { disconnect(); return disconnect }, [consent, revision])
+    return connectionLifecycle.closing
+  }, [connectionLifecycle])
+  useLayoutEffect(() => {
+    connectionLifecycle.disconnect = disconnect
+    return () => {
+      disconnect()
+      if (connectionLifecycle.disconnect === disconnect) connectionLifecycle.disconnect = null
+    }
+  }, [connectionLifecycle, disconnect])
+  useEffect(() => { disconnect() }, [consent, revision, disconnect])
   useEffect(() => {
     if (blocked) { disconnect() }
   }, [blocked])
@@ -42,7 +59,8 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
   }, [hasDraftCapacity, draftLimitMessage])
   async function start() {
     if (!canStart || request.current || session.current?.getState() === 'RECOVERING') return
-    disconnect(); const current = epoch.current
+    const priorClose = disconnect()
+    const current = epoch.current
     const allowed = () => epoch.current === current && controls.current.consent === true
       && !controls.current.blocked && controls.current.revision === revision && controls.current.hasDraftCapacity
     const controller = new AbortController(); request.current = controller
@@ -55,6 +73,8 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
     let timer = armStartupTimeout()
     setError(''); setState('CONNECTING')
     try {
+      if (priorClose) await priorClose
+      if (!allowed()) return
       const response = await fetch(`${API_BASE}/agent/jdt/livekit/token`, authFetchInit(getToken(), {
         method:'POST', signal:controller.signal, headers:bearerHeaders(getToken(), {'Content-Type':'application/json'}),
         body:JSON.stringify({audioConsent:true}), cache:'no-store',
