@@ -448,9 +448,12 @@ export async function transcribeAudioBlob(audioBlob, langOrOptions = {}, maybeOp
     ...(timeoutController ? { signal: timeoutController.signal } : (externalSignal ? { signal: externalSignal } : {})),
   })
 
-  let response
+  let response, data
   try {
     response = await fetch(`${API_BASE}/speech/transcribe`, fetchInit)
+    // Fetch resolves at the headers. Keep cancellation active while consuming the body.
+    const responseType = response.headers?.get?.('content-type') || ''
+    data = responseType.includes('application/json') ? await response.json() : {}
   } catch (err) {
     if (timedOut) {
       throw new Error('语音转写超时，请稍后重试。')
@@ -462,8 +465,6 @@ export async function transcribeAudioBlob(audioBlob, langOrOptions = {}, maybeOp
       externalSignal.removeEventListener('abort', onExternalAbort)
     }
   }
-  const responseType = response.headers?.get?.('content-type') || ''
-  const data = responseType.includes('application/json') ? await response.json() : {}
   if (!response.ok) {
     if (response.status === 503) throw new Error('云转写未配置：请在后端设置 DEEPGRAM_API_KEY。')
     if (response.status === 413) throw new Error('录音太长，请缩短后重试。')
