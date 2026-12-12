@@ -447,6 +447,16 @@ function JdtConversation({ user, onOpenSafety }) {
     void voiceSession().startCapture({ consent: audioConsent }).catch((caught) => setCaptureError(caught.message))
   }
 
+  function disconnectRealtimeForPlayback() {
+    const realtime = realtimeInput.current
+    const closing = realtime.disconnect?.() ?? realtime.closing
+    return closing?.then(() => true, () => false)
+  }
+
+  const realtimePlaybackError = lang === 'en'
+    ? 'Realtime input could not disconnect. Reading was stopped.'
+    : '实时语音未断开，已暂停朗读。'
+
   async function toggleBubbleTts(message, index) {
     if (busy || captureBusy || message?.failed || requiresIndependentSpeechReview(message)) return
     if (bubbleReadingIndex === index) {
@@ -456,7 +466,7 @@ function JdtConversation({ user, onOpenSafety }) {
     const spokenText = String(message?.content || '').trim()
     if (!spokenText) return
     stopBubbleTts()
-    voice.current?.stopPlayback()
+    voice.current?.interrupt()
     stopAllAudio()
     setPlaybackError('')
 
@@ -473,18 +483,15 @@ function JdtConversation({ user, onOpenSafety }) {
     setBubbleReadingIndex(index)
 
     // Retire the RTC microphone before any speaker output, including browser TTS.
-    const realtime = realtimeInput.current
-    const closing = realtime.disconnect?.() ?? realtime.closing
+    const closing = disconnectRealtimeForPlayback()
     if (closing) {
-      try {
-        await closing
-      } catch {
-        if (bubbleGenRef.current !== gen) return
+      const released = await closing
+      if (bubbleGenRef.current !== gen || controller.signal.aborted) return
+      if (!released) {
         stopBubbleTts()
-        setPlaybackError(lang === 'en' ? 'Realtime input could not disconnect. Reading was stopped.' : '实时语音未断开，已暂停朗读。')
+        setPlaybackError(realtimePlaybackError)
         return
       }
-      if (bubbleGenRef.current !== gen || controller.signal.aborted) return
     }
 
     const { langCode, voiceName } = detectSpeechLocale(spokenText, lang)
@@ -610,8 +617,7 @@ function JdtConversation({ user, onOpenSafety }) {
     stopBubbleTts()
     setPlaybackError('')
     const candidate = message.speechCandidate
-    // The server grant is single-use and bound to this exact answer, owner, tenant and voice.
-    setMessages((previous) => previous.map((m, i) => i === index ? { ...m, speechCandidate: null } : m))
+    const closing = disconnectRealtimeForPlayback()
     let player
     const host = lipHost.current, digest = lipRuntime?.voiceProfileSha256
     const presenter = lipEnabled && lipRuntime?.configured ? {
@@ -632,6 +638,11 @@ function JdtConversation({ user, onOpenSafety }) {
       stop: () => player?.stop(),
     } : null
     await voiceSession().play(async (signal) => {
+      const released = closing ? await closing : true
+      if (signal.aborted) throw new DOMException('Cancelled', 'AbortError')
+      if (!released) throw new Error(realtimePlaybackError)
+      // Consume the single-use grant only as the bound speech request is submitted.
+      setMessages((previous) => previous.map((m, i) => i === index ? { ...m, speechCandidate: null } : m))
       const response = await fetch(`${API_BASE}/agent/jdt/speech`, authFetchInit(getToken(), {
         method:'POST', signal, cache:'no-store', headers:bearerHeaders(getToken(), {'Content-Type':'application/json'}),
         body:JSON.stringify({ token:candidate.token, text:message.content, privatePlaybackConfirmed:true, withTiming:true }),
