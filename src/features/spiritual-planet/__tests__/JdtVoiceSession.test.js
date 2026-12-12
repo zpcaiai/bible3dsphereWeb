@@ -222,6 +222,99 @@ it.each(['flush', 'cancel'])('releases the microphone before the recorder can %s
   }
 })
 
+it.each([
+  ['timeout', 'zh'], ['timeout', 'en'], ['cancel', 'zh'], ['complete', 'zh'],
+])('bounds the final recorder event (%s, %s)', async (outcome, language) => {
+  const previousLanguage = getRuntimeLang()
+  setRuntimeLang(language)
+  vi.useFakeTimers()
+  const stopped = vi.fn()
+  const state = vi.fn()
+  const error = vi.fn()
+  const onTranscript = vi.fn()
+  const flush = []
+  let resolveUpload
+  const transcribe = vi.fn(() => outcome === 'complete'
+    ? new Promise((resolve) => { resolveUpload = resolve })
+    : Promise.resolve({ transcript: '新录音的识别文字' }))
+  class Context {
+    async resume() {}
+    async close() {}
+    createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() } }
+    createAnalyser() { return { disconnect: vi.fn() } }
+  }
+  class Recorder {
+    static isTypeSupported() { return true }
+    mimeType = 'audio/webm;codecs=opus'
+    start() { this.state = 'recording' }
+    stop() {
+      this.state = 'inactive'
+      const data = this.ondataavailable
+      const finish = this.onstop
+      flush.push(async () => {
+        data?.({ data: new Blob(['sample'], { type: this.mimeType }) })
+        await finish?.()
+      })
+    }
+  }
+  vi.stubGlobal('AudioContext', Context)
+  vi.stubGlobal('MediaRecorder', Recorder)
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: stopped }] }) } })
+  const session = new JdtVoiceSession({ onCaptureState: state, onCaptureError: error, onTranscript, transcribe })
+  try {
+    await session.startCapture({ consent: true })
+    session.stopCapture()
+    expect(stopped).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(state).toHaveBeenLastCalledWith('TRANSCRIBING')
+    expect(error).not.toHaveBeenCalled()
+    expect(transcribe).not.toHaveBeenCalled()
+
+    if (outcome === 'complete') {
+      const upload = flush[0]()
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(error).not.toHaveBeenCalled()
+      expect(transcribe).toHaveBeenCalledOnce()
+      resolveUpload({ transcript: '录音草稿' })
+      await upload
+      expect(onTranscript).toHaveBeenCalledWith('录音草稿')
+      expect(state).toHaveBeenLastCalledWith('IDLE')
+      return
+    }
+
+    if (outcome === 'cancel') session.reset()
+    await vi.advanceTimersByTimeAsync(1)
+    if (outcome === 'timeout') {
+      expect.soft(state).toHaveBeenLastCalledWith('ERROR')
+      expect(error).toHaveBeenCalledOnce()
+      expect(error.mock.calls[0][0].message).toBe(language === 'en'
+        ? 'Recording did not finish. Record again or continue in text.'
+        : '录音未完成，可以重录或使用文字。')
+    } else {
+      expect(error).not.toHaveBeenCalled()
+      expect(state).toHaveBeenLastCalledWith('IDLE')
+    }
+
+    await session.startCapture({ consent: true })
+    await flush[0]()
+    expect(transcribe).not.toHaveBeenCalled()
+    expect(state).toHaveBeenLastCalledWith('LISTENING')
+    session.stopCapture()
+    await flush[1]()
+    expect(transcribe).toHaveBeenCalledOnce()
+    expect(onTranscript).toHaveBeenCalledOnce()
+    expect(onTranscript).toHaveBeenCalledWith('新录音的识别文字')
+    expect(stopped).toHaveBeenCalledTimes(2)
+  } finally {
+    session.dispose()
+    vi.useRealTimers()
+    setRuntimeLang(previousLanguage)
+  }
+})
+
 it.each([['zh', 'zh-CN'], ['en', 'en-US']])('uploads a %s recording with %s', async (lang, expectedLanguage) => {
   const previousLanguage = getRuntimeLang()
   setRuntimeLang(lang)

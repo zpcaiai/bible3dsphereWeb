@@ -3,6 +3,7 @@ import { getRuntimeLang } from '../../../i18n/runtime'
 import { cueAt, validateSpeechTiming } from './JdtSpeechTiming'
 
 const PLAYBACK_PREPARATION_TIMEOUT_MS = 35000
+const RECORDING_FLUSH_TIMEOUT_MS = 5000
 
 export function rms(samples) {
   return Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length)
@@ -102,6 +103,7 @@ export class JdtVoiceSession {
       recorder.onstop = async () => {
         recorder.ondataavailable = null; recorder.onerror = null; recorder.onstop = null
         if (this.recorder !== recorder || revision !== this.captureRevision || this.disposed) return
+        clearTimeout(this.recordingFlushTimer); this.recordingFlushTimer = null
         this.recorder = null
         this.releaseMic()
         const blob = new Blob(chunks, { type: recorder.mimeType || type || 'audio/webm' })
@@ -155,10 +157,18 @@ export class JdtVoiceSession {
     recorder.stop()
     if (this.recorder !== recorder) return
     this.releaseMic()
+    // The browser emits the final chunk and stop event after stop() returns.
+    this.recordingFlushTimer = setTimeout(() => {
+      if (this.recorder !== recorder) return
+      this.failCapture(new Error(getRuntimeLang() === 'en'
+        ? 'Recording did not finish. Record again or continue in text.'
+        : '录音未完成，可以重录或使用文字。'))
+    }, RECORDING_FLUSH_TIMEOUT_MS)
     this.reportCaptureState('TRANSCRIBING')
   }
 
   cancelCapture() {
+    clearTimeout(this.recordingFlushTimer); this.recordingFlushTimer = null
     ++this.captureRevision; this.transcription?.abort(); this.transcription = null
     const recorder = this.recorder; this.recorder = null
     if (recorder) {
