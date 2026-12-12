@@ -315,6 +315,92 @@ it.each([
   }
 })
 
+it.each([
+  ['ended event first', 'zh'],
+  ['recorder stopped first', 'en'],
+  ['manual stop after device loss', 'zh'],
+  ['track already ended at acquisition', 'en'],
+])('recovers from an unexpected microphone ending (%s, %s)', async (scenario, lang) => {
+  const previousLanguage = getRuntimeLang()
+  setRuntimeLang(lang)
+  class MicrophoneTrack extends EventTarget {
+    readyState = 'live'
+    stop = vi.fn(() => { this.readyState = 'ended' })
+  }
+  const lost = new MicrophoneTrack()
+  const replacement = new MicrophoneTrack()
+  if (scenario === 'track already ended at acquisition') lost.readyState = 'ended'
+  const getUserMedia = vi.fn()
+    .mockResolvedValueOnce({ getTracks: () => [lost] })
+    .mockResolvedValueOnce({ getTracks: () => [replacement] })
+  class Context {
+    async resume() {}
+    async close() {}
+    createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+    createAnalyser() { return { disconnect() {} } }
+  }
+  const recorders = []
+  class Recorder {
+    constructor() { recorders.push(this) }
+    static isTypeSupported() { return true }
+    mimeType = 'audio/webm;codecs=opus'
+    start() { this.state = 'recording' }
+    stop() { this.state = 'inactive' }
+    async flush() {
+      this.ondataavailable?.({ data: new Blob(['recorded sample'], { type: this.mimeType }) })
+      await this.onstop?.()
+    }
+  }
+  vi.stubGlobal('AudioContext', Context)
+  vi.stubGlobal('MediaRecorder', Recorder)
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+  const onCaptureState = vi.fn(), onCaptureError = vi.fn(), onTranscript = vi.fn()
+  const transcribe = vi.fn(async () => ({ transcript: '下一次录音的识别文字' }))
+  const session = new JdtVoiceSession({ onCaptureState, onCaptureError, onTranscript, transcribe })
+  try {
+    await session.startCapture({ consent: true, autoStop: false })
+    const retired = recorders[0]
+    const lateStop = retired?.onstop
+    lost.readyState = 'ended'
+    if (scenario === 'ended event first') lost.dispatchEvent(new Event('ended'))
+    if (scenario === 'recorder stopped first') {
+      retired.stop()
+      await retired.flush()
+    }
+    if (scenario === 'manual stop after device loss') {
+      session.stopCapture()
+      await retired.flush()
+    }
+    expect.soft(onCaptureState).toHaveBeenLastCalledWith('ERROR')
+    expect.soft(onCaptureError).toHaveBeenCalledOnce()
+    expect.soft(onCaptureError).toHaveBeenCalledWith(expect.objectContaining({ message: lang === 'en'
+      ? 'The microphone disconnected. This recording was not uploaded. Try recording again.'
+      : '麦克风已断开，本次录音未上传。请重新录音。' }))
+    expect.soft(lost.stop).toHaveBeenCalledOnce()
+    expect.soft(session.recorder).toBeNull()
+    expect.soft(transcribe).not.toHaveBeenCalled()
+    expect(onTranscript).not.toHaveBeenCalled()
+
+    await session.startCapture({ consent: true, autoStop: false })
+    lost.dispatchEvent(new Event('ended'))
+    await lateStop?.()
+    expect(onCaptureError).toHaveBeenCalledOnce()
+    expect(onCaptureState).toHaveBeenLastCalledWith('LISTENING')
+    session.stopCapture()
+    await recorders.at(-1).flush()
+    expect(transcribe).toHaveBeenCalledOnce()
+    expect(onTranscript).toHaveBeenCalledOnce()
+    expect(onTranscript).toHaveBeenCalledWith('下一次录音的识别文字')
+    expect(replacement.stop).toHaveBeenCalledOnce()
+  } finally {
+    session.dispose()
+    setRuntimeLang(previousLanguage)
+  }
+})
+
 it.each([['zh', 'zh-CN'], ['en', 'en-US']])('uploads a %s recording with %s', async (lang, expectedLanguage) => {
   const previousLanguage = getRuntimeLang()
   setRuntimeLang(lang)

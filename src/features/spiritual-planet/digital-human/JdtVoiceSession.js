@@ -5,6 +5,12 @@ import { cueAt, validateSpeechTiming } from './JdtSpeechTiming'
 const PLAYBACK_PREPARATION_TIMEOUT_MS = 35000
 const RECORDING_FLUSH_TIMEOUT_MS = 5000
 
+function microphoneEndedError() {
+  return new Error(getRuntimeLang() === 'en'
+    ? 'The microphone disconnected. This recording was not uploaded. Try recording again.'
+    : '麦克风已断开，本次录音未上传。请重新录音。')
+}
+
 export function rms(samples) {
   return Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length)
 }
@@ -88,6 +94,19 @@ export class JdtVoiceSession {
         finishMicrophoneRequest()
       }
       this.stream = stream
+      const tracks = stream.getTracks()
+      const micEvents = new AbortController()
+      this.micEvents = micEvents
+      const handleMicEnd = () => {
+        if (!this.disposed && revision === this.captureRevision && this.stream === stream) {
+          this.failCapture(microphoneEndedError())
+        }
+      }
+      for (const track of tracks) track.addEventListener?.('ended', handleMicEnd, { signal: micEvents.signal })
+      if (tracks.some((track) => track.readyState === 'ended')) {
+        handleMicEnd()
+        return
+      }
       const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find((t) => MediaRecorder.isTypeSupported(t))
       const recorder = new MediaRecorder(stream, type ? { mimeType: type } : {})
       this.recorder = recorder
@@ -103,6 +122,12 @@ export class JdtVoiceSession {
       recorder.onstop = async () => {
         recorder.ondataavailable = null; recorder.onerror = null; recorder.onstop = null
         if (this.recorder !== recorder || revision !== this.captureRevision || this.disposed) return
+        // MediaRecorder also emits stop when the input stream ends by itself.
+        if (this.requestedRecorderStop !== recorder) {
+          handleMicEnd()
+          return
+        }
+        this.requestedRecorderStop = null
         clearTimeout(this.recordingFlushTimer); this.recordingFlushTimer = null
         this.recorder = null
         this.releaseMic()
@@ -145,6 +170,7 @@ export class JdtVoiceSession {
 
   releaseMic() {
     clearTimeout(this.captureTimer); cancelAnimationFrame(this.micFrame)
+    this.micEvents?.abort(); this.micEvents = null
     this.micSource?.disconnect(); this.micAnalyser?.disconnect()
     this.stream?.getTracks().forEach((t) => t.stop())
     this.stream = null; this.micSource = null; this.micAnalyser = null
@@ -154,6 +180,11 @@ export class JdtVoiceSession {
     clearTimeout(this.captureTimer)
     const recorder = this.recorder
     if (recorder?.state !== 'recording') return
+    if (this.stream?.getTracks().some((track) => track.readyState === 'ended')) {
+      this.failCapture(microphoneEndedError())
+      return
+    }
+    this.requestedRecorderStop = recorder
     recorder.stop()
     if (this.recorder !== recorder) return
     this.releaseMic()
@@ -170,6 +201,7 @@ export class JdtVoiceSession {
   cancelCapture() {
     clearTimeout(this.recordingFlushTimer); this.recordingFlushTimer = null
     ++this.captureRevision; this.transcription?.abort(); this.transcription = null
+    this.requestedRecorderStop = null
     const recorder = this.recorder; this.recorder = null
     if (recorder) {
       recorder.ondataavailable = null; recorder.onstop = null; recorder.onerror = null
