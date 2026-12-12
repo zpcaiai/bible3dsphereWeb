@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { RoomEvent } from 'livekit-client'
+import { EventEmitter } from 'node:events'
+import { RoomEvent, TrackEvent } from 'livekit-client'
 import { LiveKitRealtimeSession, REALTIME_STATES } from '../digital-human/LiveKitRealtimeSession'
 
 function streamMethods(readAll) {
@@ -34,6 +35,101 @@ async function connectedFixture(onFinalTranscript, continuousTranscription) {
 function continuousFixture(onFinalTranscript = vi.fn()) {
   return connectedFixture(onFinalTranscript, true)
 }
+
+function microphonePublication(readyState = 'live') {
+  const track = new EventEmitter()
+  track.mediaStreamTrack = { readyState }
+  return { trackSid: 'mic-track', track }
+}
+
+describe('unexpected realtime microphone loss', () => {
+  it('retires the published microphone and suppresses a final waiting on transport', async () => {
+    const fixture = roomFixture()
+    const microphone = microphonePublication()
+    const transcript = vi.fn()
+    fixture.room.localParticipant.setMicrophoneEnabled.mockResolvedValue(microphone)
+    const session = new LiveKitRealtimeSession({
+      continuousTranscription: true, roomFactory: () => fixture.room, onFinalTranscript: transcript,
+    })
+    await session.connect('room-token', 'wss://unused.example.test')
+    await session.setMicrophoneEnabled(true)
+    let deliver, readSignal
+    fixture.send('interrupted-segment', ({ signal }) => new Promise(resolve => {
+      readSignal = signal
+      deliver = resolve
+    }))
+    await vi.waitFor(() => expect(deliver).toBeTypeOf('function'))
+    microphone.track.mediaStreamTrack.readyState = 'ended'
+    microphone.track.emit(TrackEvent.Ended)
+    expect.soft(readSignal.aborted).toBe(true)
+    await vi.waitFor(() => expect(fixture.room.disconnect).toHaveBeenCalledOnce())
+    deliver('late segment from the lost microphone')
+    await vi.waitFor(() => expect(session.getState()).toBe(REALTIME_STATES.ERROR))
+    expect(transcript).not.toHaveBeenCalled()
+    expect(microphone.track.listenerCount(TrackEvent.Ended)).toBe(0)
+  })
+
+  it('rejects an already ended microphone before showing realtime listening', async () => {
+    const fixture = roomFixture()
+    const microphone = microphonePublication('ended')
+    fixture.room.localParticipant.setMicrophoneEnabled.mockResolvedValue(microphone)
+    const onStateChange = vi.fn()
+    const session = new LiveKitRealtimeSession({ roomFactory: () => fixture.room, onStateChange })
+    await session.connect('room-token', 'wss://unused.example.test')
+    await expect(session.setMicrophoneEnabled(true)).rejects.toThrow('Microphone disconnected')
+    expect(onStateChange).not.toHaveBeenCalledWith(REALTIME_STATES.LISTENING)
+    expect(session.getState()).toBe(REALTIME_STATES.ERROR)
+    expect(fixture.room.disconnect).toHaveBeenCalledOnce()
+  })
+
+  it('does not restart the room before a failed microphone has finished disconnecting', async () => {
+    const fixture = roomFixture()
+    const next = roomFixture()
+    const microphone = microphonePublication()
+    fixture.room.localParticipant.setMicrophoneEnabled.mockResolvedValue(microphone)
+    let finishDisconnect
+    fixture.room.disconnect.mockImplementation(() => new Promise(resolve => { finishDisconnect = resolve }))
+    const session = new LiveKitRealtimeSession({ roomFactory: () => fixture.room })
+    await session.connect('room-token', 'wss://unused.example.test')
+    await session.setMicrophoneEnabled(true)
+    microphone.track.emit(TrackEvent.Ended)
+    await vi.waitFor(() => expect(finishDisconnect).toBeTypeOf('function'))
+    const closeAgain = vi.fn()
+    const pendingClose = session.disconnect().then(closeAgain)
+    session.roomFactory = () => next.room
+    const restart = session.connect('replacement-token', 'wss://unused.example.test')
+    await Promise.resolve()
+    expect.soft(closeAgain).not.toHaveBeenCalled()
+    expect.soft(next.room.connect).not.toHaveBeenCalled()
+    finishDisconnect()
+    await pendingClose
+    await restart
+    expect(fixture.room.disconnect).toHaveBeenCalledOnce()
+    expect(next.room.connect).toHaveBeenCalledOnce()
+    expect(session.getState()).toBe(REALTIME_STATES.IDLE)
+  })
+
+  it('detaches the retired track listener on intentional mute and keeps a renewed track active', async () => {
+    const fixture = roomFixture()
+    const first = microphonePublication()
+    const next = microphonePublication()
+    fixture.room.localParticipant.setMicrophoneEnabled.mockResolvedValue(first)
+    const session = new LiveKitRealtimeSession({ roomFactory: () => fixture.room })
+    await session.connect('room-token', 'wss://unused.example.test')
+    await session.setMicrophoneEnabled(true)
+    expect(first.track.listenerCount(TrackEvent.Ended)).toBe(1)
+    const retiredListener = first.track.listeners(TrackEvent.Ended)[0]
+    await session.setMicrophoneEnabled(false)
+    expect(first.track.listenerCount(TrackEvent.Ended)).toBe(0)
+    fixture.room.localParticipant.setMicrophoneEnabled.mockResolvedValue(next)
+    await session.setMicrophoneEnabled(true)
+    retiredListener()
+    expect(session.getState()).toBe(REALTIME_STATES.LISTENING)
+    expect(fixture.room.disconnect).not.toHaveBeenCalled()
+    await session.disconnect()
+    expect(next.track.listenerCount(TrackEvent.Ended)).toBe(0)
+  })
+})
 
 describe('opt-in continuous transcription', () => {
   it('delivers every final in arrival order without muting between clauses', async () => {

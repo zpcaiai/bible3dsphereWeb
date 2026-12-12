@@ -1,4 +1,4 @@
-import { Room, RoomEvent, Track } from 'livekit-client'
+import { Room, RoomEvent, Track, TrackEvent } from 'livekit-client'
 
 const MAX_PENDING_TRANSCRIPT_READS = 16
 const TRANSCRIPTION_AGENT_READY_MS = 35_000
@@ -40,7 +40,7 @@ export class LiveKitRealtimeSession {
   }
 
   async connect(token, wsUrl) {
-    if (this.room) await this.disconnect()
+    if (this.room || this.closing) await this.disconnect()
     this.setState(REALTIME_STATES.CONNECTING)
     this.connectionState = REALTIME_STATES.CONNECTING
     const room = this.roomFactory({ adaptiveStream: true, dynacast: true, disconnectOnPageLeave: true })
@@ -248,10 +248,22 @@ export class LiveKitRealtimeSession {
         else await room.localParticipant.setMicrophoneEnabled(false)
         throw new Error('Half-duplex policy cancelled microphone activation')
       }
-      this.microphoneTrackSid = publication?.trackSid || this.room.localParticipant.getTrackPublication?.(Track.Source.Microphone)?.trackSid || null
+      const microphone = publication?.trackSid ? publication
+        : room.localParticipant.getTrackPublication?.(Track.Source.Microphone)
+      this.microphoneTrackSid = microphone?.trackSid || null
       if (!this.microphoneTrackSid) {
         await this.room.localParticipant.setMicrophoneEnabled(false).catch(() => {})
         throw new Error('LiveKit microphone track was not published')
+      }
+      const localTrack = microphone.track
+      if (localTrack) {
+        const ended = () => { void this.failCapture(room, microphoneRevision) }
+        localTrack.on(TrackEvent.Ended, ended)
+        this.unwatchMicrophone = () => localTrack.off(TrackEvent.Ended, ended)
+        if (localTrack.mediaStreamTrack.readyState === 'ended') {
+          await this.failCapture(room, microphoneRevision)
+          throw new Error('Microphone disconnected before realtime input started')
+        }
       }
     }
     if (room !== this.room || microphoneRevision !== this.microphoneRevision) return
@@ -305,10 +317,13 @@ export class LiveKitRealtimeSession {
   invalidateCapture() {
     this.microphoneRevision += 1
     this.microphoneTrackSid = null
+    this.unwatchMicrophone?.()
+    this.unwatchMicrophone = null
     this.resetTranscriptCapture()
   }
 
   async disconnect() {
+    if (this.closing) return this.closing
     this.invalidateCapture()
     const room = this.room
     this.room = null
@@ -318,11 +333,17 @@ export class LiveKitRealtimeSession {
     this.turnBlocked = false
     this.avatarSpeaking = false
     this.connectionState = REALTIME_STATES.DISCONNECTED
-    this.setState(REALTIME_STATES.DISCONNECTED)
-    if (room) {
+    const closing = room ? (async () => {
       room.unregisterTextStreamHandler('lk.transcription')
       await room.localParticipant.setMicrophoneEnabled(false).catch(() => {})
       await room.disconnect()
+    })() : null
+    this.closing = closing
+    this.setState(REALTIME_STATES.DISCONNECTED)
+    try {
+      await closing
+    } finally {
+      if (this.closing === closing) this.closing = null
     }
   }
 
