@@ -161,6 +161,67 @@ test('scripture: Samuel anointing David uses the actual relationship reference',
 })
 
 test.describe('conversation header layout', () => {
+  test.describe('Xiaodi 3D preview', () => {
+    test.use({ launchOptions: { args: ['--enable-webgl', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] } })
+
+    test('uses the existing portrait during WebGL loss and resumes rendering on recovery', async ({ page }, info) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await openPublicDemo(page)
+      await page.getByRole('button', { name: '心迹', exact: true }).click()
+      await page.getByRole('button', { name: /小迪\s*·\s*AI/ }).first().click()
+      const workspace = page.getByRole('region', { name: '和小迪聊聊', exact: true })
+      const draft = workspace.getByRole('textbox', { name: '发给小迪的消息' })
+      const portrait = workspace.locator('.jdt-avatar[data-visual-source="david"]')
+      const canvas = workspace.locator('.jdt-3d-canvas canvas')
+      const draftText = '请保留这一行草稿。'
+      await draft.fill(draftText)
+      await expect(portrait).toBeVisible()
+      await workspace.getByRole('button', { name: '启用 3D 预览' }).tap()
+      await expect(canvas).toHaveAttribute('data-speaking', 'false', { timeout: 25000 })
+
+      await canvas.evaluate(element => {
+        const context = element.getContext('webgl2')
+        const control = context?.getExtension('WEBGL_lose_context')
+        if (!control) throw new Error('Chrome did not provide native WebGL loss and restore')
+        const witness = { context, control, lost: 0, restored: 0, drawCount: 0 }
+        window.xiaodiWebgl = witness
+        element.addEventListener('webglcontextlost', () => { witness.lost += 1 })
+        element.addEventListener('webglcontextrestored', () => { witness.restored += 1 })
+        const draw = context.drawElements
+        context.drawElements = function (...args) {
+          witness.drawCount += 1
+          return draw.apply(this, args)
+        }
+        control.loseContext()
+      })
+      await page.waitForFunction(() => window.xiaodiWebgl.lost === 1 && window.xiaodiWebgl.context.isContextLost())
+      await expect(workspace.getByText(/3D 暂不可用/)).toBeVisible()
+      await expect(portrait).toBeVisible()
+      await expect(canvas).toBeHidden()
+      await expect(draft).toHaveValue(draftText)
+
+      const priorDraws = await page.evaluate(() => {
+        const witness = window.xiaodiWebgl
+        witness.control.restoreContext()
+        return witness.drawCount
+      })
+      await page.waitForFunction(previous => {
+        const witness = window.xiaodiWebgl
+        return witness.restored === 1 && !witness.context.isContextLost() && witness.drawCount > previous
+      }, priorDraws, { timeout: 15000 })
+      await expect(canvas).toBeVisible()
+      await expect(portrait).toBeHidden()
+      await expect(workspace.getByText(/3D 暂不可用/)).toBeHidden()
+      await expect(draft).toHaveValue(draftText)
+      await workspace.getByRole('button', { name: '关闭 3D 预览' }).tap()
+      await expect(portrait).toBeVisible()
+      await expect(canvas).toHaveCount(0)
+      await evidence(info, 'xiaodi-webgl-recovery', {
+        droppedAndRestored: true, drewAfterRestore: true, draftPreserved: true, portraitRestoredOnClose: true,
+      })
+    })
+  })
+
   for (const [width, showVoice] of [[320, true], [390, false]]) {
     test(`Xiaodi composer at ${width}px clears the bottom navigation`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 844 })
