@@ -1,4 +1,4 @@
-import { validatePcm, VISEMES } from './JdtLipSyncMedia'
+import { PCM_RATE, validatePcm, VISEMES } from './JdtLipSyncMedia'
 
 const ORIGIN = 'https://metaperson.avatarsdk.com'
 const abortError = () => new DOMException('Cancelled', 'AbortError')
@@ -52,6 +52,7 @@ export class JdtLipSyncSession {
     op.frame.contentWindow.postMessage(payload, ORIGIN, transfer)
   }
   arm(op, ms, message) { clearTimeout(op.timer); op.timer = setTimeout(() => this.fail(op, new Error(message)), ms) }
+  armPlayback(op) { this.arm(op, op.playbackTimeoutMs, 'Avatar playback completion was not confirmed') }
   fail(op, error) { if (this.operation === op && !op.cancelled) op.reject?.(error) }
   cleanup(op) {
     clearTimeout(op.timer); window.removeEventListener('message', op.listener)
@@ -78,10 +79,10 @@ export class JdtLipSyncSession {
       const chunk = op.samples.slice(offset, offset + 16384)
       this.post(op, { eventName: 'pcm', buffer: chunk.buffer }, [chunk.buffer])
     }
-    const seconds = op.samples.length / 16000
+    op.playbackTimeoutMs = (op.samples.length / PCM_RATE + 30) * 1000
     op.samples.fill(0); op.samples = null; op.audioEnded = true
     this.post(op, { eventName: 'audio_end' })
-    this.arm(op, (seconds + 30) * 1000, 'Avatar playback completion was not confirmed')
+    this.armPlayback(op)
   }
   handleMessage(op, event) {
     if (this.operation !== op || op.cancelled || event.origin !== ORIGIN || event.source !== op.frame.contentWindow
@@ -108,7 +109,9 @@ export class JdtLipSyncSession {
           break
         case 'Speaking':
           if (!op.audioEnded || !['PREPARING_AUDIO', 'WAITING_FOR_TOUCH'].includes(op.phase)) return
-          op.spoken = true; op.phase = 'SPEAKING'; this.state(op, 'SPEAKING'); break
+          op.spoken = true; op.phase = 'SPEAKING'
+          this.armPlayback(op)
+          this.state(op, 'SPEAKING'); break
         case 'WaitingForTouch':
           if (!op.audioEnded || op.phase !== 'PREPARING_AUDIO') return
           op.phase = 'WAITING_FOR_TOUCH'; this.state(op, 'WAITING_FOR_TOUCH')

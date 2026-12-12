@@ -24,7 +24,7 @@ jobs:
       cjk-font-artifact-id: ${{ steps.font-upload.outputs.artifact-id }}
       graph-artifact-id: ${{ steps.graph-upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Original resource admission before install/build
         run: |
@@ -40,7 +40,7 @@ jobs:
               assert row["load"][0]<=row["loadLimit"] and row["freeBytes"]>=2*1024**3 and row["twoSecondSampleActualSeconds"]<=3
           PY
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
           cache: npm
@@ -69,7 +69,7 @@ jobs:
 
       - name: Preserve the actual installed font for this run
         id: font-upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cjk-font-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/cjk-font/
@@ -167,7 +167,7 @@ jobs:
       - name: Preserve actual successful or failed evidence
         id: graph-upload
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: graph-entry-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -197,7 +197,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Verify current production base on PR; exact new main after merge
         env:
           GH_TOKEN: ${{ github.token }}
@@ -205,7 +205,7 @@ jobs:
           ALLOW_LEGACY_BASE: ${{ github.event_name == 'pull_request' && '1' || '0' }}
           RELEASE_EVIDENCE_DIR: ${{ runner.temp }}/deployment-proof
         run: python3 scripts/verify-release.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: deployment-proof-${{ github.run_id }}-${{ github.run_attempt }}
@@ -220,7 +220,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Original resource admission before dependencies
         run: |
           python3 - <<'PY'
@@ -232,7 +232,7 @@ jobs:
               row['loadLimit']=min(32,4*row['cpus']); print(json.dumps(row),flush=True)
               assert row['load'][0]<=row['loadLimit'] and row['freeBytes']>=2*1024**3 and row['sampleSeconds']<=3
           PY
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
           cache: npm
@@ -241,7 +241,7 @@ jobs:
         env:
           GRAPH_ARTIFACT_ID: ${{ needs.cold-entry.outputs.graph-artifact-id }}
         run: '[[ "$GRAPH_ARTIFACT_ID" =~ ^[0-9]+$ ]]'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           artifact-ids: ${{ needs.cold-entry.outputs.graph-artifact-id }}
           path: ${{ runner.temp }}/canonical-html-build
@@ -263,7 +263,7 @@ jobs:
           )
           export CANONICAL_HTML_EXPECTED_DIR="$html_build_directory"
           timeout --kill-after=5s 120s node scripts/verify-canonical-html.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: canonical-html-${{ github.run_id }}-${{ github.run_attempt }}
@@ -281,7 +281,7 @@ jobs:
       group: digital-human-production-real-turns
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Initialize campaign evidence before fallible setup
         run: |
           mkdir "$RUNNER_TEMP/digital-human-all100"
@@ -297,7 +297,7 @@ jobs:
               row['loadLimit']=min(32,4*row['cpus']); print(json.dumps(row),flush=True)
               assert row['load'][0]<=row['loadLimit'] and row['freeBytes']>=2*1024**3 and row['sampleSeconds']<=3
           PY
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
           cache: npm
@@ -308,7 +308,7 @@ jobs:
           CJK_FONT_ARTIFACT_ID: ${{ needs.cold-entry.outputs.cjk-font-artifact-id }}
         run: '[[ "$CJK_FONT_ARTIFACT_ID" =~ ^[0-9]+$ ]]'
       - name: Download this run's actual Chinese font
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           artifact-ids: ${{ needs.cold-entry.outputs.cjk-font-artifact-id }}
           merge-multiple: true
@@ -448,7 +448,7 @@ jobs:
               print(json.dumps(summary),flush=True)
           PY
       - name: Retain all actual successful and failed evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: production-all100-${{ github.run_id }}-${{ github.run_attempt }}
@@ -464,7 +464,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Original resource admission before dependencies
         run: |
           python3 - <<'PY'
@@ -477,11 +477,11 @@ jobs:
               print(json.dumps(row),flush=True)
               assert row['load'][0]<=row['loadLimit'] and row['freeBytes']>=2*1024**3 and row['sampleSeconds']<=3
           PY
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '20'
           cache: npm
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.11'
       - run: npm ci
@@ -489,7 +489,7 @@ jobs:
         run: |
           git init "$RUNNER_TEMP/backend"
           git -C "$RUNNER_TEMP/backend" remote add origin https://github.com/zpcaiai/bible3dsphere.git
-          git -C "$RUNNER_TEMP/backend" fetch --depth 1 origin a32a1a5e39490d116cf7ad1999254cc0214ad9b6
+          git -C "$RUNNER_TEMP/backend" fetch --depth 1 origin 61fcebdd3a866ad02c08d78a8f3fab2af192b6cd
           git -C "$RUNNER_TEMP/backend" checkout --detach FETCH_HEAD
           python -m pip install 'pytest>=7.4,<9' 'pytest-asyncio>=0.21,<0.24' 'uvicorn[standard]==0.32.1' 'fastapi==0.115.6' 'pydantic>=2.10,<3' 'httpx>=0.27,<0.29' 'jsonschema>=4.20,<5' 'PyYAML>=6.0.2,<7' 'cryptography>=42,<46' 'PyJWT>=2.8,<3' 'slowapi>=0.1.9,<0.2' 'bcrypt>=4,<5' 'livekit-agents>=1.8.2,<1.9.0' numpy requests psycopg2-binary
           PYTHONPATH="$RUNNER_TEMP/backend/backend" python -m pytest --noconftest --collect-only -q "$RUNNER_TEMP/backend/backend/tests"/test_digital_human*.py
@@ -505,7 +505,7 @@ jobs:
         run: timeout --kill-after=5s 300s node scripts/check-home-request-cancellation.mjs
       - name: Retain source, process and test receipts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-regression-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/native-regression/

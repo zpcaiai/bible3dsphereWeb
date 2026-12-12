@@ -23,9 +23,9 @@ export class SpeechActivity {
 }
 
 export class JdtVoiceSession {
-  constructor({ onState = () => {}, onTranscript = () => {}, onInterrupt = () => {},
-    onError = () => {}, onMouth = () => {}, onCue = () => {}, transcribe = transcribeAudioBlob } = {}) {
-    Object.assign(this, { onState, onTranscript, onInterrupt, onError, onMouth, onCue, transcribe })
+  constructor({ onState = () => {}, onCaptureState = null, onTranscript = () => {}, onInterrupt = () => {},
+    onError = () => {}, onCaptureError = onError, onMouth = () => {}, onCue = () => {}, transcribe = transcribeAudioBlob } = {}) {
+    Object.assign(this, { onState, onCaptureState, onTranscript, onInterrupt, onError, onCaptureError, onMouth, onCue, transcribe })
     this.captureRevision = 0; this.playRevision = 0; this.disposed = false
     this.activity = new SpeechActivity()
   }
@@ -37,6 +37,15 @@ export class JdtVoiceSession {
     return this.audioContext
   }
 
+  reportCaptureState(state) {
+    if (this.onCaptureState) this.onCaptureState(state)
+    else this.onState(state)
+  }
+
+  reportPlaybackState(state) {
+    this.onState(state === 'IDLE' && !this.onCaptureState && this.stream ? 'LISTENING' : state)
+  }
+
   async startCapture({ consent = false, autoStop = true } = {}) {
     if (!consent) throw new Error('请先同意录音上传转写。')
     if (this.disposed) throw new Error('语音会话已关闭。')
@@ -45,7 +54,7 @@ export class JdtVoiceSession {
     }
     this.cancelCapture()
     const revision = ++this.captureRevision
-    this.onState('MIC_REQUESTED')
+    this.reportCaptureState('MIC_REQUESTED')
     let stream
     try {
       const context = this.context()
@@ -67,20 +76,20 @@ export class JdtVoiceSession {
       }
       recorder.onerror = () => this.failCapture(new Error('录音失败，请使用文字或重试。'))
       recorder.onstop = async () => {
-        this.releaseMic()
         recorder.ondataavailable = null; recorder.onerror = null; recorder.onstop = null
-        if (this.recorder === recorder) this.recorder = null
-        if (revision !== this.captureRevision || this.disposed) return
+        if (this.recorder !== recorder || revision !== this.captureRevision || this.disposed) return
+        this.recorder = null
+        this.releaseMic()
         const blob = new Blob(chunks, { type: recorder.mimeType || type || 'audio/webm' })
         if (!blob.size) { this.failCapture(new Error('没有采集到有效录音。')); return }
         const controller = new AbortController(); this.transcription = controller
-        this.onState('TRANSCRIBING')
+        this.reportCaptureState('TRANSCRIBING')
         try {
-          const result = await this.transcribe(blob, { signal: controller.signal, language: 'zh-CN', contentType: blob.type })
+          const result = await this.transcribe(blob, { signal: controller.signal, contentType: blob.type })
           if (controller.signal.aborted || revision !== this.captureRevision || this.disposed) return
           const text = String(result?.transcript || '').trim()
           if (!text) throw new Error('未识别到清晰语音，请重试或使用文字。')
-          this.onState('IDLE'); this.onTranscript(text)
+          this.reportCaptureState('IDLE'); this.onTranscript(text)
         } catch (error) {
           if (!controller.signal.aborted && revision === this.captureRevision) this.failCapture(error)
         } finally { if (this.transcription === controller) this.transcription = null }
@@ -99,7 +108,7 @@ export class JdtVoiceSession {
         this.micFrame = requestAnimationFrame(analyse)
       }
       recorder.start(250)
-      this.onState('LISTENING')
+      this.reportCaptureState('LISTENING')
       this.micFrame = requestAnimationFrame(analyse)
       this.captureTimer = setTimeout(() => this.stopCapture(), 30000)
     } catch (error) {
@@ -117,7 +126,12 @@ export class JdtVoiceSession {
 
   stopCapture() {
     clearTimeout(this.captureTimer)
-    if (this.recorder?.state === 'recording') this.recorder.stop()
+    const recorder = this.recorder
+    if (recorder?.state !== 'recording') return
+    recorder.stop()
+    if (this.recorder !== recorder) return
+    this.releaseMic()
+    this.reportCaptureState('TRANSCRIBING')
   }
 
   cancelCapture() {
@@ -130,7 +144,7 @@ export class JdtVoiceSession {
     this.releaseMic()
   }
 
-  failCapture(error) { this.cancelCapture(); this.onState('ERROR'); this.onError(error) }
+  failCapture(error) { this.cancelCapture(); this.reportCaptureState('ERROR'); this.onCaptureError(error) }
 
   stopPlayback() {
     ++this.playRevision; this.playbackRequest?.abort(); this.playbackRequest = null
@@ -142,7 +156,7 @@ export class JdtVoiceSession {
     this.onMouth(0); this.onCue(null)
   }
 
-  interrupt() { this.stopPlayback(); this.onInterrupt(); this.onState(this.stream ? 'LISTENING' : 'IDLE') }
+  interrupt() { this.stopPlayback(); this.onInterrupt(); this.reportPlaybackState('IDLE') }
 
   async play(loadAudio, { presenter = null } = {}) {
     if (this.disposed) return
@@ -163,11 +177,11 @@ export class JdtVoiceSession {
       if (presenter) {
         this.presenter = presenter; this.timing = null
         await presenter.play(buffer, controller.signal, { onState: (next) => {
-          if (!controller.signal.aborted && revision === this.playRevision && !this.disposed) this.onState(next === 'IDLE' && this.stream ? 'LISTENING' : next)
+          if (!controller.signal.aborted && revision === this.playRevision && !this.disposed) this.reportPlaybackState(next)
         } })
         if (!controller.signal.aborted && revision === this.playRevision && !this.disposed) {
           this.presenter = null; this.playbackRequest = null
-          this.onState(this.stream ? 'LISTENING' : 'IDLE')
+          this.reportPlaybackState('IDLE')
         }
         return
       }
@@ -184,7 +198,7 @@ export class JdtVoiceSession {
         this.onMouth(this.timing && !cue?.speaking ? 0 : Math.min(1, rms(samples) * 6))
         this.mouthFrame = requestAnimationFrame(animate)
       }
-      this.source.onended = () => { if (revision === this.playRevision) { this.stopPlayback(); this.onState(this.stream ? 'LISTENING' : 'IDLE') } }
+      this.source.onended = () => { if (revision === this.playRevision) { this.stopPlayback(); this.reportPlaybackState('IDLE') } }
       this.playbackStartedAt = context.currentTime
       this.source.start(); this.onState('SPEAKING'); this.mouthFrame = requestAnimationFrame(animate)
     } catch (error) {
@@ -194,6 +208,6 @@ export class JdtVoiceSession {
     }
   }
 
-  reset() { this.cancelCapture(); this.stopPlayback(); this.onState('IDLE') }
+  reset() { this.cancelCapture(); this.stopPlayback(); this.onCaptureState?.('IDLE'); this.onState('IDLE') }
   dispose() { this.disposed = true; this.reset(); void this.audioContext?.close(); this.audioContext = null }
 }

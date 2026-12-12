@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { JdtVoiceSession, rms, SpeechActivity } from '../digital-human/JdtVoiceSession'
 import { cueAt, validateSpeechTiming } from '../digital-human/JdtSpeechTiming'
+import { getRuntimeLang, setRuntimeLang } from '../../../i18n/runtime'
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
@@ -82,6 +83,116 @@ it('stops owned tracks and aborts transcription when cleared', () => {
   session.reset()
   expect(stop).toHaveBeenCalledOnce(); expect(abort).toHaveBeenCalledOnce()
   expect(disconnect).toHaveBeenCalledOnce(); expect(session.stream).toBeNull()
+})
+
+it.each(['flush', 'cancel'])('releases the microphone before the recorder can %s its final chunk', async (action) => {
+  const microphoneStop = vi.fn()
+  const state = vi.fn()
+  const transcript = vi.fn()
+  const transcribe = vi.fn(async () => ({ transcript: 'final chunk' }))
+  let finalize
+  class Context {
+    async resume() {}
+    async close() {}
+    createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() } }
+    createAnalyser() { return { disconnect: vi.fn() } }
+  }
+  class Recorder {
+    static isTypeSupported() { return true }
+    mimeType = 'audio/webm;codecs=opus'
+    start() { this.state = 'recording' }
+    stop() {
+      this.state = 'inactive'
+      finalize = async () => {
+        this.ondataavailable?.({ data: new Blob(['last sample'], { type: this.mimeType }) })
+        await this.onstop?.()
+      }
+    }
+  }
+  vi.stubGlobal('AudioContext', Context)
+  vi.stubGlobal('MediaRecorder', Recorder)
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: microphoneStop }] }) } })
+  const session = new JdtVoiceSession({ onCaptureState: state, onTranscript: transcript, transcribe })
+  try {
+    await session.startCapture({ consent: true })
+    session.stopCapture()
+    expect(microphoneStop).toHaveBeenCalledOnce()
+    expect(state).toHaveBeenLastCalledWith('TRANSCRIBING')
+    expect(transcribe).not.toHaveBeenCalled()
+
+    if (action === 'cancel') session.reset()
+    await finalize()
+    expect(microphoneStop).toHaveBeenCalledOnce()
+    expect(state).toHaveBeenLastCalledWith('IDLE')
+    if (action === 'cancel') {
+      expect(transcribe).not.toHaveBeenCalled()
+      expect(transcript).not.toHaveBeenCalled()
+    } else {
+      expect(transcribe).toHaveBeenCalledOnce()
+      expect(transcribe.mock.calls[0][0].size).toBe(11)
+      expect(transcript).toHaveBeenCalledOnce()
+      expect(transcript).toHaveBeenCalledWith('final chunk')
+    }
+  } finally {
+    session.dispose()
+  }
+})
+
+it.each([['zh', 'zh-CN'], ['en', 'en-US']])('uploads a %s recording with %s', async (lang, expectedLanguage) => {
+  const previousLanguage = getRuntimeLang()
+  setRuntimeLang(lang)
+  const microphoneStop = vi.fn()
+  const disconnect = vi.fn()
+  let upload
+  class Context {
+    async resume() {}
+    async close() {}
+    createMediaStreamSource() { return { connect: vi.fn(), disconnect } }
+    createAnalyser() { return { disconnect } }
+  }
+  class Recorder {
+    static isTypeSupported() { return true }
+    mimeType = 'audio/webm;codecs=opus'
+    start() { this.state = 'recording' }
+    stop() {
+      this.state = 'inactive'
+      this.ondataavailable?.({ data: new Blob(['recording-fixture'], { type: this.mimeType }) })
+      upload = this.onstop?.()
+    }
+  }
+  vi.stubGlobal('AudioContext', Context)
+  vi.stubGlobal('MediaRecorder', Recorder)
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: microphoneStop }] }) } })
+  const fetch = vi.fn(async () => ({
+    ok: true,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    json: async () => ({ transcript: 'review-before-send' }),
+  }))
+  vi.stubGlobal('fetch', fetch)
+  const onTranscript = vi.fn()
+  const session = new JdtVoiceSession({ onTranscript })
+  try {
+    await session.startCapture({ consent: true })
+    session.stopCapture()
+    await upload
+    expect(fetch).toHaveBeenCalledOnce()
+    const [url, request] = fetch.mock.calls[0]
+    expect(url).toMatch(/\/speech\/transcribe$/)
+    expect(request.method).toBe('POST')
+    expect(request.body.get('language')).toBe(expectedLanguage)
+    expect(request.body.get('file').size).toBeGreaterThan(0)
+    expect(onTranscript).toHaveBeenCalledWith('review-before-send')
+    expect(microphoneStop).toHaveBeenCalledOnce()
+  } finally {
+    session.dispose()
+    setRuntimeLang(previousLanguage)
+  }
 })
 
 it('uses exact provider intervals including silence and punctuation without pretending to infer visemes', () => {
