@@ -1,4 +1,4 @@
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { webcrypto } from 'node:crypto'
 import { runInNewContext } from 'node:vm'
@@ -15,7 +15,7 @@ import {
 } from '../digital-human/JdtAvatarGeometry'
 import JdtAvatarStage from '../digital-human/JdtAvatarStage'
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 it('requires the bounded original preview manifest and rejects remote asset substitution', () => {
   const manifest = { id:'xiaodi-original-preview-v1', asset:'avatar-v1.glb', sha256:'a'.repeat(64), reviewState:'PREVIEW_ONLY', productionApproved:false, bytes:100 }
@@ -175,4 +175,60 @@ it('hashes cross-realm mesh and portrait bytes via Uint8Array before decoding', 
   } finally {
     Object.defineProperty(globalThis, 'crypto', { value: beforeCrypto, configurable: true })
   }
+})
+
+it.each([
+  ['provenance-v2.json', 'en'],
+  ['portrait-v2.glb', 'zh'],
+  ['david.webp', 'zh'],
+])('bounds a stalled 3D preview asset and retries on demand (%s)', async (asset, lang) => {
+  const manifest = JSON.parse(readFileSync('public/assets/digital-human/xiaodi/provenance-v2.json', 'utf8'))
+  const mesh = Uint8Array.from(readFileSync('public/assets/digital-human/xiaodi/portrait-v2.glb')).buffer
+  const portrait = Uint8Array.from(readFileSync('public/assets/digital-human/portraits-v1/david.webp')).buffer
+  const manifestResponse = { ok: true, json: async () => manifest }
+  const assetResponse = (path) => path.endsWith('provenance-v2.json') ? manifestResponse : {
+    ok: true, arrayBuffer: async () => path.endsWith('.glb') ? mesh : portrait,
+  }
+  let finishOld
+  let attempts = 0
+  const request = vi.fn((path) => {
+    if (String(path).endsWith('provenance-v2.json')) attempts++
+    if (attempts > 1) return new Promise(() => {})
+    if (String(path).endsWith(asset)) {
+      return new Promise((resolve) => { finishOld = () => resolve(assetResponse(path)) })
+    }
+    return Promise.resolve(assetResponse(path))
+  })
+  const decode = vi.fn()
+  vi.stubGlobal('fetch', request)
+  vi.stubGlobal('crypto', webcrypto)
+  vi.stubGlobal('createImageBitmap', decode)
+  vi.useFakeTimers()
+
+  const fallback = 'David portrait fallback'
+  render(<JdtAvatarStage lang={lang} fallback={<div>{fallback}</div>} />)
+  await act(() => vi.advanceTimersByTimeAsync(14999))
+  expect(finishOld).toBeTypeOf('function')
+  expect(screen.getByText(fallback)).toBeTruthy()
+  expect(screen.getByRole('status').textContent).toBe(lang === 'en' ? 'Loading 3D…' : '正在加载 3D…')
+  const previousSignal = request.mock.calls[0][1].signal
+  expect(previousSignal.aborted).toBe(false)
+
+  await act(() => vi.advanceTimersByTimeAsync(1))
+  expect.soft(previousSignal.aborted).toBe(true)
+  expect.soft(screen.getByRole('status').textContent).toBe(lang === 'en'
+    ? '3D unavailable. Text and voice remain available.'
+    : '3D 暂不可用，仍可使用文字与语音。')
+  expect(screen.getByText(fallback)).toBeTruthy()
+  const retry = screen.getByRole('button', { name: lang === 'en' ? 'Retry 3D preview' : '重新加载 3D' })
+  fireEvent.click(retry)
+  expect(attempts).toBe(2)
+  const newSignal = request.mock.calls.at(-1)[1].signal
+  expect(newSignal).not.toBe(previousSignal)
+  expect(newSignal.aborted).toBe(false)
+  const callsBeforeOldResponse = request.mock.calls.length
+  await act(async () => { finishOld() })
+  expect(request).toHaveBeenCalledTimes(callsBeforeOldResponse)
+  expect(decode).not.toHaveBeenCalled()
+  expect(screen.getByRole('status').textContent).toBe(lang === 'en' ? 'Loading 3D…' : '正在加载 3D…')
 })
