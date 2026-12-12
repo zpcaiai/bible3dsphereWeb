@@ -455,6 +455,61 @@ describe('小迪 digital-human conversation', () => {
     expect(screen.getByRole('checkbox').checked).toBe(true)
   })
 
+  it.each([
+    ['zh', '文字对话', '发送 ↑', '停止回答', '已停止本次回答。', '重试这条消息', true],
+    ['en', 'Text conversation', 'Send ↑', 'Stop response', 'Response stopped.', 'Retry this message', false],
+  ])('stops a text response without losing the current draft (%s)', async (lang, idle, sendLabel, stop, notice, retry, retryStopped) => {
+    setRuntimeLang(lang)
+    render(<JdtChat user={USER} />)
+    await screen.findByText(idle)
+    fireEvent.click(screen.getByRole('checkbox'))
+    const field = screen.getByRole('textbox')
+    const submit = (text) => {
+      fireEvent.change(field, { target: { value: text } })
+      fireEvent.click(screen.getByRole('button', { name: sendLabel }))
+    }
+    submit('Earlier question')
+    const earlierReply = '一周可以分三次，每次学习一小时。'
+    await screen.findByText(earlierReply)
+
+    let finishOld, finishNext
+    fetchMock.mockImplementationOnce((_url, options) => {
+      turns.push(JSON.parse(options.body))
+      return Promise.resolve({ ok: true, json: () => new Promise(resolve => { finishOld = resolve }) })
+    }).mockImplementationOnce((_url, options) => {
+      turns.push(JSON.parse(options.body))
+      return new Promise(resolve => { finishNext = resolve })
+    })
+    submit('Question to stop')
+    await waitFor(() => expect(finishOld).toBeTypeOf('function'))
+    const oldSignal = fetchMock.mock.calls.at(-1)[1].signal
+    const draft = '   New draft while waiting 🚀'
+    fireEvent.change(field, { target: { value: draft } })
+    fireEvent.click(screen.getByRole('button', { name: stop }))
+    expect(oldSignal.aborted).toBe(true)
+    expect(screen.getByText(notice)).toBeTruthy()
+    expect(screen.getByText(earlierReply)).toBeTruthy()
+    expect(screen.getByText('Question to stop')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: stop })).toBeNull()
+    expect(field.value).toBe(draft)
+
+    fireEvent.click(screen.getByRole('button', { name: retryStopped ? retry : sendLabel }))
+    const newSignal = fetchMock.mock.calls.at(-1)[1].signal
+    expect(turns[2].messages).toEqual([
+      { role: 'user', content: 'Earlier question' },
+      { role: 'assistant', content: earlierReply },
+      { role: 'user', content: retryStopped ? 'Question to stop' : draft.trim() },
+    ])
+    await act(async () => { finishOld(answer('Late reply to ignore')) })
+    expect(screen.queryByText('Late reply to ignore')).toBeNull()
+    expect(newSignal.aborted).toBe(false)
+    expect(screen.getByRole('button', { name: stop })).toBeTruthy()
+    await act(async () => { finishNext(await json(answer('New useful answer'))) })
+    expect(screen.getByText('New useful answer')).toBeTruthy()
+    expect(screen.getAllByText('Question to stop')).toHaveLength(1)
+    expect(field.value).toBe(retryStopped ? draft : '')
+  })
+
   it('clears chat and consent across account or tenant changes', async () => {
     const { rerender } = await start()
     await send('旧租户内容')
