@@ -7,6 +7,10 @@ function streamMethods(readAll) {
   return { readAll, async *withAbortSignal(signal) { yield await readAll({ signal }) } }
 }
 
+function publishedParticipant(trackSid = 'mic-track', setMicrophoneEnabled = vi.fn().mockResolvedValue({ trackSid })) {
+  return { identity: 'local-user', getTrackPublication: () => ({ trackSid }), setMicrophoneEnabled }
+}
+
 function roomFixture() {
   let handler
   const events = new Map()
@@ -14,7 +18,7 @@ function roomFixture() {
     on: (event, callback) => events.set(event, callback),
     connect: vi.fn().mockResolvedValue(), disconnect: vi.fn().mockResolvedValue(),
     registerTextStreamHandler: (_topic, next) => { handler = next }, unregisterTextStreamHandler: vi.fn(),
-    localParticipant: { identity: 'local-user', setMicrophoneEnabled: vi.fn().mockResolvedValue({ trackSid: 'mic-track' }) },
+    localParticipant: publishedParticipant(),
   }
   const sendStream = (id, methods, identity = 'local-user', track = 'mic-track', final = true) => {
     handler({ info: { id, attributes: { 'lk.transcription_final': String(final), 'lk.transcribed_track_id': track } }, ...methods }, { identity })
@@ -41,6 +45,148 @@ function microphonePublication(readyState = 'live') {
   track.mediaStreamTrack = { readyState }
   return { trackSid: 'mic-track', track }
 }
+
+function deferMicrophonePermission() {
+  let resolve, reject
+  const promise = new Promise((onGrant, onDeny) => { resolve = onGrant; reject = onDeny })
+  return { promise, resolve, reject }
+}
+
+describe('pending realtime microphone handoff', () => {
+  it('stops a late microphone grant before allowing another capture', async () => {
+    const { room } = roomFixture()
+    const session = new LiveKitRealtimeSession({ roomFactory: () => room })
+    const microphone = microphonePublication()
+    microphone.track.stop = vi.fn(() => { microphone.track.mediaStreamTrack.readyState = 'ended' })
+    const permission = deferMicrophonePermission()
+    room.localParticipant.setMicrophoneEnabled.mockReturnValueOnce(permission.promise)
+    await session.connect('room-token', 'wss://unused.example.test')
+    const activation = expect(session.setMicrophoneEnabled(true)).rejects.toThrow('cancelled microphone')
+    const handoff = vi.fn(() => microphone.track.mediaStreamTrack.readyState)
+    const closing = session.disconnect().then(handoff)
+    await vi.waitFor(() => expect(room.disconnect).toHaveBeenCalledOnce())
+    expect.soft(handoff).not.toHaveBeenCalled()
+    permission.resolve(microphone)
+    await activation
+    await expect(closing).resolves.toBe('ended')
+    expect(microphone.track.stop).toHaveBeenCalledOnce()
+    expect(session.getState()).toBe(REALTIME_STATES.DISCONNECTED)
+  })
+
+  it('releases the handoff when the browser denies a pending microphone grant', async () => {
+    const { room } = roomFixture()
+    const session = new LiveKitRealtimeSession({ roomFactory: () => room })
+    const permission = deferMicrophonePermission()
+    room.localParticipant.setMicrophoneEnabled.mockReturnValueOnce(permission.promise)
+    await session.connect('room-token', 'wss://unused.example.test')
+    const denied = new DOMException('Microphone permission denied', 'NotAllowedError')
+    const activation = expect(session.setMicrophoneEnabled(true)).rejects.toBe(denied)
+    const handoff = vi.fn()
+    const closing = session.disconnect().then(handoff)
+    await vi.waitFor(() => expect(room.disconnect).toHaveBeenCalledOnce())
+    expect.soft(handoff).not.toHaveBeenCalled()
+    permission.reject(denied)
+    await activation
+    await closing
+    expect(handoff).toHaveBeenCalledOnce()
+  })
+
+  it('waits for every pending activation before opening a new room', async () => {
+    const { room } = roomFixture()
+    const replacement = roomFixture().room
+    const roomFactory = vi.fn().mockReturnValueOnce(room).mockReturnValueOnce(replacement)
+    const session = new LiveKitRealtimeSession({ roomFactory })
+    const first = deferMicrophonePermission()
+    const second = deferMicrophonePermission()
+    room.localParticipant.setMicrophoneEnabled.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    await session.connect('room-token', 'wss://unused.example.test')
+    const firstActivation = expect(session.setMicrophoneEnabled(true)).rejects.toThrow('cancelled microphone')
+    const secondActivation = expect(session.setMicrophoneEnabled(true)).rejects.toThrow('cancelled microphone')
+    const closing = session.disconnect()
+    const restarting = session.connect('new-room-token', 'wss://unused.example.test')
+    await vi.waitFor(() => expect(room.disconnect).toHaveBeenCalledOnce())
+    second.resolve({ trackSid: 'second' })
+    await secondActivation
+    expect.soft(replacement.connect).not.toHaveBeenCalled()
+    first.resolve({ trackSid: 'first' })
+    await firstActivation
+    await closing
+    await restarting
+    expect(replacement.connect).toHaveBeenCalledOnce()
+  })
+})
+
+describe('fresh realtime microphone capture', () => {
+  async function unpublishedFixture() {
+    const { room } = roomFixture()
+    const participant = room.localParticipant
+    const microphone = microphonePublication()
+    microphone.track.stop = vi.fn()
+    participant.getTrackPublication = vi.fn()
+    participant.createTracks = vi.fn().mockResolvedValue([microphone.track])
+    participant.publishTrack = vi.fn().mockResolvedValue(microphone)
+    const session = new LiveKitRealtimeSession({ roomFactory: () => room })
+    await session.connect('room-token', 'wss://unused.example.test')
+    return { room, participant, session, microphone }
+  }
+
+  it('publishes a newly granted track and unmutes its existing publication on the next turn', async () => {
+    const { session, participant, microphone } = await unpublishedFixture()
+    await session.setMicrophoneEnabled(true)
+    expect(participant.createTracks).toHaveBeenCalledWith({ audio: true })
+    expect(participant.publishTrack.mock.calls).toEqual([[microphone.track]])
+    expect(session.getState()).toBe(REALTIME_STATES.LISTENING)
+    await session.setMicrophoneEnabled(false)
+    participant.getTrackPublication.mockReturnValue(microphone)
+    await session.setMicrophoneEnabled(true)
+    expect(participant.createTracks).toHaveBeenCalledOnce()
+    expect(participant.setMicrophoneEnabled.mock.calls).toEqual([[false], [true]])
+    expect(microphone.track.stop).not.toHaveBeenCalled()
+  })
+
+  it('stops a newly granted track without publishing to a retired room', async () => {
+    const { session, room, participant, microphone } = await unpublishedFixture()
+    const permission = deferMicrophonePermission()
+    participant.createTracks.mockReturnValueOnce(permission.promise)
+    const activation = Promise.allSettled([session.setMicrophoneEnabled(true)])
+    const closing = session.disconnect()
+    await vi.waitFor(() => expect(room.disconnect).toHaveBeenCalledOnce())
+    permission.resolve([microphone.track])
+    const [outcome] = await activation
+    expect(outcome).toMatchObject({
+      status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('cancelled microphone') }),
+    })
+    await closing
+    expect(participant.publishTrack).not.toHaveBeenCalled()
+    expect(microphone.track.stop).toHaveBeenCalledOnce()
+    expect(session.getState()).toBe(REALTIME_STATES.DISCONNECTED)
+  })
+
+  it('stops a created track when publishing rejects', async () => {
+    const { session, participant, microphone } = await unpublishedFixture()
+    const failed = new Error('publish rejected')
+    participant.publishTrack.mockRejectedValueOnce(failed)
+    await expect(session.setMicrophoneEnabled(true)).rejects.toBe(failed)
+    expect(microphone.track.stop).toHaveBeenCalledOnce()
+    expect(session.getState()).toBe(REALTIME_STATES.IDLE)
+  })
+
+  it('keeps one permission request when a second activation is attempted', async () => {
+    const { session, participant, microphone } = await unpublishedFixture()
+    const permission = deferMicrophonePermission()
+    participant.createTracks.mockReturnValueOnce(permission.promise)
+    const first = Promise.allSettled([session.setMicrophoneEnabled(true)])
+    const [duplicate] = await Promise.allSettled([session.setMicrophoneEnabled(true)])
+    permission.resolve([microphone.track])
+    expect(duplicate).toMatchObject({
+      status: 'rejected', reason: expect.objectContaining({ message: expect.stringContaining('already being requested') }),
+    })
+    expect(await first).toMatchObject([{ status: 'fulfilled' }])
+    expect(participant.createTracks).toHaveBeenCalledOnce()
+    expect(participant.publishTrack).toHaveBeenCalledOnce()
+    expect(session.getState()).toBe(REALTIME_STATES.LISTENING)
+  })
+})
 
 describe('unexpected realtime microphone loss', () => {
   it('retires the published microphone and suppresses a final waiting on transport', async () => {
@@ -520,7 +666,7 @@ describe('LiveKitRealtimeSession half-duplex policy', () => {
       on: vi.fn(), connect: vi.fn().mockResolvedValue(), disconnect: vi.fn().mockResolvedValue(),
       registerTextStreamHandler: vi.fn((_topic, next) => { handler = next }),
       unregisterTextStreamHandler: vi.fn(),
-      localParticipant: { identity: 'local-user', setMicrophoneEnabled: vi.fn().mockResolvedValue({ trackSid: 'mic-track-1' }) },
+      localParticipant: publishedParticipant('mic-track-1'),
     }
     const transcripts = []
     const session = new LiveKitRealtimeSession({ roomFactory: () => room, onFinalTranscript: async (text) => transcripts.push(text) })
@@ -544,7 +690,7 @@ describe('LiveKitRealtimeSession half-duplex policy', () => {
       on: vi.fn(), connect: vi.fn().mockResolvedValue(), disconnect: vi.fn().mockResolvedValue(),
       registerTextStreamHandler: vi.fn((_topic, next) => { handler = next }),
       unregisterTextStreamHandler: vi.fn(),
-      localParticipant: { identity: 'local-user', setMicrophoneEnabled: vi.fn().mockResolvedValue({ trackSid: 'mic-track-1' }) },
+      localParticipant: publishedParticipant('mic-track-1'),
     }
     const onFinalTranscript = vi.fn()
     const session = new LiveKitRealtimeSession({ roomFactory: () => room, onFinalTranscript })
@@ -590,7 +736,7 @@ describe('LiveKitRealtimeSession half-duplex policy', () => {
     let finishEnable
     const setMicrophoneEnabled = vi.fn((enabled) => enabled ? new Promise((resolve) => { finishEnable = resolve }) : Promise.resolve())
     const session = new LiveKitRealtimeSession()
-    session.room = { localParticipant: { setMicrophoneEnabled } }
+    session.room = { localParticipant: publishedParticipant('mic-track', setMicrophoneEnabled) }
     session.connectionState = REALTIME_STATES.IDLE
     session.setState(REALTIME_STATES.IDLE)
     const activating = session.setMicrophoneEnabled(true)
@@ -612,7 +758,7 @@ describe('LiveKitRealtimeSession half-duplex policy', () => {
     let finishEnable
     const setMicrophoneEnabled = vi.fn((enabled) => enabled ? new Promise((resolve) => { finishEnable = resolve }) : Promise.resolve())
     const session = new LiveKitRealtimeSession()
-    session.room = { localParticipant: { setMicrophoneEnabled } }
+    session.room = { localParticipant: publishedParticipant('mic-track', setMicrophoneEnabled) }
     session.connectionState = REALTIME_STATES.IDLE
     session.setState(REALTIME_STATES.IDLE)
     const oldEnable = session.setMicrophoneEnabled(true)
@@ -630,7 +776,7 @@ describe('LiveKitRealtimeSession half-duplex policy', () => {
     const room = {
       on: vi.fn(), connect: vi.fn().mockResolvedValue(), disconnect: vi.fn().mockResolvedValue(),
       registerTextStreamHandler: vi.fn((_topic, next) => { handler = next }), unregisterTextStreamHandler: vi.fn(),
-      localParticipant: { identity: 'local-user', setMicrophoneEnabled: vi.fn().mockResolvedValue({ trackSid: 'mic-track-1' }) },
+      localParticipant: publishedParticipant('mic-track-1'),
     }
     const onFinalTranscript = vi.fn()
     const session = new LiveKitRealtimeSession({ roomFactory: () => room, onFinalTranscript })
@@ -654,7 +800,7 @@ describe('LiveKitRealtimeSession half-duplex policy', () => {
       on: (event, callback) => events.set(event, callback),
       connect: vi.fn().mockResolvedValue(), disconnect: vi.fn().mockResolvedValue(),
       registerTextStreamHandler: (_topic, next) => { onTranscript = next },
-      localParticipant: { identity: 'local-user', setMicrophoneEnabled },
+      localParticipant: publishedParticipant('mic-track-1', setMicrophoneEnabled),
     }
     const onFinalTranscript = vi.fn()
     const session = new LiveKitRealtimeSession({ roomFactory: () => room, onFinalTranscript })

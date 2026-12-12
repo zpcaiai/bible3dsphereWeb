@@ -212,7 +212,10 @@ async function actualAgentWait({ connected = false } = {}) {
   const room = { remoteParticipants: new Map(),
     connect: vi.fn(async () => {}),
     disconnect: vi.fn(async () => {}),
-    localParticipant: { setMicrophoneEnabled: vi.fn(async () => ({ trackSid: 'TR_mic' })) },
+    localParticipant: {
+      getTrackPublication: () => ({ trackSid: 'TR_mic' }),
+      setMicrophoneEnabled: vi.fn(async () => ({ trackSid: 'TR_mic' })),
+    },
     registerTextStreamHandler: vi.fn(),
     unregisterTextStreamHandler: vi.fn(),
     on: (event, callback) => {
