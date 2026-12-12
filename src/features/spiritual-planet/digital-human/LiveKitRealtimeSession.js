@@ -35,6 +35,7 @@ export class LiveKitRealtimeSession {
     this.connectionState = REALTIME_STATES.DISCONNECTED
     this.microphoneRevision = 0
     this.pendingMicrophoneActivations = new Set()
+    this.creatingMicrophone = false
     this.reconnectMute = null
     this.continuousTranscription = continuousTranscription === true
     this.resetTranscriptCapture()
@@ -229,17 +230,36 @@ export class LiveKitRealtimeSession {
     await closing.then(markError, markError)
   }
 
+  async publishNewMicrophone(participant, isCurrent) {
+    this.creatingMicrophone = true
+    let track
+    try {
+      [track] = await participant.createTracks({ audio: true })
+      if (!isCurrent()) throw new Error('Half-duplex policy cancelled microphone activation')
+      if (!track) throw new Error('LiveKit microphone track was not created')
+      return await participant.publishTrack(track)
+    } catch (error) {
+      track?.stop()
+      throw error
+    } finally {
+      this.creatingMicrophone = false
+    }
+  }
+
   async setMicrophoneEnabled(enabled) {
     if (!this.room) throw new Error('LiveKit room is not connected')
     if (enabled && (this.connectionState !== REALTIME_STATES.IDLE || this.turnBlocked || this.avatarSpeaking || [REALTIME_STATES.AVATAR_SPEAKING, REALTIME_STATES.PROCESSING, REALTIME_STATES.CONNECTING, REALTIME_STATES.RECOVERING].includes(this.state))) {
       throw new Error('Half-duplex policy blocks microphone while a turn is in progress')
     }
+    if (enabled && this.creatingMicrophone) throw new Error('Microphone is already being requested')
     const room = this.room
+    const participant = room.localParticipant
     this.invalidateCapture()
     const microphoneRevision = this.microphoneRevision
+    const isCurrent = () => room === this.room && microphoneRevision === this.microphoneRevision && !this.turnBlocked && !this.avatarSpeaking
     if (enabled && this.reconnectMute) {
       await this.reconnectMute
-      if (room !== this.room || microphoneRevision !== this.microphoneRevision || this.turnBlocked || this.avatarSpeaking) throw new Error('Microphone activation was cancelled')
+      if (!isCurrent()) throw new Error('Microphone activation was cancelled')
       this.reconnectMute = null
     }
     if (enabled) {
@@ -248,8 +268,10 @@ export class LiveKitRealtimeSession {
       this.pendingMicrophoneActivations.add(activation)
       let publication
       try {
-        publication = await room.localParticipant.setMicrophoneEnabled(true)
-        if (room !== this.room || microphoneRevision !== this.microphoneRevision || this.turnBlocked || this.avatarSpeaking) {
+        publication = participant.getTrackPublication(Track.Source.Microphone)
+          ? await participant.setMicrophoneEnabled(true)
+          : await this.publishNewMicrophone(participant, isCurrent)
+        if (!isCurrent()) {
           if (room === this.room) {
             await this.setMicrophoneEnabled(false)
           } else {
