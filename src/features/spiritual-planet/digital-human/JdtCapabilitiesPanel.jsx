@@ -7,13 +7,15 @@ function isMemorySnapshot(snapshot) {
     && snapshot.items.every((item) => typeof item?.id === 'string' && typeof item.kind === 'string' && typeof item.value === 'string')
 }
 
-export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatarRuntime, memoryChange, lang = 'zh', defaultOpen = false, defaultVoice = false }) {
+export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatarRuntime, memoryChange, memoryRefresh = 0, lang = 'zh', defaultOpen = false, defaultVoice = false }) {
   const en = lang === 'en'
   const text = useCallback((zh, english) => en ? english : zh, [en])
   const [memory, setMemory] = useState({ enabled: false, items: [] })
   const [runtime, setRuntime] = useState(null)
   const [memoryState, setMemoryState] = useState('loading'), [memoryError, setMemoryError] = useState('')
   const [memoryMutationPending, setMemoryMutationPending] = useState(false)
+  const [confirmedMemoryRefresh, setConfirmedMemoryRefresh] = useState(null)
+  const memoryReady = memoryState === 'ready' && confirmedMemoryRefresh === memoryRefresh
   const [runtimeError, setRuntimeError] = useState('')
   const [memoryRevision, setMemoryRevision] = useState(0), [runtimeRevision, setRuntimeRevision] = useState(0)
   const [error, setError] = useState(''), [pending, setPending] = useState(false)
@@ -55,10 +57,12 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
     snapshotRequest.then((snapshot) => {
       if (!current) return
       if (!isMemorySnapshot(snapshot)) throw new Error(text('记忆服务暂不可用', 'Memory unavailable'))
-      setMemory(snapshot); setMemoryState('ready')
+      setMemory(snapshot)
+      setConfirmedMemoryRefresh(memoryRefresh)
+      setMemoryState('ready')
     }).catch((caught) => { if (current) { setMemoryState('error'); setMemoryError(caught.name === 'AbortError' ? text('记忆读取超时，请重新读取。', 'Memory timed out; reload to reconcile.') : caught.message) } })
     return () => { current = false }
-  }, [api, text, memoryRevision, pendingMemoryChange]) // Account/tenant changes remount the parent conversation.
+  }, [api, text, memoryRevision, memoryRefresh, pendingMemoryChange]) // Account/tenant changes remount the parent conversation.
   useEffect(() => {
     let current = true
     setRuntimeError('')
@@ -71,8 +75,8 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
     return () => { current = false }
   }, [api, text, runtimeRevision])
   useEffect(() => {
-    options.current?.({ useMemory: !memoryMutationPending && memoryState === 'ready' && memory.enabled, webSearch: search && searchConsent && query.trim().length >= 2, searchQuery: query, searchConsent, prepareSpeech: voice })
-  }, [memoryMutationPending, memoryState, memory.enabled, search, query, searchConsent, voice])
+    options.current?.({ useMemory: !memoryMutationPending && memoryReady && memory.enabled, webSearch: search && searchConsent && query.trim().length >= 2, searchQuery: query, searchConsent, prepareSpeech: voice })
+  }, [memoryMutationPending, memoryReady, memory.enabled, search, query, searchConsent, voice])
   async function action(run, memoryMutation = false) {
     if (pending) return
     setPending(true); setError('')
@@ -138,10 +142,11 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
       <p>{text('本应用不保存录音。AI、转写、检索和音色服务商按各自条款处理与保留数据；请勿提交私密信息。', 'This app does not store recordings. AI, transcription, search and voice providers process and retain data under their own terms; exclude private information.')}</p>
       {runtime && <p>{runtime.voice?.configured ? (customVoice ? text('配置音色已配置', 'Custom voice configured') : text('标准音色已配置', 'Standard voice configured')) : text('音色尚未配置', 'Voice unconfigured')} · {runtime.livekit?.configured ? text('实时语音已配置，待运行验收', 'Realtime configured; validation pending') : text('实时语音未配置；使用录音转写', 'Realtime unconfigured; use recorded transcription')}</p>}
     </fieldset>
-    <fieldset disabled={pending || memoryState !== 'ready'}><legend>{text('偏好记忆', 'Preference memory')}</legend>
+    <fieldset disabled={pending || !memoryReady}><legend>{text('偏好记忆', 'Preference memory')}</legend>
       <p>{text('默认关闭。只保存你明确填写的简短非敏感偏好，保留 7 天，可查看、删除、导出或关闭。不会保存聊天记录。', 'Off by default. Save only explicit non-sensitive preferences for 7 days; view, delete, export or revoke. Chat is not stored.')}</p>
       {waitingForMemory && <p role="status">{text('正在确认偏好变更，本次等待期间的新对话不会使用偏好记忆。', 'Confirming your preference change. New messages will use no saved preferences while it is pending.')}</p>}
-      <label><input type="checkbox" checked={memory.enabled} disabled={pending || memoryState !== 'ready'} onChange={(e) => void changeMemory('memory/consent', 'PUT', { enabled: e.target.checked })} />{text('我同意保存并使用偏好记忆', 'I consent to storing and using preferences')}</label>
+      {!waitingForMemory && memoryRefresh > 0 && !memoryReady && !memoryError && <p role="status">{text('正在重新读取偏好记忆。', 'Refreshing saved preferences.')}</p>}
+      <label><input type="checkbox" checked={memory.enabled} disabled={pending || !memoryReady} onChange={(e) => void changeMemory('memory/consent', 'PUT', { enabled: e.target.checked })} />{text('我同意保存并使用偏好记忆', 'I consent to storing and using preferences')}</label>
       <form onSubmit={(e) => { e.preventDefault(); void changeMemory('memory', 'POST', { kind, value }) }}>
         <select aria-label={text('偏好类型', 'Preference type')} value={kind} onChange={(e) => setKind(e.target.value)}>{Object.entries(labels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
         <input aria-label={text('偏好内容', 'Preference value')} value={value} maxLength={240} disabled={!memory.enabled} onChange={(e) => setValue(e.target.value)} />

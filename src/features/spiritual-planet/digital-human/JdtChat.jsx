@@ -272,6 +272,7 @@ function JdtConversation({ user, onOpenSafety }) {
   const lipHost = useRef(null)
   const voice = useRef(null), mouth = useRef(0), options = useRef(null)
   const memoryChange = useRef(null)
+  const [memoryRefresh, setMemoryRefresh] = useState(0)
   const expressionRef = useRef({ ...NEUTRAL_ANIMATION_FRAME, mood: 'IDLE' })
   const cueRef = useRef(null)
   const bubbleTtsRef = useRef(null), bubbleGenRef = useRef(0)
@@ -701,18 +702,28 @@ function JdtConversation({ user, onOpenSafety }) {
     requestRef.current = controller; sending.current = true
     if (!retry) setInput('')
     setMessages(visible); setBusy(true); setChatError(''); setFailedTurn(null)
+    const turnOptions = options.current || {}
     let timedOut = false
     const timer = setTimeout(() => { timedOut = true; controller.abort() }, 35000)
     try {
       const response = await fetch(`${API_BASE}/agent/chat`, authFetchInit(getToken(), {
         method: 'POST', signal: controller.signal,
         headers: bearerHeaders(getToken(), { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ agent: 'jdt', messages: context, consent: true, ...(options.current || {}) }),
+        body: JSON.stringify({ agent: 'jdt', messages: context, consent: true, ...turnOptions }),
       }))
       const data = await response.json().catch(() => ({}))
       if (requestRef.current !== controller) return
       if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError')
-      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : c.error)
+      if (!response.ok) {
+        const detail = typeof data.detail === 'string' ? data.detail : c.error
+        const memoryRejected = (response.status === 403 && detail === '偏好记忆未启用或已撤回同意')
+          || (response.status === 409 && detail === '偏好或记忆同意已改变，本轮回答已丢弃，请重新提问')
+        if (turnOptions.useMemory && memoryRejected) {
+          if (options.current) options.current = { ...options.current, useMemory: false }
+          setMemoryRefresh((revision) => revision + 1)
+        }
+        throw new Error(detail)
+      }
       if (data.agent !== 'jdt' || typeof data.reply !== 'string' || !data.reply.trim()
         || data.contentReviewState !== 'UNREVIEWED_AI_DRAFT' || data.speechApproved !== false) throw new Error(c.invalid)
       setMessages([...visible, { role: 'assistant', content: data.reply, state: data.state,
@@ -743,7 +754,12 @@ function JdtConversation({ user, onOpenSafety }) {
       <p>{c.intro}</p>
       <p className="jdt-disclosure">{c.disclosure}</p>
       {signedIn && <><button type="button" className="jdt-quiet" aria-expanded={features} onClick={() => toggleVoicePanel(false)}>{lang === 'en' ? 'Configure voice, memory and tools' : '设置语音、记忆与工具'}</button>
-        {features && <JdtCapabilitiesPanel lang={lang} defaultOpen={quickVoiceOpen} defaultVoice={quickVoiceOpen} onInvalidate={invalidateCapabilities} onAvatarRuntime={setLipRuntime} onOptions={(value) => { options.current = value }} memoryChange={memoryChange} />}</>}
+        {features && <JdtCapabilitiesPanel
+          lang={lang} defaultOpen={quickVoiceOpen} defaultVoice={quickVoiceOpen}
+          onInvalidate={invalidateCapabilities} onAvatarRuntime={setLipRuntime}
+          onOptions={(value) => { options.current = value }}
+          memoryChange={memoryChange} memoryRefresh={memoryRefresh}
+        />}</>}
       {onOpenSafety && <button type="button" className="jdt-quiet" onClick={onOpenSafety}>{c.safety} ↗</button>}
     </aside>
     <div className="jdt-conversation">
