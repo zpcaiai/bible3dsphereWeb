@@ -725,6 +725,63 @@ describe('小迪 digital-human conversation', () => {
     expect(document.querySelector('details.jdt-capabilities')).toBeNull()
   })
 
+  it('uses the actual bubble audio position and rests while playback is paused or stalled', async () => {
+    await start()
+    const spoken = '不我啊理'
+    fetchMock.mockImplementation((url) => {
+      if (String(url).endsWith('/tts')) {
+        return Promise.resolve({ ok: true, blob: async () => new Blob(['audio'], { type: 'audio/mpeg' }) })
+      }
+      if (String(url).endsWith('/chat')) return json(answer(spoken))
+      return json({ jdtConfigured: true })
+    })
+    let audio
+    class MediaElement {
+      constructor() {
+        this.currentTime = 0.2
+        this.duration = 8
+        this.readyState = 4
+        this.paused = false
+        audio = this
+      }
+      play = vi.fn(async () => {})
+      pause = vi.fn(() => { this.paused = true })
+    }
+    vi.stubGlobal('Audio', MediaElement)
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:voice-test'
+      static revokeObjectURL = vi.fn()
+    })
+    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '试播一下' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    const message = (await screen.findByText(spoken)).closest('article')
+    const rig = document.querySelector('.jdt-avatar')
+    vi.useFakeTimers()
+    try {
+      await act(async () => { fireEvent.click(message.querySelector('.jdt-bubble-tts')) })
+      expect(audio.play).toHaveBeenCalledOnce()
+      expect(rig.dataset.viseme).toBe('BILABIAL')
+
+      act(() => { audio.currentTime = 4.4; vi.advanceTimersByTime(50) })
+      expect(rig.dataset.viseme).toBe('OPEN')
+
+      act(() => { audio.paused = true; vi.advanceTimersByTime(50) })
+      expect(rig.dataset.speaking).toBe('false')
+      expect(rig.dataset.viseme).toBe('REST')
+
+      act(() => { audio.paused = false; audio.currentTime = 6.8; vi.advanceTimersByTime(50) })
+      expect(rig.dataset.viseme).toBe('DENTAL')
+      act(() => { vi.advanceTimersByTime(50) })
+      expect(rig.dataset.viseme).toBe('REST')
+
+      act(() => { audio.onended() })
+      expect(rig.dataset.speaking).toBe('false')
+      expect(message.querySelector('.jdt-bubble-tts').textContent).toContain('转语音朗读')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('reads safe message bubbles aloud with 5-viseme lip-sync & facial expressions and blocks unreviewed theological speech', async () => {
     const persist = vi.spyOn(Storage.prototype, 'setItem')
     let activeUtterance = null
