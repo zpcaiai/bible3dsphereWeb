@@ -558,7 +558,7 @@ function JdtConversation({ user, onOpenSafety }) {
               await playPromise
             }
             if (bubbleGenRef.current !== gen || controller.signal.aborted) return
-            loop.start()
+            loop.start({ mediaElement: audio })
             playedViaServer = true
           }
         }

@@ -369,18 +369,37 @@ export function createPreviewAnimationLoop(
   let elapsedMs = 0
   let boundaryBaseMs = 0
   let boundaryAtElapsedMs = 0
+  let media = null
+  let previousMediaTime = null
+  const timelineDurationMs = timeline.at(-1)?.endMs || 0
 
   const emitStep = () => {
     if (!active) return
+    if (media) {
+      const { currentTime, duration, paused, ended, seeking, readyState } = media
+      const advanced = currentTime !== previousMediaTime
+      previousMediaTime = currentTime
+      if (!advanced || paused || ended || seeking || readyState < 3
+        || !Number.isFinite(currentTime) || !Number.isFinite(duration) || duration <= 0
+        || currentTime >= duration || !timelineDurationMs) {
+        onAnimationFrame({ ...NEUTRAL_ANIMATION_FRAME })
+        return
+      }
+      const entry = findTimelineEntry(timeline, (currentTime / duration) * timelineDurationMs)
+      onAnimationFrame(buildSpeakingFrame(entry, currentTime * 1000))
+      return
+    }
     const virtualMs = boundaryBaseMs + Math.max(0, elapsedMs - boundaryAtElapsedMs)
     const entry = findTimelineEntry(timeline, virtualMs)
     onAnimationFrame(buildSpeakingFrame(entry, elapsedMs))
   }
 
   return {
-    start() {
+    start({ mediaElement = null } = {}) {
       if (active) return
       active = true
+      media = mediaElement
+      previousMediaTime = null
       elapsedMs = 0
       boundaryBaseMs = 0
       boundaryAtElapsedMs = 0
@@ -409,6 +428,7 @@ export function createPreviewAnimationLoop(
         timer = null
       }
       active = false
+      media = null
       onAnimationFrame({ ...NEUTRAL_ANIMATION_FRAME })
     },
   }

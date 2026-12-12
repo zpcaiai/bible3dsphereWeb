@@ -1,0 +1,12 @@
+{
+  "id": "xiaodi-david-portrait-preview-v2",
+  "asset": "portrait-v2.glb",
+  "bytes": 1673140,
+  "sha256": "3dffb35c5d6b037226716da1cde80a9782e78619ec1f85859eac5fd3136df558",
+  "sourcePortrait": "david.webp",
+  "sourcePortraitSha256": "a13f8451d2a1e16d714a9c80f2ad966493acdd53480d9394d07a5d94f40da0d1",
+  "sourcePortraitBytes": 22858,
+  "reviewState": "PREVIEW_ONLY",
+  "productionApproved": false,
+  "origin": "Original sculpted bust and facial morphs authored against the existing David artistic portrait."
+}

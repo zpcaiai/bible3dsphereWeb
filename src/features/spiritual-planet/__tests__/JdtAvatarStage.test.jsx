@@ -8,8 +8,10 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import {
   applyAvatarExpression,
   applyMouth,
+  bindPortraitExpression,
   classifyCueViseme,
   validateAvatarManifest,
+  validatePortraitManifest,
 } from '../digital-human/JdtAvatarGeometry'
 import JdtAvatarStage from '../digital-human/JdtAvatarStage'
 
@@ -96,13 +98,58 @@ it('animates 5-viseme 3D lip shapes, dual-eye blinking, gaze highlights, eyebrow
   expect(head.rotation.z).toBeCloseTo(0, 5)
 })
 
-it('hashes cross-realm preview GLB bytes via Uint8Array before GLTFLoader parsing', async () => {
-  const manifest = JSON.parse(readFileSync('public/assets/digital-human/xiaodi/provenance-v1.json', 'utf8'))
-  const raw = readFileSync('public/assets/digital-human/xiaodi/avatar-v1.glb')
-  const foreignView = runInNewContext('new Uint8Array(length)', { length: raw.byteLength })
-  foreignView.set(raw)
-  const crossRealmBuffer = foreignView.buffer
-  expect(crossRealmBuffer instanceof ArrayBuffer).toBe(false)
+it('binds the source portrait and ten deformable mesh targets, and releases the mouth at rest', async () => {
+  const manifest = JSON.parse(readFileSync('public/assets/digital-human/xiaodi/provenance-v2.json', 'utf8'))
+  expect(() => validatePortraitManifest(manifest)).not.toThrow()
+  expect(() => validatePortraitManifest({ ...manifest, sourcePortrait: 'alternate.webp' })).toThrow()
+  expect(() => validatePortraitManifest({ ...manifest, sourcePortraitSha256: 'b'.repeat(64) })).toThrow()
+  const raw = readFileSync('public/assets/digital-human/xiaodi/portrait-v2.glb')
+  const { scene } = await new GLTFLoader().parseAsync(Uint8Array.from(raw).buffer, '')
+  const rig = bindPortraitExpression(scene)
+  let front
+  scene.traverse((node) => { if (node.material === rig.material) front = node })
+  const cavity = scene.getObjectByName('OralCavity')
+  front.geometry.computeBoundingBox()
+  expect(front.geometry.boundingBox.max.z - front.geometry.boundingBox.min.z).toBeGreaterThan(0.5)
+  const weight = (name) => front.morphTargetInfluences[front.morphTargetDictionary[name]]
+  const snapshots = [
+    { viseme: 'OPEN', jawOpen: 0.8 },
+    { viseme: 'ROUNDED', jawOpen: 0.45, lipRound: 0.9 },
+    { viseme: 'BILABIAL', jawOpen: 0.8, lipPress: 0.9 },
+    { viseme: 'DENTAL', jawOpen: 0.24 },
+    { viseme: 'REST' },
+  ].map((frame) => {
+    rig.update(frame, 600)
+    return ['jawOpen', 'lipRound', 'lipPress', 'dental'].map(weight)
+  })
+  expect(new Set(snapshots.map(JSON.stringify)).size).toBe(5)
+  expect(snapshots[2][0]).toBeLessThan(0.05)
+  expect(snapshots[4]).toEqual([0, 0, 0, 0])
+  expect(cavity.visible).toBe(false)
+  rig.update({ jawOpen: 0.65, blink: 0.85, gazeX: 0.4, gazeY: -0.4 }, 600)
+  expect(cavity.visible).toBe(true)
+  expect(weight('blink')).toBe(0.85)
+  expect(weight('gazeX')).toBeGreaterThan(0)
+  expect(weight('gazeY')).toBeLessThan(0)
+  expect(weight('browLift')).toBeGreaterThan(0)
+  expect(weight('headNod')).toBeGreaterThan(0)
+  rig.update({ jawOpen: 0.65, blink: 0.85 }, 600, { reducedMotion: true })
+  expect(weight('blink')).toBe(0)
+  expect(weight('headNod')).toBe(0)
+  expect(weight('jawOpen')).toBe(0.65)
+})
+
+it('hashes cross-realm mesh and portrait bytes via Uint8Array before decoding', async () => {
+  const manifest = JSON.parse(readFileSync('public/assets/digital-human/xiaodi/provenance-v2.json', 'utf8'))
+  function foreignBuffer(path) {
+    const raw = readFileSync(path)
+    const view = runInNewContext('new Uint8Array(length)', { length: raw.byteLength })
+    view.set(raw)
+    expect(view.buffer instanceof ArrayBuffer).toBe(false)
+    return view.buffer
+  }
+  const mesh = foreignBuffer('public/assets/digital-human/xiaodi/portrait-v2.glb')
+  const photo = foreignBuffer('public/assets/digital-human/portraits-v1/david.webp')
 
   const digestCalls = []
   const strictCrypto = {
@@ -117,14 +164,14 @@ it('hashes cross-realm preview GLB bytes via Uint8Array before GLTFLoader parsin
   const beforeCrypto = globalThis.crypto
   Object.defineProperty(globalThis, 'crypto', { value: strictCrypto, configurable: true })
   vi.stubGlobal('fetch', vi.fn(async (url) => {
-    if (String(url).endsWith('provenance-v1.json')) return { ok: true, json: async () => manifest }
-    return { ok: true, arrayBuffer: async () => crossRealmBuffer }
+    if (String(url).endsWith('provenance-v2.json')) return { ok: true, json: async () => manifest }
+    return { ok: true, arrayBuffer: async () => String(url).endsWith('.glb') ? mesh : photo }
   }))
   try {
     render(<JdtAvatarStage />)
-    await waitFor(() => expect(digestCalls).toHaveLength(1))
-    expect(digestCalls[0]).toBeInstanceOf(Uint8Array)
-    expect(digestCalls[0].byteLength).toBe(manifest.bytes)
+    await waitFor(() => expect(digestCalls).toHaveLength(2))
+    expect(digestCalls.every((bytes) => bytes instanceof Uint8Array)).toBe(true)
+    expect(digestCalls.map((bytes) => bytes.byteLength).sort()).toEqual([manifest.bytes, manifest.sourcePortraitBytes].sort())
   } finally {
     Object.defineProperty(globalThis, 'crypto', { value: beforeCrypto, configurable: true })
   }
