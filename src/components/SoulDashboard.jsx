@@ -881,7 +881,17 @@ export default function SoulDashboard({ user, onOpenDevotion }) {
             if (formationTarget) setOverlay(formationTarget)
           }} />}
           {overlay === 'ai-tutor' && <AITutorChatPage user={user} onBack={() => setOverlay(null)} onOpenCrisis={() => setOverlay('crisis-care')} />}
-          {overlay === 'jdt' && <div style={{ height: '100%', overflowY: 'auto', padding: '12px 12px 32px' }}><BackOverlay onBack={() => setOverlay(null)} /><JdtChat user={user} onOpenSafety={() => setOverlay('crisis-care')} /></div>}
+          {overlay === 'jdt' && (
+            <div style={{
+              height: 'calc(100% - var(--tab-bar-height) - var(--safe-bottom))',
+              boxSizing: 'border-box',
+              overflowY: 'auto',
+              padding: '12px 12px 32px',
+            }}>
+              <BackOverlay onBack={() => setOverlay(null)} />
+              <JdtChat user={user} onOpenSafety={() => setOverlay('crisis-care')} />
+            </div>
+          )}
           {overlay === 'personal-search' && (
             <PersonalSearchPage
               token={getToken()}

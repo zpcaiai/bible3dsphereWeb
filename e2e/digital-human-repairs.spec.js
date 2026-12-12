@@ -6,7 +6,7 @@ if (process.env.DIGITAL_HUMAN_BUBBLE_LAYOUT_ONLY === '1') {
   test.use({ screenshot: 'off', trace: 'off', video: 'off' })
 }
 
-async function openDavid(page) {
+async function openPublicDemo(page) {
   await page.addInitScript(() => localStorage.setItem('app-lang', 'zh'))
   await page.addLocatorHandler(page.getByRole('button', { name: '暂时跳过', exact: true }), async button => button.click())
   await page.goto('/')
@@ -21,6 +21,10 @@ async function openDavid(page) {
   await page.getByRole('button', { name: '🔑 登录', exact: true }).click()
   expect((await login).status()).toBe(200)
   await expect(page.getByRole('button', { name: '退出登录', exact: true })).toBeVisible()
+}
+
+async function openDavid(page) {
+  await openPublicDemo(page)
   await page.getByRole('button', { name: '人物图谱', exact: false }).tap()
   await expect(page.getByRole('heading', { name: '关系图谱', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '返回', exact: true }).tap()
@@ -157,6 +161,40 @@ test('scripture: Samuel anointing David uses the actual relationship reference',
 })
 
 test.describe('conversation header layout', () => {
+  for (const [width, showVoice] of [[320, true], [390, false]]) {
+    test(`Xiaodi composer at ${width}px clears the bottom navigation`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height: 844 })
+      await openPublicDemo(page)
+      await page.getByRole('button', { name: '心迹', exact: true }).tap()
+      await page.getByRole('button', { name: /小迪\s*·\s*AI/ }).first().tap()
+      const workspace = page.getByRole('region', { name: '和小迪聊聊', exact: true })
+      await workspace.getByLabel(/我同意将本次对话发送给 AI 服务/).check()
+      if (showVoice) await workspace.getByRole('button', { name: /开启语音/ }).tap()
+      await workspace.getByRole('textbox', { name: '发给小迪的消息' }).fill('移动端发送按钮验证')
+      const send = workspace.getByRole('button', { name: /^发送/ })
+      await expect(send).toBeEnabled()
+      await send.scrollIntoViewIfNeeded()
+      const geometry = await send.evaluate(button => {
+        const rect = button.getBoundingClientRect()
+        const nav = document.querySelector('.mobile-bottom-nav').getBoundingClientRect()
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+        return { width: innerWidth, buttonLeft: rect.left, buttonRight: rect.right, buttonBottom: rect.bottom,
+          navTop: nav.top, hitSend: button.contains(hit), hitClass: hit?.className || '' }
+      })
+      await evidence(info, 'xiaodi-composer-touch', geometry)
+      expect(geometry.buttonBottom).toBeLessThanOrEqual(geometry.navTop + 1)
+      expect(geometry.hitSend).toBe(true)
+      let attempt
+      await page.route('**/api/agent/chat', async route => {
+        attempt = route.request().postDataJSON()
+        await route.abort('failed')
+      }, { times: 1 })
+      await send.tap()
+      await expect.poll(() => attempt?.agent).toBe('jdt')
+      expect(attempt.messages.at(-1)?.content).toBe('移动端发送按钮验证')
+    })
+  }
+
   let lastTurnAt = 0
 
   for (const width of [320, 390]) for (const characterId of ['james_zebedee', 'philip_evangelist']) {
