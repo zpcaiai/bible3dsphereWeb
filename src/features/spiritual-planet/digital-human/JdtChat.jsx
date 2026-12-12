@@ -36,6 +36,7 @@ const COPY = {
     unavailable: '小迪的 AI 服务尚未配置，请稍后再试。', metaError: '暂时无法读取 AI 服务状态。',
     reload: '重新连接', placeholder: '有什么想和小迪聊的？', input: '发给小迪的消息',
     send: '发送', clear: '清空会话', retry: '重试这条消息', failed: '未完成',
+    stop: '停止回答', stopped: '已停止本次回答。',
     timeout: '请求超时，上次是否完成未确认。你可以主动重试。', error: '小迪暂时无法回应，请稍后重试。',
     invalid: '未收到有效的小迪回答，请稍后重试。', draft: 'AI 草稿 · 待核实',
     safety: '打开安全帮助', history: '与小迪的对话', you: '你', help: 'Enter 发送 · Shift + Enter 换行',
@@ -52,6 +53,7 @@ const COPY = {
     unavailable: 'Xiaodi’s AI service is not configured yet. Please try again later.', metaError: 'Unable to check the AI service.',
     reload: 'Reconnect', placeholder: 'What would you like to talk about?', input: 'Message to Xiaodi',
     send: 'Send', clear: 'Clear conversation', retry: 'Retry this message', failed: 'Unfinished',
+    stop: 'Stop response', stopped: 'Response stopped.',
     timeout: 'Request timed out; completion is unconfirmed. You can retry explicitly.', error: 'Xiaodi could not respond. Please try again.',
     invalid: 'No valid Xiaodi reply was received. Please try again.', draft: 'AI draft · verify before use',
     safety: 'Open safety support', history: 'Conversation with Xiaodi', you: 'You', help: 'Enter to send · Shift + Enter for a new line',
@@ -253,6 +255,15 @@ function JdtAvatar({ busy, frame = NEUTRAL_ANIMATION_FRAME, mood = 'IDLE', lang 
   </div>
 }
 
+function abortPendingReply(requestRef) {
+  const request = requestRef.current
+  if (!request) return null
+  requestRef.current = null
+  clearTimeout(request.timer)
+  request.controller.abort()
+  return request
+}
+
 function JdtConversation({ user, onOpenSafety }) {
   const { lang } = useLang()
   const c = COPY[lang === 'en' ? 'en' : 'zh']
@@ -293,7 +304,6 @@ function JdtConversation({ user, onOpenSafety }) {
   const bubbleTtsRef = useRef(null), bubbleGenRef = useRef(0)
   const realtimeInput = useRef({ disconnect: null, closing: null })
   const requestRef = useRef(null)
-  const sending = useRef(false)
   const endRef = useRef(null)
   const consentId = useId()
   const privacyId = useId()
@@ -357,7 +367,7 @@ function JdtConversation({ user, onOpenSafety }) {
   }, [signedIn, attempt])
 
   useEffect(() => () => {
-    requestRef.current?.abort(); requestRef.current = null
+    abortPendingReply(requestRef)
     bubbleGenRef.current += 1
     const active = bubbleTtsRef.current
     bubbleTtsRef.current = null
@@ -373,7 +383,7 @@ function JdtConversation({ user, onOpenSafety }) {
   useEffect(() => { endRef.current?.scrollIntoView?.({ block: 'nearest' }) }, [messages, busy])
 
   function clearConversation() {
-    requestRef.current?.abort(); requestRef.current = null; sending.current = false
+    abortPendingReply(requestRef)
     stopBubbleTts()
     setMessages([]); setInput(''); setBusy(false); setChatError(''); setFailedTurn(null)
     setCaptureError(''); setPlaybackError('')
@@ -382,12 +392,14 @@ function JdtConversation({ user, onOpenSafety }) {
     setVoiceRevision((value) => value + 1)
   }
 
-  function interruptTurn() {
+  function interruptTurn({ retryable = false } = {}) {
     stopBubbleTts()
-    if (!requestRef.current) return
-    requestRef.current.abort(); requestRef.current = null; sending.current = false; setBusy(false)
+    const request = abortPendingReply(requestRef)
+    if (!request) return
+    setBusy(false)
     setMessages((previous) => previous.map((m, i) => i === previous.length - 1 && m.role === 'user' ? { ...m, failed: true } : m))
-    setFailedTurn(null); setChatError('')
+    setFailedTurn(retryable ? request.retry : null)
+    setChatError(retryable ? c.stopped : '')
   }
 
   function closeVoicePanel() {
@@ -677,7 +689,7 @@ function JdtConversation({ user, onOpenSafety }) {
   }
 
   async function send(retry = null) {
-    if (sending.current || !signedIn || !consent || configured !== true) return
+    if (requestRef.current || !signedIn || !consent || configured !== true) return
     const text = retry?.text || input.trim()
     if (!text || text.length > DRAFT_LIMIT) return
     stopBubbleTts()
@@ -688,12 +700,13 @@ function JdtConversation({ user, onOpenSafety }) {
     const context = [...history.slice(-14), { role: 'user', content: text }]
     const visible = retry ? messages.map((m, index) => index === messages.length - 1 ? { ...m, failed: false } : m) : [...messages, { role: 'user', content: text }]
     const controller = new AbortController()
-    requestRef.current = controller; sending.current = true
+    let timedOut = false
+    const timer = setTimeout(() => { timedOut = true; controller.abort() }, 35000)
+    const request = { controller, timer, retry: { text, history } }
+    requestRef.current = request
     if (!retry) setInput('')
     setMessages(visible); setBusy(true); setChatError(''); setFailedTurn(null)
     const turnOptions = options.current || {}
-    let timedOut = false
-    const timer = setTimeout(() => { timedOut = true; controller.abort() }, 35000)
     try {
       const response = await fetch(`${API_BASE}/agent/chat`, authFetchInit(getToken(), {
         method: 'POST', signal: controller.signal,
@@ -701,7 +714,7 @@ function JdtConversation({ user, onOpenSafety }) {
         body: JSON.stringify({ agent: 'jdt', messages: context, consent: true, ...turnOptions }),
       }))
       const data = await response.json().catch(() => ({}))
-      if (requestRef.current !== controller) return
+      if (requestRef.current !== request) return
       if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError')
       if (!response.ok) {
         const detail = typeof data.detail === 'string' ? data.detail : c.error
@@ -719,14 +732,15 @@ function JdtConversation({ user, onOpenSafety }) {
         sources: Array.isArray(data.sources) ? data.sources : [], searchState: data.searchState,
         speechCandidate: data.speechCandidate, playbackReviewed: false }])
     } catch (caught) {
-      if (requestRef.current !== controller) return
+      if (requestRef.current !== request) return
       setChatError(timedOut ? c.timeout : (caught.name === 'AbortError' ? c.error : caught.message))
-      setFailedTurn({ text, history })
+      setFailedTurn(request.retry)
       setMessages(visible.map((m, i) => i === visible.length - 1 ? { ...m, failed: true } : m))
     } finally {
       clearTimeout(timer)
-      if (requestRef.current === controller) {
-        requestRef.current = null; sending.current = false; setBusy(false)
+      if (requestRef.current === request) {
+        requestRef.current = null
+        setBusy(false)
       }
     }
   }
@@ -789,7 +803,10 @@ function JdtConversation({ user, onOpenSafety }) {
             {reviewBlocked && <small>{lang === 'en' ? 'Speech awaits independent content review.' : '朗读需独立人工内容审核。'}</small>}
           </article>
         })}
-        {busy && <p className="jdt-thinking">{c.thinking}</p>}
+        {busy && <div className="jdt-thinking">
+          <p>{c.thinking}</p>
+          <button type="button" className="jdt-quiet" onClick={() => interruptTurn({ retryable: true })}>{c.stop}</button>
+        </div>}
         <div ref={endRef} />
       </div>
       <div className="jdt-controls">
