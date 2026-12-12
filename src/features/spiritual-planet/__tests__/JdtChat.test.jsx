@@ -1250,6 +1250,88 @@ describe('小迪 digital-human conversation', () => {
     },
   )
 
+  it.each(['headers', 'body', 'media', 'stop', 'unmount', 'no-browser-voice', 'server-started'])(
+    'bounds bubble playback startup (%s)',
+    async (scenario) => {
+      const { unmount } = await start()
+      const reply = '我们先列出两个可选方案。'
+      let finish, signal
+      const stalled = new Promise((resolve) => { finish = resolve })
+      const blob = new Blob(['voice'], { type: 'audio/mpeg' })
+      const audioResponse = { ok: true, blob: async () => scenario === 'body' ? stalled : blob }
+      const play = vi.fn(() => scenario === 'media' ? stalled : Promise.resolve())
+      const pause = vi.fn()
+      const media = vi.fn(function (src) {
+        this.src = src
+        this.play = play
+        this.pause = pause
+      })
+      const revoke = vi.fn()
+      const speak = vi.fn()
+      vi.stubGlobal('Audio', media)
+      vi.stubGlobal('URL', class extends URL {
+        static createObjectURL = () => 'blob:bubble-startup'
+        static revokeObjectURL = revoke
+      })
+      vi.stubGlobal('SpeechSynthesisUtterance', class {
+        constructor(text) { this.text = text }
+      })
+      vi.stubGlobal('speechSynthesis', scenario === 'no-browser-voice' ? undefined : {
+        speak, cancel: vi.fn(), getVoices: () => [],
+      })
+      fetchMock.mockImplementation((url, init) => {
+        if (!String(url).endsWith('/tts')) return json(answer(reply))
+        signal = init.signal
+        return ['body', 'media', 'server-started'].includes(scenario) ? Promise.resolve(audioResponse) : stalled
+      })
+      fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '帮我想想' } })
+      fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+      const button = (await screen.findByText(reply)).closest('article').querySelector('.jdt-bubble-tts')
+
+      vi.useFakeTimers()
+      try {
+        await act(async () => { fireEvent.click(button) })
+        expect(signal.aborted).toBe(false)
+        await act(() => vi.advanceTimersByTimeAsync(14999))
+        expect(speak).not.toHaveBeenCalled()
+        expect(signal.aborted).toBe(false)
+        if (scenario === 'stop') fireEvent.click(button)
+        if (scenario === 'unmount') unmount()
+        await act(() => vi.advanceTimersByTimeAsync(1))
+        if (scenario === 'server-started') {
+          expect(play).toHaveBeenCalledOnce()
+          expect(signal.aborted).toBe(false)
+          expect(pause).not.toHaveBeenCalled()
+          expect(speak).not.toHaveBeenCalled()
+          return
+        }
+
+        expect.soft(signal.aborted).toBe(true)
+        if (['stop', 'unmount', 'no-browser-voice'].includes(scenario)) {
+          expect(speak).not.toHaveBeenCalled()
+          if (scenario === 'no-browser-voice') {
+            expect(button.getAttribute('aria-pressed')).toBe('false')
+            expect(screen.getByText('当前浏览器暂不支持语音朗读，已保留文字内容。')).toBeTruthy()
+          }
+        } else {
+          expect.soft(speak).toHaveBeenCalledOnce()
+          expect(speak.mock.calls[0]?.[0].text).toBe(reply)
+        }
+        await act(async () => { finish(scenario === 'body' ? blob : audioResponse) })
+        if (scenario === 'media') {
+          expect(pause).toHaveBeenCalledOnce()
+          expect(revoke).toHaveBeenCalledWith('blob:bubble-startup')
+          expect(speak).toHaveBeenCalledOnce()
+          expect(document.querySelector('.jdt-avatar').dataset.speaking).toBe('true')
+        } else {
+          expect(media).not.toHaveBeenCalled()
+        }
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
   it('reads safe message bubbles aloud with 5-viseme lip-sync & facial expressions and blocks unreviewed theological speech', async () => {
     const persist = vi.spyOn(Storage.prototype, 'setItem')
     let activeUtterance = null

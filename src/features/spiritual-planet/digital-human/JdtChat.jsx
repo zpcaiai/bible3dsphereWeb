@@ -14,6 +14,7 @@ import './jdt.css'
 const JdtAvatarStage = lazy(() => import('./JdtAvatarStage'))
 const JdtRealtimeInput = lazy(() => import('./JdtRealtimeInput'))
 const DRAFT_LIMIT = 4000
+const BUBBLE_STARTUP_TIMEOUT_MS = 15000
 const SAFE_EXTERNAL_URL = new RegExp('^ht' + 'tps://[^\\s]+$', 'i')
 const SENSITIVE_SPEECH_RE = new RegExp(
   '圣经|经文|信仰|上帝|耶稣|基督|神学|牧养|牧师|祷告|教会|呼召|'
@@ -325,6 +326,7 @@ function JdtConversation({ user, onOpenSafety }) {
     const active = bubbleTtsRef.current
     bubbleTtsRef.current = null
     if (active) {
+      clearTimeout(active.startupTimer)
       active.controller?.abort()
       releaseBubbleAudio(active)
       active.loop?.stop()
@@ -360,6 +362,7 @@ function JdtConversation({ user, onOpenSafety }) {
     const active = bubbleTtsRef.current
     bubbleTtsRef.current = null
     if (active) {
+      clearTimeout(active.startupTimer)
       active.controller?.abort()
       releaseBubbleAudio(active)
       active.loop?.stop()
@@ -499,7 +502,7 @@ function JdtConversation({ user, onOpenSafety }) {
         updateAvatarExpression(frame)
       },
     })
-    const session = { controller, loop, audio: null, objectUrl: '', revoke: false, utteranceActive: false }
+    const session = { controller, loop, audio: null, objectUrl: '', revoke: false, utteranceActive: false, startupTimer: null }
     bubbleTtsRef.current = session
     setBubbleReadingIndex(index)
 
@@ -519,6 +522,7 @@ function JdtConversation({ user, onOpenSafety }) {
     const startBrowserUtterance = () => {
       // A decode failure can fire error and also reject play().
       if (bubbleGenRef.current !== gen || session.utteranceActive) return
+      clearTimeout(session.startupTimer)
       const synth = globalThis.speechSynthesis
       const Utterance = globalThis.SpeechSynthesisUtterance
       if (!synth || typeof synth.speak !== 'function' || typeof Utterance !== 'function') {
@@ -562,6 +566,11 @@ function JdtConversation({ user, onOpenSafety }) {
 
     if (typeof globalThis.Audio === 'function') {
       let serverFailed = false
+      // Cover the response, audio body and media startup with one deadline.
+      session.startupTimer = setTimeout(() => {
+        controller.abort()
+        startBrowserUtterance()
+      }, BUBBLE_STARTUP_TIMEOUT_MS)
       try {
         const response = await fetch(`${API_BASE}/tts`, {
           method: 'POST',
@@ -599,6 +608,8 @@ function JdtConversation({ user, onOpenSafety }) {
         }
       } catch {
         serverFailed = true
+      } finally {
+        clearTimeout(session.startupTimer)
       }
       if (bubbleGenRef.current !== gen || controller.signal.aborted) return
       if (serverFailed && !globalThis.speechSynthesis) {
