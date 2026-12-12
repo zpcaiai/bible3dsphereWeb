@@ -46,7 +46,7 @@ export class JdtVoiceSession {
     this.onState(state === 'IDLE' && !this.onCaptureState && this.stream ? 'LISTENING' : state)
   }
 
-  async startCapture({ consent = false, autoStop = true } = {}) {
+  async startCapture({ consent = false, autoStop = true, beforeMicrophone } = {}) {
     if (!consent) throw new Error('请先同意录音上传转写。')
     if (this.disposed) throw new Error('语音会话已关闭。')
     if (!globalThis.isSecureContext || !navigator.mediaDevices?.getUserMedia || !globalThis.MediaRecorder) {
@@ -60,6 +60,10 @@ export class JdtVoiceSession {
       const context = this.context()
       await context.resume()
       if (this.disposed || revision !== this.captureRevision) return
+      if (beforeMicrophone) {
+        await beforeMicrophone()
+        if (this.disposed || revision !== this.captureRevision) return
+      }
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
       if (this.disposed || revision !== this.captureRevision) { stream.getTracks().forEach((t) => t.stop()); return }
       this.stream = stream
