@@ -725,8 +725,13 @@ describe('小迪 digital-human conversation', () => {
     expect(document.querySelector('details.jdt-capabilities')).toBeNull()
   })
 
-  it.each(['play', 'cancel', 'disconnect-error'])('stops LiveKit before bubble audio (%s)', async (outcome) => {
+  it.each([
+    ['bubble', 'play'], ['bubble', 'cancel'], ['bubble', 'disconnect-error'],
+    ['reviewed', 'play'], ['reviewed', 'cancel'], ['reviewed', 'disconnect-error'],
+    ['reviewed', 'replace-with-bubble'],
+  ])('stops LiveKit before %s audio (%s)', async (mode, outcome) => {
     await start()
+    const reviewed = mode === 'reviewed'
     const { LiveKitRealtimeSession } = await import('../digital-human/LiveKitRealtimeSession')
     let live, release, fail
     vi.spyOn(LiveKitRealtimeSession.prototype, 'connect').mockImplementation(function () {
@@ -743,6 +748,16 @@ describe('小迪 digital-human conversation', () => {
     ))
     const play = vi.fn(async () => {})
     let audio
+    vi.stubGlobal('AudioContext', class {
+      async resume() {}
+      async close() {}
+      async decodeAudioData() { return { duration: 1 } }
+      createBufferSource() {
+        audio = { start: play, stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn() }
+        return audio
+      }
+      createAnalyser() { return { connect: vi.fn(), disconnect: vi.fn(), getFloatTimeDomainData: vi.fn() } }
+    })
     vi.stubGlobal('Audio', class {
       constructor() { audio = this }
       play = play
@@ -753,10 +768,15 @@ describe('小迪 digital-human conversation', () => {
       static revokeObjectURL = vi.fn()
     })
     const tts = vi.fn(async () => ({ ok: true, blob: async () => new Blob(['audio'], { type: 'audio/mpeg' }) }))
+    const speech = vi.fn(async () => new Response(new Uint8Array([1]), {
+      headers: { 'Content-Type': 'audio/mpeg' },
+    }))
     fetchMock.mockImplementation((url) => {
       if (url.endsWith('/livekit/token')) return json({ token: 'test-room', url: 'wss://example.test' })
       if (url.endsWith('/tts')) return tts()
+      if (url.endsWith('/speech')) return speech()
       if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+      if (reviewed) return json({ ...answer(), speechCandidate: { available: true, token: 'a'.repeat(43) } })
       return json(answer())
     })
     await send('读一段话')
@@ -769,28 +789,50 @@ describe('小迪 digital-human conversation', () => {
     const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
     fireEvent.change(draft, { target: { value: '保留草稿' } })
     const reply = screen.getByText('一周可以分三次，每次学习一小时。').closest('article')
+    const readReviewed = () => screen.getByRole('button', { name: '朗读本条回答' })
+    if (reviewed) fireEvent.click(screen.getByLabelText('我已核对本条回答，同意发送给语音服务私下朗读。'))
 
-    fireEvent.click(reply.querySelector('.jdt-bubble-tts'))
+    fireEvent.click(reviewed ? readReviewed() : reply.querySelector('.jdt-bubble-tts'))
     await act(async () => {})
     expect(disconnect).toHaveBeenCalledOnce()
     expect(tts).not.toHaveBeenCalled()
+    expect(speech).not.toHaveBeenCalled()
     expect(play).not.toHaveBeenCalled()
     expect(startRealtime.disabled).toBe(true)
     act(() => live.onFinalTranscript('迟到的转写'))
     expect(draft.value).toBe('保留草稿')
 
     if (outcome === 'cancel') {
-      fireEvent.click(reply.querySelector('.jdt-bubble-tts'))
+      fireEvent.click(reviewed ? screen.getByRole('button', { name: '取消语音' }) : reply.querySelector('.jdt-bubble-tts'))
       await act(async () => release())
       expect(tts).not.toHaveBeenCalled()
+      expect(speech).not.toHaveBeenCalled()
       expect(play).not.toHaveBeenCalled()
+      if (reviewed) expect(readReviewed().disabled).toBe(false)
     } else if (outcome === 'disconnect-error') {
       await act(async () => fail(new Error('transport close failed')))
       await screen.findByText('实时语音未断开，已暂停朗读。')
       expect(tts).not.toHaveBeenCalled()
+      expect(speech).not.toHaveBeenCalled()
+      if (reviewed) expect(readReviewed().disabled).toBe(false)
+    } else if (outcome === 'replace-with-bubble') {
+      fireEvent.click(reply.querySelector('.jdt-bubble-tts'))
+      await act(async () => {})
+      expect(tts).not.toHaveBeenCalled()
+      await act(async () => release())
+      await waitFor(() => expect(play).toHaveBeenCalledOnce())
+      expect(tts).toHaveBeenCalledOnce()
+      expect(speech).not.toHaveBeenCalled()
+      expect(readReviewed().disabled).toBe(false)
+      act(() => audio.onended())
     } else {
       await act(async () => release())
       await waitFor(() => expect(play).toHaveBeenCalledOnce())
+      if (reviewed) {
+        expect(speech).toHaveBeenCalledOnce()
+        expect(tts).not.toHaveBeenCalled()
+        expect(screen.queryByRole('button', { name: '朗读本条回答' })).toBeNull()
+      }
       expect(startRealtime.disabled).toBe(true)
       act(() => audio.onended())
     }
