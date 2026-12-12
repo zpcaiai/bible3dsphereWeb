@@ -444,7 +444,15 @@ function JdtConversation({ user, onOpenSafety }) {
     }
     stopBubbleTts()
     setCaptureError('')
-    void voiceSession().startCapture({ consent: audioConsent }).catch((caught) => setCaptureError(caught.message))
+    const closing = realtimeInput.current.closing
+    const beforeMicrophone = closing && (async () => {
+      try {
+        await closing
+      } catch {
+        throw new Error(lang === 'en' ? 'Realtime input could not disconnect. Recording did not start.' : '实时语音未断开，未开始录音。')
+      }
+    })
+    void voiceSession().startCapture({ consent: audioConsent, beforeMicrophone }).catch((caught) => setCaptureError(caught.message))
   }
 
   function disconnectRealtimeForPlayback() {

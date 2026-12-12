@@ -840,6 +840,72 @@ describe('小迪 digital-human conversation', () => {
     expect(draft.value).toBe('保留草稿')
   })
 
+  it.each(['release', 'cancel', 'disconnect-error'])('hands off LiveKit to recorded input (%s)', async (outcome) => {
+    const { LiveKitRealtimeSession } = await import('../digital-human/LiveKitRealtimeSession')
+    let release, fail
+    const retired = new Promise((resolve, reject) => { release = resolve; fail = reject })
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'connect').mockResolvedValue(undefined)
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'waitForTranscriptionAgent').mockResolvedValue(undefined)
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'setMicrophoneEnabled').mockImplementation(async function () {
+      this.setState('LISTENING')
+    })
+    const disconnect = vi.spyOn(LiveKitRealtimeSession.prototype, 'disconnect').mockReturnValue(retired)
+    const stop = vi.fn()
+    const capture = vi.fn(async () => ({ getTracks: () => [{ stop }] }))
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: capture } })
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    vi.stubGlobal('AudioContext', class {
+      async resume() {}
+      async close() {}
+      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+      createAnalyser() { return { disconnect() {} } }
+    })
+    vi.stubGlobal('MediaRecorder', class {
+      static isTypeSupported() { return true }
+      start() { this.state = 'recording' }
+      stop() { this.state = 'inactive' }
+    })
+    await start()
+    fetchMock.mockImplementation((url) => {
+      if (url.endsWith('/livekit/token')) return json({ token: 'test-room', url: 'wss://example.test' })
+      if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+      return json(answer())
+    })
+    fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+    fireEvent.click(screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。'))
+    const mode = screen.getByLabelText('语音输入方式')
+    fireEvent.change(mode, { target: { value: 'livekit' } })
+    fireEvent.click(await screen.findByRole('button', { name: '开始实时转写' }))
+    await screen.findByText('LISTENING')
+    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    fireEvent.change(draft, { target: { value: '保留原来的草稿' } })
+    fireEvent.change(mode, { target: { value: 'recording' } })
+    expect(disconnect).toHaveBeenCalledOnce()
+
+    fireEvent.click(screen.getByRole('button', { name: '开始录音／监听打断' }))
+    await act(async () => {})
+    expect.soft(capture).not.toHaveBeenCalled()
+
+    if (outcome === 'cancel') {
+      fireEvent.click(screen.getByRole('button', { name: '取消语音' }))
+    }
+    await act(async () => {
+      if (outcome === 'disconnect-error') fail(new Error('transport close failed'))
+      else release()
+    })
+    if (outcome === 'release') {
+      await screen.findByRole('button', { name: '结束录音' })
+      expect(capture).toHaveBeenCalledOnce()
+      expect(stop).not.toHaveBeenCalled()
+    } else {
+      expect(capture).not.toHaveBeenCalled()
+      if (outcome === 'disconnect-error') await screen.findByText('实时语音未断开，未开始录音。')
+    }
+    expect(draft.value).toBe('保留原来的草稿')
+  })
+
   it('uses the actual bubble audio position and rests while playback is paused or stalled', async () => {
     await start()
     const spoken = '不我啊理'
