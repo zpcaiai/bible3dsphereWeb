@@ -34,6 +34,7 @@ export class LiveKitRealtimeSession {
     this.avatarSpeaking = false
     this.connectionState = REALTIME_STATES.DISCONNECTED
     this.microphoneRevision = 0
+    this.pendingMicrophoneActivations = new Set()
     this.reconnectMute = null
     this.continuousTranscription = continuousTranscription === true
     this.resetTranscriptCapture()
@@ -241,12 +242,25 @@ export class LiveKitRealtimeSession {
       if (room !== this.room || microphoneRevision !== this.microphoneRevision || this.turnBlocked || this.avatarSpeaking) throw new Error('Microphone activation was cancelled')
       this.reconnectMute = null
     }
-    const publication = await room.localParticipant.setMicrophoneEnabled(enabled)
     if (enabled) {
-      if (room !== this.room || microphoneRevision !== this.microphoneRevision || this.turnBlocked || this.avatarSpeaking) {
-        if (room === this.room) await this.setMicrophoneEnabled(false)
-        else await room.localParticipant.setMicrophoneEnabled(false)
-        throw new Error('Half-duplex policy cancelled microphone activation')
+      let finishActivation
+      const activation = new Promise(resolve => { finishActivation = resolve })
+      this.pendingMicrophoneActivations.add(activation)
+      let publication
+      try {
+        publication = await room.localParticipant.setMicrophoneEnabled(true)
+        if (room !== this.room || microphoneRevision !== this.microphoneRevision || this.turnBlocked || this.avatarSpeaking) {
+          if (room === this.room) {
+            await this.setMicrophoneEnabled(false)
+          } else {
+            publication?.track?.stop()
+            await room.localParticipant.setMicrophoneEnabled(false)
+          }
+          throw new Error('Half-duplex policy cancelled microphone activation')
+        }
+      } finally {
+        this.pendingMicrophoneActivations.delete(activation)
+        finishActivation()
       }
       const microphone = publication?.trackSid ? publication
         : room.localParticipant.getTrackPublication?.(Track.Source.Microphone)
@@ -265,6 +279,8 @@ export class LiveKitRealtimeSession {
           throw new Error('Microphone disconnected before realtime input started')
         }
       }
+    } else {
+      await room.localParticipant.setMicrophoneEnabled(false)
     }
     if (room !== this.room || microphoneRevision !== this.microphoneRevision) return
     this.setState(enabled ? REALTIME_STATES.LISTENING : this.avatarSpeaking ? REALTIME_STATES.AVATAR_SPEAKING : this.turnBlocked ? REALTIME_STATES.PROCESSING : this.connectionState)
@@ -335,8 +351,13 @@ export class LiveKitRealtimeSession {
     this.connectionState = REALTIME_STATES.DISCONNECTED
     const closing = room ? (async () => {
       room.unregisterTextStreamHandler('lk.transcription')
-      await room.localParticipant.setMicrophoneEnabled(false).catch(() => {})
-      await room.disconnect()
+      try {
+        await room.localParticipant.setMicrophoneEnabled(false).catch(() => {})
+        await room.disconnect()
+      } finally {
+        // LiveKit can finish disconnecting while the browser is still waiting for microphone permission.
+        await Promise.all(this.pendingMicrophoneActivations)
+      }
     })() : null
     this.closing = closing
     this.setState(REALTIME_STATES.DISCONNECTED)
