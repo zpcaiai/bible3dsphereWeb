@@ -16,15 +16,17 @@ async function verifiedAsset(url, { bytes, sha256 }, signal) {
   return data
 }
 
-export default function JdtAvatarStage({ mouthRef, expressionRef, lang = 'zh' }) {
+export default function JdtAvatarStage({ mouthRef, expressionRef, fallback, lang = 'zh' }) {
   const container = useRef(null)
   const [state, setState] = useState('LOADING')
   const english = lang === 'en'
   useEffect(() => {
     const controller = new AbortController()
-    let renderer, scene, frame, observer, model, lost, portrait, portraitBitmap
+    let renderer, scene, frame, observer, model, lost, restored, portrait, portraitBitmap
     let alive = true
+    let contextLost = false
     const host = container.current
+    setState('LOADING')
     async function load() {
       const secure = location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname)
       if (!secure) throw new Error('HTTPS required')
@@ -65,8 +67,6 @@ export default function JdtAvatarStage({ mouthRef, expressionRef, lang = 'zh' })
       renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5))
       renderer.domElement.setAttribute('aria-label', english ? 'Xiaodi 3D preview' : '小迪 3D 预览')
       renderer.domElement.setAttribute('role', 'img')
-      lost = (event) => { event.preventDefault(); if (alive) setState('ERROR'); cancelAnimationFrame(frame) }
-      renderer.domElement.addEventListener('webglcontextlost', lost)
       host.appendChild(renderer.domElement)
       const resize = () => {
         const edge = Math.min(host.clientWidth || 260, 320)
@@ -75,7 +75,7 @@ export default function JdtAvatarStage({ mouthRef, expressionRef, lang = 'zh' })
       resize(); observer = new ResizeObserver(resize); observer.observe(host)
       const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
       const animate = (time) => {
-        if (!alive) return
+        if (!alive || contextLost) return
         const energy = mouthRef?.current || 0
         const currentExpr = expressionRef?.current
         const merged = currentExpr
@@ -90,7 +90,23 @@ export default function JdtAvatarStage({ mouthRef, expressionRef, lang = 'zh' })
         renderer.domElement.dataset.blink = String(Math.round(applied.blink * 100))
         frame = requestAnimationFrame(animate)
       }
-      frame = requestAnimationFrame(animate); setState('READY')
+      lost = (event) => {
+        event.preventDefault()
+        contextLost = true
+        cancelAnimationFrame(frame)
+        setState('ERROR')
+      }
+      restored = () => {
+        if (!contextLost) return
+        contextLost = false
+        setState('READY')
+        frame = requestAnimationFrame(animate)
+      }
+      // Three.js has already registered its own restore handler on this canvas.
+      renderer.domElement.addEventListener('webglcontextlost', lost)
+      renderer.domElement.addEventListener('webglcontextrestored', restored)
+      frame = requestAnimationFrame(animate)
+      setState('READY')
     }
     function disposeModel() {
       model?.traverse((node) => {
@@ -103,12 +119,14 @@ export default function JdtAvatarStage({ mouthRef, expressionRef, lang = 'zh' })
     return () => {
       alive = false; controller.abort(); cancelAnimationFrame(frame); observer?.disconnect()
       renderer?.domElement.removeEventListener('webglcontextlost', lost)
+      renderer?.domElement.removeEventListener('webglcontextrestored', restored)
       disposeModel(); portrait?.dispose(); portraitBitmap?.close()
       renderer?.dispose(); renderer?.domElement.remove()
     }
   }, [mouthRef, expressionRef, english])
   return <figure className="jdt-3d-stage">
-    <div ref={container} className="jdt-3d-canvas" style={{ aspectRatio: '1', width: '100%', maxWidth: 320, marginInline: 'auto', overflow: 'hidden', borderRadius: 16 }} />
+    <div ref={container} className="jdt-3d-canvas" hidden={state !== 'READY'} style={{ aspectRatio: '1', width: '100%', maxWidth: 320, marginInline: 'auto', overflow: 'hidden', borderRadius: 16 }} />
+    {state !== 'READY' && fallback}
     {state !== 'READY' && <p role="status">{state === 'ERROR'
       ? (english ? '3D unavailable. Text and voice remain available.' : '3D 暂不可用，仍可使用文字与语音。')
       : (english ? 'Loading 3D…' : '正在加载 3D…')}</p>}

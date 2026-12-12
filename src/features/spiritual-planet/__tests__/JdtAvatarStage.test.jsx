@@ -1,4 +1,4 @@
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { webcrypto } from 'node:crypto'
 import { runInNewContext } from 'node:vm'
@@ -16,6 +16,19 @@ import {
 import JdtAvatarStage from '../digital-human/JdtAvatarStage'
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+it('keeps the supplied portrait visible while 3D loads and after an asset failure', async () => {
+  let finish
+  vi.stubGlobal('fetch', vi.fn(() => new Promise(resolve => { finish = resolve })))
+  render(<JdtAvatarStage fallback={<div role="img" aria-label="小迪肖像" />} />)
+  const portrait = screen.getByRole('img', { name: '小迪肖像' })
+  expect(portrait.closest('[hidden]')).toBeNull()
+  expect(screen.getByRole('status').textContent).toContain('正在加载 3D')
+  finish({ ok: false })
+  await waitFor(() => expect(screen.getByRole('status').textContent).toContain('3D 暂不可用'))
+  expect(screen.getByRole('img', { name: '小迪肖像' })).toBe(portrait)
+  expect(screen.queryByRole('img', { name: '小迪 3D 预览' })).toBeNull()
+})
 
 it('requires the bounded original preview manifest and rejects remote asset substitution', () => {
   const manifest = { id:'xiaodi-original-preview-v1', asset:'avatar-v1.glb', sha256:'a'.repeat(64), reviewState:'PREVIEW_ONLY', productionApproved:false, bytes:100 }
