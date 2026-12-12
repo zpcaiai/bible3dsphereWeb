@@ -27,6 +27,7 @@ export class JdtVoiceSession {
     onError = () => {}, onCaptureError = onError, onMouth = () => {}, onCue = () => {}, transcribe = transcribeAudioBlob } = {}) {
     Object.assign(this, { onState, onCaptureState, onTranscript, onInterrupt, onError, onCaptureError, onMouth, onCue, transcribe })
     this.captureRevision = 0; this.playRevision = 0; this.disposed = false
+    this.pendingMicrophone = null
     this.activity = new SpeechActivity()
   }
 
@@ -64,8 +65,24 @@ export class JdtVoiceSession {
         await beforeMicrophone()
         if (this.disposed || revision !== this.captureRevision) return
       }
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
-      if (this.disposed || revision !== this.captureRevision) { stream.getTracks().forEach((t) => t.stop()); return }
+      if (this.pendingMicrophone) {
+        await this.pendingMicrophone
+        if (this.disposed || revision !== this.captureRevision) return
+      }
+      // A browser permission request cannot be revoked by reset(). Release any
+      // late stream before allowing this or the realtime mode to request a mic.
+      let finishMicrophoneRequest
+      this.pendingMicrophone = new Promise((resolve) => { finishMicrophoneRequest = resolve })
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+        if (this.disposed || revision !== this.captureRevision) {
+          stream.getTracks().forEach((track) => track.stop())
+          return
+        }
+      } finally {
+        this.pendingMicrophone = null
+        finishMicrophoneRequest()
+      }
       this.stream = stream
       const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find((t) => MediaRecorder.isTypeSupported(t))
       const recorder = new MediaRecorder(stream, type ? { mimeType: type } : {})

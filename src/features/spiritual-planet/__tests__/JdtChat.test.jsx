@@ -906,6 +906,90 @@ describe('小迪 digital-human conversation', () => {
     expect(draft.value).toBe('保留原来的草稿')
   })
 
+  it.each(['granted', 'denied', 'return-to-recording'])('hands off a pending recording microphone to LiveKit (%s)', async (outcome) => {
+    const { LiveKitRealtimeSession } = await import('../digital-human/LiveKitRealtimeSession')
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'connect').mockResolvedValue(undefined)
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'waitForTranscriptionAgent').mockResolvedValue(undefined)
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'setMicrophoneEnabled').mockImplementation(async function () {
+      this.setState('LISTENING')
+    })
+    const recorder = vi.fn()
+    const retiredTrack = { stop: vi.fn() }
+    const newTrack = { stop: vi.fn() }
+    let grant, deny
+    const originalRequest = new Promise((resolve, reject) => { grant = resolve; deny = reject })
+    const capture = vi.fn()
+      .mockReturnValueOnce(originalRequest)
+      .mockResolvedValueOnce({ getTracks: () => [newTrack] })
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: capture } })
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    vi.stubGlobal('AudioContext', class {
+      async resume() {}
+      async close() {}
+      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+      createAnalyser() { return { disconnect() {} } }
+    })
+    vi.stubGlobal('MediaRecorder', class {
+      constructor(stream) { recorder(stream) }
+      static isTypeSupported() { return true }
+      start() { this.state = 'recording' }
+      stop() { this.state = 'inactive' }
+    })
+    await start()
+    const token = vi.fn(() => json({ token: 'test-room', url: 'wss://example.test' }))
+    fetchMock.mockImplementation((url) => {
+      if (url.endsWith('/livekit/token')) return token()
+      if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+      return json(answer())
+    })
+    fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+    fireEvent.click(screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。'))
+    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    fireEvent.change(draft, { target: { value: '保留原来的草稿' } })
+    const mode = screen.getByLabelText('语音输入方式')
+    const startRecording = () => fireEvent.click(screen.getByRole('button', { name: '开始录音／监听打断' }))
+    startRecording()
+    await waitFor(() => expect(capture).toHaveBeenCalledOnce())
+
+    fireEvent.change(mode, { target: { value: 'livekit' } })
+    const realtime = await screen.findByRole('button', { name: '开始实时转写' })
+    const explanation = '请先处理浏览器的麦克风权限提示，再开始实时转写。'
+    expect.soft(realtime.disabled).toBe(true)
+    expect.soft(screen.queryByText(explanation)).not.toBeNull()
+    fireEvent.click(realtime)
+    await act(async () => {})
+    expect.soft(token).not.toHaveBeenCalled()
+
+    if (outcome === 'return-to-recording') {
+      fireEvent.change(mode, { target: { value: 'recording' } })
+      startRecording()
+      await act(async () => {})
+      expect.soft(capture).toHaveBeenCalledOnce()
+    }
+    await act(async () => {
+      if (outcome === 'denied') deny(new DOMException('Permission denied', 'NotAllowedError'))
+      else grant({ getTracks: () => [retiredTrack] })
+    })
+    expect(retiredTrack.stop).toHaveBeenCalledTimes(outcome === 'denied' ? 0 : 1)
+    expect(screen.queryByText(explanation)).toBeNull()
+    expect(screen.queryByText('Permission denied')).toBeNull()
+    expect(draft.value).toBe('保留原来的草稿')
+    if (outcome === 'return-to-recording') {
+      await screen.findByRole('button', { name: '结束录音' })
+      expect(retiredTrack.stop.mock.invocationCallOrder[0]).toBeLessThan(capture.mock.invocationCallOrder[1])
+      expect(recorder).toHaveBeenCalledOnce()
+      expect(token).not.toHaveBeenCalled()
+    } else {
+      expect(recorder).not.toHaveBeenCalled()
+      expect(realtime.disabled).toBe(false)
+      fireEvent.click(realtime)
+      await screen.findByText('LISTENING')
+      expect(token).toHaveBeenCalledOnce()
+    }
+  })
+
   it('uses the actual bubble audio position and rests while playback is paused or stalled', async () => {
     await start()
     const spoken = '不我啊理'
