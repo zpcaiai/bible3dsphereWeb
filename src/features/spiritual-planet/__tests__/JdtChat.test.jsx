@@ -40,6 +40,64 @@ async function send(text) {
 }
 
 describe('小迪 digital-human conversation', () => {
+  it.each([
+    [403, '偏好记忆未启用或已撤回同意', false],
+    [409, '偏好或记忆同意已改变，本轮回答已丢弃，请重新提问', true],
+    [403, '缺少本轮检索同意', null],
+  ])('reconciles rejected memory before allowing it back into a retry (%i, %s)', async (status, detail, refreshedConsent) => {
+    await start()
+    const memoryRead = vi.fn()
+    const requests = []
+    let finishRead
+    fetchMock.mockImplementation((url, init) => {
+      if (url.endsWith('/memory')) {
+        memoryRead()
+        if (memoryRead.mock.calls.length === 1) return json({ enabled: true, items: [] })
+        return new Promise((resolve) => { finishRead = () => resolve(json({ enabled: refreshedConsent, items: [] })) })
+      }
+      if (url.endsWith('/agent/chat')) {
+        requests.push(JSON.parse(init.body))
+        return requests.length === 1
+          ? json({ detail }, status)
+          : json(answer(`读取确认回答-${requests.length}`))
+      }
+      return json({})
+    })
+    fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+    fireEvent.click(screen.getByText('语音、记忆与工具', { exact: true }))
+    const consent = screen.getByLabelText('我同意保存并使用偏好记忆')
+    await waitFor(() => expect(consent.checked).toBe(true))
+    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const sendQuestion = (text) => {
+      fireEvent.change(draft, { target: { value: text } })
+      fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    }
+    sendQuestion('第一条记忆测试问题')
+    await screen.findByText(detail)
+    expect(requests).toHaveLength(1)
+    expect(requests[0].useMemory).toBe(true)
+    if (refreshedConsent === null) {
+      expect(memoryRead).toHaveBeenCalledOnce()
+      expect(consent.disabled).toBe(false)
+    } else {
+      expect.soft(memoryRead).toHaveBeenCalledTimes(2)
+      expect.soft(consent.disabled).toBe(true)
+    }
+    fireEvent.click(screen.getByRole('button', { name: '重试这条消息' }))
+    await screen.findByText('读取确认回答-2')
+    expect.soft(requests[1].useMemory).toBe(refreshedConsent === null)
+    expect(requests[1].messages).toEqual(requests[0].messages)
+    if (refreshedConsent !== null && finishRead) {
+      await act(async () => { finishRead() })
+      await waitFor(() => expect(consent.disabled).toBe(false))
+      expect(consent.checked).toBe(refreshedConsent)
+      sendQuestion('重新读取后的问题')
+      await screen.findByText('读取确认回答-3')
+      expect(requests[2].useMemory).toBe(refreshedConsent)
+      expect(memoryRead).toHaveBeenCalledTimes(2)
+    }
+  })
+
   it('sends a new turn without memory while a consent revocation is unconfirmed', async () => {
     await start()
     const sent = vi.fn()
