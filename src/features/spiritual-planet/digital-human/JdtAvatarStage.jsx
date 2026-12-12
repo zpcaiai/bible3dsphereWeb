@@ -5,6 +5,7 @@ import { bindPortraitExpression, validatePortraitManifest } from './JdtAvatarGeo
 
 const ASSETS = '/assets/digital-human/xiaodi/'
 const PORTRAITS = '/assets/digital-human/portraits-v1/'
+const PREVIEW_LOAD_TIMEOUT_MS = 15000
 
 async function verifiedAsset(url, { bytes, sha256 }, signal) {
   const response = await fetch(url, { signal })
@@ -19,20 +20,28 @@ async function verifiedAsset(url, { bytes, sha256 }, signal) {
 export default function JdtAvatarStage({ mouthRef, expressionRef, fallback, lang = 'zh' }) {
   const container = useRef(null)
   const [state, setState] = useState('LOADING')
+  const [attempt, setAttempt] = useState(0)
   const english = lang === 'en'
   useEffect(() => {
     const controller = new AbortController()
     let renderer, scene, frame, observer, model, lost, restored, portrait, portraitBitmap
-    let alive = true
     let contextLost = false
     const host = container.current
     setState('LOADING')
+    const failLoad = () => {
+      if (controller.signal.aborted) return
+      controller.abort()
+      disposeModel()
+      setState('ERROR')
+    }
+    const timer = setTimeout(failLoad, PREVIEW_LOAD_TIMEOUT_MS)
     async function load() {
       const secure = location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname)
       if (!secure) throw new Error('HTTPS required')
       const manifestResponse = await fetch(`${ASSETS}provenance-v2.json`, { signal: controller.signal, cache: 'no-store' })
       if (!manifestResponse.ok) throw new Error('Manifest unavailable')
       const manifest = await manifestResponse.json()
+      if (controller.signal.aborted) return
       validatePortraitManifest(manifest)
       const [meshBytes, imageBytes] = await Promise.all([
         verifiedAsset(`${ASSETS}${manifest.asset}`, manifest, controller.signal),
@@ -40,13 +49,13 @@ export default function JdtAvatarStage({ mouthRef, expressionRef, fallback, lang
           bytes: manifest.sourcePortraitBytes, sha256: manifest.sourcePortraitSha256,
         }, controller.signal),
       ])
-      if (!alive) return
+      if (controller.signal.aborted) return
       const gltf = await new GLTFLoader().parseAsync(meshBytes.slice().buffer, '')
       model = gltf.scene
-      if (!alive) { disposeModel(); return }
+      if (controller.signal.aborted) { disposeModel(); return }
       const rig = bindPortraitExpression(model)
       portraitBitmap = await createImageBitmap(new Blob([imageBytes], { type: 'image/webp' }), { imageOrientation: 'flipY' })
-      if (!alive) { portraitBitmap.close(); return }
+      if (controller.signal.aborted) { portraitBitmap.close(); portraitBitmap = null; return }
       portrait = new THREE.Texture(portraitBitmap)
       portrait.colorSpace = THREE.SRGBColorSpace
       portrait.needsUpdate = true
@@ -75,7 +84,7 @@ export default function JdtAvatarStage({ mouthRef, expressionRef, fallback, lang
       resize(); observer = new ResizeObserver(resize); observer.observe(host)
       const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
       const animate = (time) => {
-        if (!alive || contextLost) return
+        if (controller.signal.aborted || contextLost) return
         const energy = mouthRef?.current || 0
         const currentExpr = expressionRef?.current
         const merged = currentExpr
@@ -97,7 +106,7 @@ export default function JdtAvatarStage({ mouthRef, expressionRef, fallback, lang
         setState('ERROR')
       }
       restored = () => {
-        if (!contextLost) return
+        if (controller.signal.aborted || !contextLost) return
         contextLost = false
         setState('READY')
         frame = requestAnimationFrame(animate)
@@ -109,27 +118,32 @@ export default function JdtAvatarStage({ mouthRef, expressionRef, fallback, lang
       setState('READY')
     }
     function disposeModel() {
-      model?.traverse((node) => {
+      const previous = model
+      model = null
+      previous?.traverse((node) => {
         node.geometry?.dispose()
         const materials = Array.isArray(node.material) ? node.material : [node.material]
         materials.forEach((material) => material?.dispose())
       })
     }
-    load().catch(() => { if (alive && !controller.signal.aborted) setState('ERROR') })
+    load().catch(failLoad).finally(() => clearTimeout(timer))
     return () => {
-      alive = false; controller.abort(); cancelAnimationFrame(frame); observer?.disconnect()
+      clearTimeout(timer); controller.abort(); cancelAnimationFrame(frame); observer?.disconnect()
       renderer?.domElement.removeEventListener('webglcontextlost', lost)
       renderer?.domElement.removeEventListener('webglcontextrestored', restored)
       disposeModel(); portrait?.dispose(); portraitBitmap?.close()
       renderer?.dispose(); renderer?.domElement.remove()
     }
-  }, [mouthRef, expressionRef, english])
+  }, [mouthRef, expressionRef, english, attempt])
   return <figure className="jdt-3d-stage">
     <div ref={container} className="jdt-3d-canvas" hidden={state !== 'READY'} style={{ aspectRatio: '1', width: '100%', maxWidth: 320, marginInline: 'auto', overflow: 'hidden', borderRadius: 16 }} />
     {state !== 'READY' && fallback}
     {state !== 'READY' && <p role="status">{state === 'ERROR'
       ? (english ? '3D unavailable. Text and voice remain available.' : '3D 暂不可用，仍可使用文字与语音。')
       : (english ? 'Loading 3D…' : '正在加载 3D…')}</p>}
+    {state === 'ERROR' && <button type="button" className="jdt-quiet" onClick={() => setAttempt((value) => value + 1)}>
+      {english ? 'Retry 3D preview' : '重新加载 3D'}
+    </button>}
     <figcaption>{english ? '3D preview based on David’s portrait · pending asset review' : '基于大卫肖像的 3D 预览 · 资产待审核'}</figcaption>
   </figure>
 }
