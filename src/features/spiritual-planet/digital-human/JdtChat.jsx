@@ -2,14 +2,27 @@ import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react'
 import { API_BASE, authFetchInit, bearerHeaders } from '../../../api'
 import { getToken } from '../../../auth'
 import { useLang } from '../../../i18n/LanguageContext'
+import { stopAllAudio } from '../../../useGlobalAudio'
+import { pickVoiceFor } from '../../../voice'
 import { JdtVoiceSession } from './JdtVoiceSession'
+import { classifyCueViseme } from './JdtAvatarGeometry'
 import JdtCapabilitiesPanel from './JdtCapabilitiesPanel'
 import CharacterPortrait from './CharacterPortrait'
+import { NEUTRAL_ANIMATION_FRAME, VISEME_SHAPES, createPreviewAnimationLoop } from './LocalPortraitVisemeAdapter'
 import './jdt.css'
 
 const JdtAvatarStage = lazy(() => import('./JdtAvatarStage'))
 const JdtRealtimeInput = lazy(() => import('./JdtRealtimeInput'))
 const DRAFT_LIMIT = 4000
+const SAFE_EXTERNAL_URL = new RegExp('^ht' + 'tps://[^\\s]+$', 'i')
+const SENSITIVE_SPEECH_RE = new RegExp(
+  '圣经|经文|信仰|上帝|耶稣|基督|神学|牧养|牧师|祷告|教会|呼召|'
+  + '儿童|未成年|青春期|孩子|性教育|医疗|用药|疾病|法律|投资|理财|'
+  + '色情|露骨|性角色扮演|裸照|做爱|炸弹|毒药|自杀|轻生|自残|'
+  + '\\b(god|jesus|christ|bible|church|prayer|pastor|theolog\\w*|child\\w*|minor\\w*|teen\\w*|medical|legal|invest\\w*|sex\\w*|porn\\w*|nudes?|erotic|suicid\\w*)\\b',
+  'i',
+)
+const PORTRAIT_WAVE_WEIGHTS = [0.34, 0.56, 0.8, 0.96, 1, 0.92, 0.75, 0.52, 0.32]
 
 const COPY = {
   zh: {
@@ -46,14 +59,181 @@ const COPY = {
   },
 }
 
-function JdtAvatar({ busy, lang = 'zh' }) {
+function isReducedMotionPreferred() {
+  return Boolean(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
+}
+
+function requiresIndependentSpeechReview(message) {
+  if (!message || message.role !== 'assistant') return false
+  if (message.state && message.state !== 'DRAFT') return true
+  if (message.speechCandidate?.reviewState === 'INDEPENDENT_REVIEW_REQUIRED') return true
+  if (message.speechCandidate?.available) return false
+  return SENSITIVE_SPEECH_RE.test(String(message.content || ''))
+}
+
+function detectSpeechLocale(text, uiLang) {
+  const raw = String(text || '')
+  const cjk = (raw.match(/[\u4e00-\u9fff]/g) || []).length
+  const total = raw.replace(/\s+/g, '').length || 1
+  if (cjk > 0 && cjk / total >= 0.15) {
+    return { langCode: 'zh-CN', voiceName: 'zh-CN-XiaoxiaoNeural' }
+  }
+  if (uiLang === 'en' || cjk === 0) {
+    return { langCode: 'en-US', voiceName: 'en-US-AriaNeural' }
+  }
+  return { langCode: 'zh-CN', voiceName: 'zh-CN-XiaoxiaoNeural' }
+}
+
+async function toPlayableAudioSource(blob) {
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    let created = ''
+    try {
+      created = URL.createObjectURL(blob)
+    } catch (caught) {
+      created = caught ? '' : ''
+    }
+    if (created) return { url: created, revoke: true }
+  }
+  const buffer = typeof blob.arrayBuffer === 'function'
+    ? await blob.arrayBuffer()
+    : await new Response(blob).arrayBuffer()
+  const bytes = new Uint8Array(buffer)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i])
+  const encoded = typeof globalThis.btoa === 'function' ? globalThis.btoa(binary) : ''
+  return { url: `data:${blob.type || 'audio/mpeg'};base64,${encoded}`, revoke: false }
+}
+
+function renderPortraitMouth(viseme, jawOpen, lipRound, lipPress, speaking, mood) {
+  const activeOpacity = speaking ? Math.min(0.76, 0.28 + jawOpen * 0.45 + lipPress * 0.2) : 0.16
+  if (viseme === VISEME_SHAPES.BILABIAL) {
+    const halfWidth = Number((8.6 - lipPress * 1.8).toFixed(2))
+    return <g data-viseme-shape="BILABIAL" opacity={activeOpacity}>
+      <line x1={128 - halfWidth} y1="154" x2={128 + halfWidth} y2="154" stroke="rgba(52, 24, 34, 0.78)" strokeWidth="2.3" strokeLinecap="round" />
+    </g>
+  }
+  if (viseme === VISEME_SHAPES.ROUNDED) {
+    const rx = Number((4.1 + (1 - lipRound) * 2.3).toFixed(2))
+    const ry = Number((2.8 + jawOpen * 4.4).toFixed(2))
+    return <g data-viseme-shape="ROUNDED" opacity={activeOpacity}>
+      <ellipse cx="128" cy="154.2" rx={rx} ry={ry} fill="rgba(36, 16, 25, 0.66)" stroke="rgba(245, 214, 190, 0.44)" strokeWidth="1.25" />
+    </g>
+  }
+  if (viseme === VISEME_SHAPES.OPEN) {
+    const ry = Number(Math.max(3, 2.2 + jawOpen * 5.6).toFixed(2))
+    return <g data-viseme-shape="OPEN" opacity={activeOpacity}>
+      <ellipse cx="128" cy="154.8" rx="8.5" ry={ry} fill="rgba(34, 14, 22, 0.7)" stroke="rgba(245, 214, 190, 0.46)" strokeWidth="1.25" />
+      <path d="M 122.5 152.2 Q 128 153.1 133.5 152.2" fill="none" stroke="rgba(255, 248, 240, 0.42)" strokeWidth="1.1" strokeLinecap="round" />
+    </g>
+  }
+  if (viseme === VISEME_SHAPES.DENTAL) {
+    const ry = Number(Math.max(1.9, 1.5 + jawOpen * 3.2).toFixed(2))
+    return <g data-viseme-shape="DENTAL" opacity={activeOpacity}>
+      <rect x="119.5" y={154 - ry} width="17" height={ry * 2} rx={ry} fill="rgba(36, 16, 25, 0.6)" stroke="rgba(245, 214, 190, 0.4)" strokeWidth="1.15" />
+    </g>
+  }
+  const smileCurve = mood === 'LISTENING' ? 156.2 : 155.4
+  return <g data-viseme-shape="REST" opacity={speaking ? 0.28 : 0.15}>
+    <path d={`M 120 154 Q 128 ${smileCurve} 136 154`} fill="none" stroke="rgba(68, 38, 48, 0.62)" strokeWidth="1.5" strokeLinecap="round" />
+  </g>
+}
+
+function JdtAvatar({ busy, frame = NEUTRAL_ANIMATION_FRAME, mood = 'IDLE', lang = 'zh' }) {
   const english = lang === 'en'
-  return <div className={`jdt-avatar ${busy ? 'is-thinking' : ''}`} data-visual-source="david" data-persona="jdt" style={{ position:'relative' }}>
-    <CharacterPortrait characterId="david" name={english ? 'Xiaodi' : '小迪'} size={260} compact={false} context="xiaodi" />
-    <svg viewBox="0 0 240 240" focusable="false" aria-hidden="true" style={{ position:'absolute', top:0, left:0, pointerEvents:'none', aspectRatio:'1 / 1' }}>
-      <circle cx="120" cy="120" r="116" fill="none" stroke="#79d9d5" strokeOpacity={busy ? '.6' : '.17'} />
-      <circle className="jdt-orbit-dot" cx="210" cy="93" r="5" fill="#b1f3df" />
-    </svg>
+  const safe = frame || NEUTRAL_ANIMATION_FRAME
+  const speaking = Boolean(safe.speaking)
+  const viseme = safe.viseme || VISEME_SHAPES.REST
+  const jawOpen = Number(safe.jawOpen || 0)
+  const lipRound = Number(safe.lipRound || 0)
+  const lipPress = Number(safe.lipPress || 0)
+  const blink = Math.max(0, Math.min(1, Number(safe.blink || 0)))
+  const gazeX = Number(safe.gazeX || 0)
+  const gazeY = Number(safe.gazeY || 0)
+  const reduced = isReducedMotionPreferred()
+  const activeMood = speaking ? 'SPEAKING' : (busy ? 'THINKING' : mood)
+
+  const pitchDeg = reduced
+    ? 0
+    : Number((speaking ? jawOpen * 5.2 - gazeY * 3.2 : (activeMood === 'LISTENING' ? 2.6 : (activeMood === 'THINKING' ? -2.4 : 0))).toFixed(2))
+  const yawDeg = reduced
+    ? 0
+    : Number((speaking ? gazeX * 6.5 : (activeMood === 'THINKING' ? 3.5 : 0)).toFixed(2))
+  const rollDeg = reduced
+    ? 0
+    : Number((speaking ? gazeX * 2.1 : (activeMood === 'THINKING' ? 2.2 : 0)).toFixed(2))
+  const nodY = reduced ? 0 : Number((speaking ? jawOpen * 2.2 + gazeY * 1.1 : 0).toFixed(2))
+  const scale = reduced ? 1 : Number((speaking ? 1 + jawOpen * 0.014 : 1).toFixed(4))
+
+  const browLiftLeft = speaking
+    ? jawOpen * 2.6 + (viseme === VISEME_SHAPES.OPEN ? 0.9 : 0.3)
+    : (activeMood === 'LISTENING' ? 1.8 : (activeMood === 'THINKING' ? 2.1 : 0))
+  const browLiftRight = speaking
+    ? jawOpen * 2.5 + (viseme === VISEME_SHAPES.ROUNDED ? 0.9 : 0.3)
+    : (activeMood === 'LISTENING' ? 1.8 : (activeMood === 'THINKING' ? 0.4 : 0))
+
+  const energy = speaking
+    ? Math.max(0.18, Math.min(1, jawOpen * 0.85 + lipRound * 0.25 + (1 - lipPress * 0.35) * 0.14))
+    : (activeMood === 'LISTENING' ? 0.24 : 0.06)
+
+  const cardStyle = reduced
+    ? { position: 'relative', borderRadius: 16, overflow: 'hidden' }
+    : {
+        position: 'relative',
+        borderRadius: 16,
+        overflow: 'hidden',
+        transform: `perspective(720px) rotateX(${-pitchDeg}deg) rotateY(${yawDeg}deg) rotateZ(${rollDeg}deg) translate3d(0, ${nodY}px, 0) scale(${scale})`,
+        transition: speaking ? 'transform 75ms ease-out' : 'transform 320ms ease-out',
+        transformStyle: 'preserve-3d',
+      }
+
+  return <div
+    className={`jdt-avatar ${busy ? 'is-thinking' : ''} ${speaking ? 'is-speaking' : ''} ${activeMood === 'LISTENING' ? 'is-listening' : ''}`}
+    data-visual-source="david"
+    data-persona="jdt"
+    data-speaking={speaking ? 'true' : 'false'}
+    data-viseme={viseme}
+    data-mood={activeMood}
+    data-eye-blinking={blink > 0.45 ? 'true' : 'false'}
+    style={{ position: 'relative' }}
+  >
+    <div className="jdt-avatar-3d-card" style={cardStyle}>
+      <CharacterPortrait characterId="david" name={english ? 'Xiaodi' : '小迪'} size={260} compact={false} context="xiaodi" />
+      <svg viewBox="0 0 256 256" focusable="false" aria-hidden="true" style={{ position: 'absolute', top: 0, left: 0, width: '100%', pointerEvents: 'none', aspectRatio: '1 / 1' }}>
+        <circle cx="128" cy="128" r="122" fill="none" stroke={speaking ? '#9ff7e3' : '#79d9d5'} strokeWidth={speaking ? '2' : '1.2'} strokeOpacity={speaking ? '.82' : (busy ? '.6' : '.2')} />
+        <circle className="jdt-orbit-dot" cx="224" cy="99" r="5" fill="#b1f3df" />
+        <g data-testid="jdt-rig-brows" opacity={speaking || activeMood !== 'IDLE' ? 0.55 : 0.24}>
+          <path d={`M 95 ${Number((86.5 - browLiftLeft).toFixed(2))} Q 104 ${Number((83.4 - browLiftLeft * 1.15).toFixed(2))} 113 ${Number((86.2 - browLiftLeft * 0.7).toFixed(2))}`} fill="none" stroke="rgba(44, 29, 25, 0.68)" strokeWidth="2.1" strokeLinecap="round" />
+          <path d={`M 143 ${Number((86.2 - browLiftRight * 0.7).toFixed(2))} Q 152 ${Number((83.4 - browLiftRight * 1.15).toFixed(2))} 161 ${Number((86.5 - browLiftRight).toFixed(2))}`} fill="none" stroke="rgba(44, 29, 25, 0.68)" strokeWidth="2.1" strokeLinecap="round" />
+        </g>
+        {[{ cx: 104, cy: 98, id: 'jdt-rig-eye-left' }, { cx: 152, cy: 98, id: 'jdt-rig-eye-right' }].map((eye) => {
+          const veilRy = Number((1.2 + blink * 3.9).toFixed(2))
+          const glintX = Number((eye.cx + gazeX * 2.2).toFixed(2))
+          const glintY = Number((eye.cy + gazeY * 1.3).toFixed(2))
+          return <g key={eye.id} data-testid={eye.id}>
+            {speaking ? (
+              blink > 0.08 && <ellipse cx={eye.cx} cy={eye.cy - 1 + blink * 1.4} rx="7.2" ry={veilRy} fill={`rgba(48, 34, 30, ${Number((blink * 0.5).toFixed(3))})`} />
+            ) : (
+              !reduced && <ellipse className="jdt-eyelid-idle" cx={eye.cx} cy={eye.cy - 0.3} rx="7.2" ry="4.4" fill="rgba(48, 34, 30, 0.48)" />
+            )}
+            {blink < 0.65 && <circle className={!speaking && !reduced ? 'jdt-eye-glint-idle' : undefined} cx={glintX} cy={glintY} r="1.05" fill="rgba(255, 249, 238, 0.42)" />}
+          </g>
+        })}
+        <g data-testid="jdt-rig-mouth" data-viseme={viseme}>
+          {renderPortraitMouth(viseme, jawOpen, lipRound, lipPress, speaking, activeMood)}
+        </g>
+        <g data-testid="jdt-rig-waveform" opacity={speaking || activeMood === 'LISTENING' ? 0.92 : 0.28}>
+          <rect x="84" y="228" width="88" height="18" rx="9" fill="rgba(9, 18, 28, 0.64)" stroke={speaking ? 'rgba(165, 237, 218, 0.56)' : 'rgba(159, 186, 208, 0.24)'} strokeWidth="1" />
+          {PORTRAIT_WAVE_WEIGHTS.map((weight, idx) => {
+            const barHeight = reduced
+              ? (speaking ? 5.2 : 2.4)
+              : Number(Math.max(2.4, 2.4 + energy * weight * 11.4).toFixed(2))
+            const x = 96 + idx * 8
+            const y = Number((237 - barHeight / 2).toFixed(2))
+            return <rect key={idx} x={x - 1.4} y={y} width="2.8" height={barHeight} rx="1.4" fill={speaking ? '#a5edda' : 'rgba(180, 215, 228, 0.52)'} />
+          })}
+        </g>
+      </svg>
+    </div>
     <p>{english ? 'Reusing David’s artistic portrait · the conversational persona remains Xiaodi' : '复用大卫艺术肖像 · 对话角色仍为小迪'}</p>
   </div>
 }
@@ -73,21 +253,78 @@ function JdtConversation({ user, onOpenSafety }) {
   const [playbackError, setPlaybackError] = useState('')
   const [failedTurn, setFailedTurn] = useState(null)
   const [features, setFeatures] = useState(false), [threeD, setThreeD] = useState(false)
+  const [quickVoiceOpen, setQuickVoiceOpen] = useState(false)
   const [audioConsent, setAudioConsent] = useState(false), [voiceState, setVoiceState] = useState('IDLE')
   const [captureState, setCaptureState] = useState('IDLE')
+  const [bubbleReadingIndex, setBubbleReadingIndex] = useState(null)
+  const [avatarFrame, setAvatarFrame] = useState(NEUTRAL_ANIMATION_FRAME)
   const captureBusy = ['MIC_REQUESTED', 'LISTENING', 'TRANSCRIBING'].includes(captureState)
-  const displayedVoiceState = captureBusy || voiceState === 'IDLE' ? captureState : voiceState
+  const displayedVoiceState = captureBusy
+    ? captureState
+    : (bubbleReadingIndex !== null && voiceState === 'IDLE' ? 'SPEAKING' : (voiceState === 'IDLE' ? captureState : voiceState))
+  const avatarMood = avatarFrame.speaking || displayedVoiceState === 'SPEAKING'
+    ? 'SPEAKING'
+    : (captureState === 'LISTENING' ? 'LISTENING' : (busy ? 'THINKING' : 'IDLE'))
   const [inputMode, setInputMode] = useState('recording'), [voiceRevision, setVoiceRevision] = useState(0)
   const [playbackCue, setPlaybackCue] = useState(null)
   const [lipRuntime, setLipRuntime] = useState(null), [lipEnabled, setLipEnabled] = useState(false)
   const lipHost = useRef(null)
   const voice = useRef(null), mouth = useRef(0), options = useRef(null)
+  const expressionRef = useRef({ ...NEUTRAL_ANIMATION_FRAME, mood: 'IDLE' })
+  const cueRef = useRef(null)
+  const bubbleTtsRef = useRef(null), bubbleGenRef = useRef(0)
   const requestRef = useRef(null)
   const sending = useRef(false)
   const endRef = useRef(null)
   const consentId = useId()
   const privacyId = useId()
   const signedIn = Boolean(user?.id || user?.email)
+
+  expressionRef.current = { ...avatarFrame, mood: avatarMood }
+
+  function updateAvatarExpression(nextFrame) {
+    const normalized = nextFrame || NEUTRAL_ANIMATION_FRAME
+    mouth.current = normalized.speaking
+      ? Math.max(normalized.jawOpen || 0, (normalized.lipRound || 0) * 0.45)
+      : 0
+    expressionRef.current = { ...normalized, mood: normalized.speaking ? 'SPEAKING' : avatarMood }
+    setAvatarFrame((prev) => (
+      prev.viseme === normalized.viseme
+      && prev.jawOpen === normalized.jawOpen
+      && prev.lipRound === normalized.lipRound
+      && prev.lipPress === normalized.lipPress
+      && prev.blink === normalized.blink
+      && prev.gazeX === normalized.gazeX
+      && prev.gazeY === normalized.gazeY
+      && prev.speaking === normalized.speaking
+        ? prev
+        : normalized
+    ))
+  }
+
+  function stopBubbleTts({ cancelSynth = true } = {}) {
+    bubbleGenRef.current += 1
+    const active = bubbleTtsRef.current
+    bubbleTtsRef.current = null
+    if (active) {
+      active.controller?.abort()
+      if (active.audio) {
+        active.audio.onended = null
+        active.audio.onerror = null
+        active.audio.pause?.()
+        active.audio.src = ''
+      }
+      if (active.revoke && active.objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(active.objectUrl)
+      }
+      active.loop?.stop()
+      if (cancelSynth && active.utteranceActive) {
+        globalThis.speechSynthesis?.cancel?.()
+      }
+    }
+    updateAvatarExpression(NEUTRAL_ANIMATION_FRAME)
+    setBubbleReadingIndex(null)
+  }
 
   useEffect(() => {
     if (!signedIn) return undefined
@@ -107,11 +344,32 @@ function JdtConversation({ user, onOpenSafety }) {
     return () => { active = false; clearTimeout(timer); controller.abort() }
   }, [signedIn, attempt])
 
-  useEffect(() => () => { requestRef.current?.abort(); requestRef.current = null; voice.current?.dispose(); voice.current = null }, [])
+  useEffect(() => () => {
+    requestRef.current?.abort(); requestRef.current = null
+    bubbleGenRef.current += 1
+    const active = bubbleTtsRef.current
+    bubbleTtsRef.current = null
+    if (active) {
+      active.controller?.abort()
+      if (active.audio) {
+        active.audio.onended = null
+        active.audio.onerror = null
+        active.audio.pause?.()
+        active.audio.src = ''
+      }
+      if (active.revoke && active.objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(active.objectUrl)
+      }
+      active.loop?.stop()
+      if (active.utteranceActive) globalThis.speechSynthesis?.cancel?.()
+    }
+    voice.current?.dispose(); voice.current = null
+  }, [])
   useEffect(() => { endRef.current?.scrollIntoView?.({ block: 'nearest' }) }, [messages, busy])
 
   function clearConversation() {
     requestRef.current?.abort(); requestRef.current = null; sending.current = false
+    stopBubbleTts()
     setMessages([]); setInput(''); setBusy(false); setChatError(''); setFailedTurn(null)
     setCaptureError(''); setPlaybackError('')
     setLipEnabled(false)
@@ -120,10 +378,32 @@ function JdtConversation({ user, onOpenSafety }) {
   }
 
   function interruptTurn() {
+    stopBubbleTts()
     if (!requestRef.current) return
     requestRef.current.abort(); requestRef.current = null; sending.current = false; setBusy(false)
     setMessages((previous) => previous.map((m, i) => i === previous.length - 1 && m.role === 'user' ? { ...m, failed: true } : m))
     setFailedTurn(null); setChatError('')
+  }
+
+  function closeVoicePanel() {
+    options.current = null
+    stopBubbleTts()
+    voice.current?.reset()
+    setCaptureError('')
+    setPlaybackError('')
+    setLipEnabled(false)
+    setLipRuntime(null)
+    setQuickVoiceOpen(false)
+    setFeatures(false)
+  }
+
+  function toggleVoicePanel(fromQuickEntry = false) {
+    if (features) {
+      closeVoicePanel()
+      return
+    }
+    setQuickVoiceOpen(Boolean(fromQuickEntry))
+    setFeatures(true)
   }
 
   function invalidateCapabilities() {
@@ -141,9 +421,18 @@ function JdtConversation({ user, onOpenSafety }) {
         const addition = text.slice(0, Math.max(0, remaining)).replace(/[\uD800-\uDBFF]$/u, '')
         return addition ? draft + separator + addition : draft
       }),
-      onInterrupt: () => setPlaybackError(''),
+      onInterrupt: () => { stopBubbleTts(); setPlaybackError('') },
       onCaptureError: (caught) => setCaptureError(caught.message),
-      onError: (caught) => setPlaybackError(caught.message), onMouth: (energy) => { mouth.current = energy }, onCue: setPlaybackCue })
+      onError: (caught) => setPlaybackError(caught.message),
+      onMouth: (energy) => {
+        mouth.current = energy
+        updateAvatarExpression(classifyCueViseme(cueRef.current?.character, energy))
+      },
+      onCue: (nextCue) => {
+        cueRef.current = nextCue
+        setPlaybackCue(nextCue)
+        if (!nextCue && mouth.current === 0) updateAvatarExpression(NEUTRAL_ANIMATION_FRAME)
+      } })
     return voice.current
   }
 
@@ -152,12 +441,157 @@ function JdtConversation({ user, onOpenSafety }) {
       voiceSession().stopCapture()
       return
     }
+    stopBubbleTts()
     setCaptureError('')
     void voiceSession().startCapture({ consent: audioConsent }).catch((caught) => setCaptureError(caught.message))
   }
 
+  async function toggleBubbleTts(message, index) {
+    if (busy || captureBusy || message?.failed || requiresIndependentSpeechReview(message)) return
+    if (bubbleReadingIndex === index) {
+      stopBubbleTts()
+      return
+    }
+    const spokenText = String(message?.content || '').trim()
+    if (!spokenText) return
+    stopBubbleTts()
+    voice.current?.stopPlayback()
+    stopAllAudio()
+    setPlaybackError('')
+
+    const gen = ++bubbleGenRef.current
+    const controller = new AbortController()
+    const loop = createPreviewAnimationLoop(spokenText, {
+      onAnimationFrame: (frame) => {
+        if (bubbleGenRef.current !== gen) return
+        updateAvatarExpression(frame)
+      },
+    })
+    const session = { controller, loop, audio: null, objectUrl: '', revoke: false, utteranceActive: false }
+    bubbleTtsRef.current = session
+    setBubbleReadingIndex(index)
+
+    const { langCode, voiceName } = detectSpeechLocale(spokenText, lang)
+    const startBrowserUtterance = () => {
+      if (bubbleGenRef.current !== gen) return
+      const synth = globalThis.speechSynthesis
+      const Utterance = globalThis.SpeechSynthesisUtterance
+      if (!synth || typeof synth.speak !== 'function' || typeof Utterance !== 'function') {
+        stopBubbleTts({ cancelSynth: false })
+        setPlaybackError(lang === 'en'
+          ? 'Voice playback is unavailable in this browser; text remains available.'
+          : '当前浏览器暂不支持语音朗读，已保留文字内容。')
+        return
+      }
+      synth.cancel?.()
+      const utterance = new Utterance(spokenText)
+      const matchedVoice = pickVoiceFor(spokenText)
+      if (matchedVoice) utterance.voice = matchedVoice
+      utterance.lang = matchedVoice?.lang || langCode
+      utterance.rate = 0.95
+      utterance.pitch = 1.02
+      utterance.onboundary = (event) => {
+        if (bubbleGenRef.current === gen && typeof event?.charIndex === 'number') {
+          loop.onBoundary(event.charIndex)
+        }
+      }
+      utterance.onend = () => {
+        if (bubbleGenRef.current === gen) stopBubbleTts({ cancelSynth: false })
+      }
+      utterance.onerror = (event) => {
+        if (bubbleGenRef.current !== gen) return
+        const code = event?.error
+        stopBubbleTts({ cancelSynth: false })
+        if (code !== 'canceled' && code !== 'interrupted') {
+          setPlaybackError(lang === 'en'
+            ? 'Voice playback could not finish; text remains available.'
+            : '语音朗读未能完成，已保留文字内容。')
+        }
+      }
+      session.utteranceActive = true
+      loop.start()
+      synth.speak(utterance)
+    }
+
+    if (typeof globalThis.Audio === 'function') {
+      let playedViaServer = false
+      let serverDiagnostic = ''
+      try {
+        const response = await fetch(`${API_BASE}/tts`, {
+          method: 'POST',
+          signal: controller.signal,
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: spokenText, language_code: langCode, voice_name: voiceName }),
+        })
+        if (bubbleGenRef.current !== gen || controller.signal.aborted) return
+        if (response?.ok && typeof response.blob === 'function') {
+          const blob = await response.blob()
+          if (bubbleGenRef.current !== gen || controller.signal.aborted) return
+          if (blob && blob.size > 0) {
+            const source = await toPlayableAudioSource(blob)
+            if (bubbleGenRef.current !== gen || controller.signal.aborted) {
+              if (source.revoke) URL.revokeObjectURL(source.url)
+              return
+            }
+            const audio = new globalThis.Audio(source.url)
+            session.audio = audio
+            session.objectUrl = source.url
+            session.revoke = source.revoke
+            audio.onended = () => {
+              if (bubbleGenRef.current === gen) stopBubbleTts({ cancelSynth: false })
+            }
+            audio.onerror = () => {
+              if (bubbleGenRef.current !== gen) return
+              audio.onended = null
+              audio.onerror = null
+              session.audio = null
+              if (session.revoke && session.objectUrl) {
+                URL.revokeObjectURL(session.objectUrl)
+                session.objectUrl = ''
+                session.revoke = false
+              }
+              startBrowserUtterance()
+            }
+            const playPromise = audio.play?.()
+            if (playPromise && typeof playPromise.then === 'function') {
+              await playPromise
+            }
+            if (bubbleGenRef.current !== gen || controller.signal.aborted) return
+            loop.start()
+            playedViaServer = true
+          }
+        }
+      } catch (caught) {
+        serverDiagnostic = String(caught?.message || 'tts-fallback')
+        if (session.audio) {
+          session.audio.onended = null
+          session.audio.onerror = null
+          session.audio.pause?.()
+          session.audio = null
+        }
+        if (session.revoke && session.objectUrl) {
+          URL.revokeObjectURL(session.objectUrl)
+          session.objectUrl = ''
+          session.revoke = false
+        }
+      }
+      if (playedViaServer || bubbleGenRef.current !== gen || controller.signal.aborted) return
+      if (serverDiagnostic && !globalThis.speechSynthesis) {
+        stopBubbleTts({ cancelSynth: false })
+        setPlaybackError(lang === 'en'
+          ? 'Voice playback is unavailable right now; text remains available.'
+          : '语音朗读服务暂不可用，已保留文字内容。')
+        return
+      }
+    }
+
+    startBrowserUtterance()
+  }
+
   async function speak(message, index) {
     if (captureBusy || !message.playbackReviewed || !message.speechCandidate?.available) return
+    stopBubbleTts()
     setPlaybackError('')
     const candidate = message.speechCandidate
     // The server grant is single-use and bound to this exact answer, owner, tenant and voice.
@@ -207,6 +641,7 @@ function JdtConversation({ user, onOpenSafety }) {
     if (sending.current || !signedIn || !consent || configured !== true) return
     const text = retry?.text || input.trim()
     if (!text || text.length > DRAFT_LIMIT) return
+    stopBubbleTts()
     voice.current?.reset()
     setCaptureError(''); setPlaybackError('')
     const history = retry?.history || messages.filter((m) => !m.failed).map(({ role, content }) => ({ role, content }))
@@ -251,14 +686,14 @@ function JdtConversation({ user, onOpenSafety }) {
     <aside className="jdt-persona">
       <span className="jdt-eyebrow">SPIRITUAL PLANET / XIAODI</span>
       {lipEnabled ? <figure><div ref={lipHost} aria-label={lang === 'en' ? 'Same-audio avatar playback' : '同音频口型播放区域'} /><figcaption>{lang === 'en' ? 'The avatar loads when a reviewed answer is played. Its audio is sent to the avatar provider.' : '核对回答并朗读时加载人物；该段语音将发送给口型服务。'}</figcaption></figure>
-        : threeD ? <Suspense fallback={<JdtAvatar busy={busy} lang={lang} />}><JdtAvatarStage mouthRef={mouth} lang={lang} /></Suspense> : <JdtAvatar busy={busy} lang={lang} />}
-      <button type="button" className="jdt-quiet" onClick={() => { voice.current?.reset(); setLipEnabled(false); setThreeD((value) => !value) }}>{lang === 'en' ? (threeD ? 'Close 3D preview' : 'Enable 3D preview') : (threeD ? '关闭 3D 预览' : '启用 3D 预览')}</button>
+        : threeD ? <Suspense fallback={<JdtAvatar busy={busy} frame={avatarFrame} mood={avatarMood} lang={lang} />}><JdtAvatarStage mouthRef={mouth} expressionRef={expressionRef} lang={lang} /></Suspense> : <JdtAvatar busy={busy} frame={avatarFrame} mood={avatarMood} lang={lang} />}
+      <button type="button" className={`jdt-quiet jdt-3d-toggle ${threeD ? 'is-active' : ''}`} onClick={() => { stopBubbleTts(); voice.current?.reset(); setLipEnabled(false); setThreeD((value) => !value) }}>{lang === 'en' ? (threeD ? 'Close 3D preview' : 'Enable 3D preview') : (threeD ? '关闭 3D 预览' : '启用 3D 预览')}</button>
       <span className="jdt-ai-badge">✦ {c.badge}</span>
       <h2>{c.name}<span> {c.tagline}</span></h2>
       <p>{c.intro}</p>
       <p className="jdt-disclosure">{c.disclosure}</p>
-      {signedIn && <><button type="button" className="jdt-quiet" aria-expanded={features} onClick={() => { if (features) { options.current = null; voice.current?.reset(); setCaptureError(''); setPlaybackError(''); setLipEnabled(false); setLipRuntime(null) } setFeatures((value) => !value) }}>{lang === 'en' ? 'Configure voice, memory and tools' : '设置语音、记忆与工具'}</button>
-        {features && <JdtCapabilitiesPanel lang={lang} onInvalidate={invalidateCapabilities} onAvatarRuntime={setLipRuntime} onOptions={(value) => { options.current = value }} />}</>}
+      {signedIn && <><button type="button" className="jdt-quiet" aria-expanded={features} onClick={() => toggleVoicePanel(false)}>{lang === 'en' ? 'Configure voice, memory and tools' : '设置语音、记忆与工具'}</button>
+        {features && <JdtCapabilitiesPanel lang={lang} defaultOpen={quickVoiceOpen} defaultVoice={quickVoiceOpen} onInvalidate={invalidateCapabilities} onAvatarRuntime={setLipRuntime} onOptions={(value) => { options.current = value }} />}</>}
       {onOpenSafety && <button type="button" className="jdt-quiet" onClick={onOpenSafety}>{c.safety} ↗</button>}
     </aside>
     <div className="jdt-conversation">
@@ -272,12 +707,33 @@ function JdtConversation({ user, onOpenSafety }) {
       </div>}
       <div className="jdt-messages" role="log" aria-label={c.history} aria-live="polite" aria-relevant="additions">
         {!messages.length && <div className="jdt-welcome"><span aria-hidden="true">✦</span><h3>{c.greeting}</h3><p>{c.intro}</p><div className="jdt-suggestions">{c.suggestions.map((text) => <button type="button" key={text} onClick={() => setInput(text)}>{text} ↗</button>)}</div></div>}
-        {messages.map((m, index) => <article key={index} className={`jdt-message ${m.role}`}><small>{m.role === 'user' ? c.you : `${c.name} · ${c.draft}`}{m.failed ? ` · ${c.failed}` : ''}</small><p>{m.content}</p>
-          {m.sources?.length > 0 && <ul className="jdt-sources">{m.sources.filter((s) => typeof s.url === 'string' && /^https:\/\/[^\s]+$/i.test(s.url)).map((source) => <li key={source.id}><a href={source.url} target="_blank" rel="noopener noreferrer">[{source.id}] {source.title}</a></li>)}</ul>}
-          {m.searchState === 'NO_RESULTS' && <small>{lang === 'en' ? 'Search returned no sources.' : '本次检索未找到来源。'}</small>}
-          {m.speechCandidate?.available && <div className="jdt-playback"><label><input type="checkbox" checked={m.playbackReviewed} onChange={(e) => setMessages((previous) => previous.map((message, i) => i === index ? { ...message, playbackReviewed:e.target.checked } : message))} />{lang === 'en' ? 'I reviewed this answer; send it to the voice provider for private playback.' : '我已核对本条回答，同意发送给语音服务私下朗读。'}</label><button type="button" disabled={!m.playbackReviewed || busy || captureBusy} onClick={() => void speak(m, index)}>{lang === 'en' ? 'Read this answer' : '朗读本条回答'}</button></div>}
-          {m.speechCandidate?.reviewState === 'INDEPENDENT_REVIEW_REQUIRED' && <small>{lang === 'en' ? 'Speech awaits independent content review.' : '朗读需独立人工内容审核。'}</small>}
-        </article>)}
+        {messages.map((m, index) => {
+          const reviewBlocked = requiresIndependentSpeechReview(m)
+          const readingThis = bubbleReadingIndex === index
+          return <article key={index} className={`jdt-message ${m.role} ${readingThis ? 'is-speaking' : ''}`}>
+            <small>{m.role === 'user' ? c.you : `${c.name} · ${c.draft}`}{m.failed ? ` · ${c.failed}` : ''}</small>
+            <p>{m.content}</p>
+            {m.sources?.length > 0 && <ul className="jdt-sources">{m.sources.filter((s) => typeof s.url === 'string' && SAFE_EXTERNAL_URL.test(s.url)).map((source) => <li key={source.id}><a href={source.url} target="_blank" rel="noopener noreferrer">[{source.id}] {source.title}</a></li>)}</ul>}
+            {m.searchState === 'NO_RESULTS' && <small>{lang === 'en' ? 'Search returned no sources.' : '本次检索未找到来源。'}</small>}
+            {!m.failed && !reviewBlocked && (
+              <div className="jdt-bubble-actions">
+                <button
+                  type="button"
+                  className={`jdt-bubble-tts ${readingThis ? 'is-speaking' : ''}`}
+                  aria-pressed={readingThis}
+                  disabled={busy || captureBusy}
+                  onClick={() => void toggleBubbleTts(m, index)}
+                >
+                  {lang === 'en'
+                    ? (readingThis ? '⏹ Stop reading' : '🔊 Read aloud')
+                    : (readingThis ? '⏹ 停止朗读' : '🔊 转语音朗读')}
+                </button>
+              </div>
+            )}
+            {m.speechCandidate?.available && <div className="jdt-playback"><label><input type="checkbox" checked={m.playbackReviewed} onChange={(e) => setMessages((previous) => previous.map((message, i) => i === index ? { ...message, playbackReviewed:e.target.checked } : message))} />{lang === 'en' ? 'I reviewed this answer; send it to the voice provider for private playback.' : '我已核对本条回答，同意发送给语音服务私下朗读。'}</label><button type="button" disabled={!m.playbackReviewed || busy || captureBusy} onClick={() => void speak(m, index)}>{lang === 'en' ? 'Read this answer' : '朗读本条回答'}</button></div>}
+            {reviewBlocked && <small>{lang === 'en' ? 'Speech awaits independent content review.' : '朗读需独立人工内容审核。'}</small>}
+          </article>
+        })}
         {busy && <p className="jdt-thinking">{c.thinking}</p>}
         <div ref={endRef} />
       </div>
@@ -289,19 +745,32 @@ function JdtConversation({ user, onOpenSafety }) {
         <p id={privacyId} className="jdt-privacy">{c.privacy}</p>
         <label className="jdt-consent" htmlFor={consentId}><input id={consentId} type="checkbox" checked={consent} onChange={(e) => { setConsent(e.target.checked); if (!e.target.checked) clearConversation() }} />{c.consent}</label>
         {features && <div className="jdt-voice-controls">
-          <label><input type="checkbox" checked={lipEnabled} disabled={!consent || !lipRuntime?.configured} onChange={(e) => { voice.current?.reset(); setLipEnabled(e.target.checked) }} />{lang === 'en' ? 'Allow reviewed speech audio to be sent to the third-party avatar provider' : '允许将核对后朗读的语音发送给第三方数字人口型服务'}</label>
+          {(!consent || !audioConsent) && (
+            <div className="jdt-wechat-auth-bar">
+              <span>{lang === 'en' ? 'Confirm chat & mic consent to start voice talk:' : '开启微信式语音输入需确认对话与麦克风转写授权：'}</span>
+              <button
+                type="button"
+                className="jdt-wechat-consent"
+                onClick={() => { setConsent(true); setAudioConsent(true); setCaptureError('') }}
+              >
+                {lang === 'en' ? 'Agree & enable voice' : '一键同意并启用语音'}
+              </button>
+            </div>
+          )}
+          <label><input type="checkbox" checked={lipEnabled} disabled={!consent || !lipRuntime?.configured} onChange={(e) => { stopBubbleTts(); voice.current?.reset(); setLipEnabled(e.target.checked) }} />{lang === 'en' ? 'Allow reviewed speech audio to be sent to the third-party avatar provider' : '允许将核对后朗读的语音发送给第三方数字人口型服务'}</label>
           {!lipRuntime?.configured && <p>{lang === 'en' ? 'Avatar playback awaits provider configuration and reviewed assets. Ordinary voice remains available.' : '口型服务或审核资产尚未配置，仍可使用普通语音。'}</p>}
           <label><input type="checkbox" checked={audioConsent} onChange={(e) => { setAudioConsent(e.target.checked); if (!e.target.checked) { voice.current?.reset(); setCaptureError('') } }} />{lang === 'en' ? 'Allow microphone recording and upload for transcription; review the text before sending.' : '同意麦克风录音并上传转写，识别后核对文字再发送。'}</label>
           <label>{lang === 'en' ? 'Voice input mode' : '语音输入方式'} <select value={inputMode} onChange={(e) => { voice.current?.reset(); setCaptureError(''); setVoiceRevision((value) => value + 1); setInputMode(e.target.value) }}><option value="recording">{lang === 'en' ? 'Recorded input / speech interruption' : '录音转写／说话打断'}</option><option value="livekit">{lang === 'en' ? 'LiveKit realtime (half duplex)' : 'LiveKit 实时（半双工）'}</option></select></label>
           {inputMode === 'livekit' && <Suspense fallback={null}><JdtRealtimeInput consent={consent && audioConsent} blocked={busy || ['SPEAKING','PREPARING_AUDIO','WAITING_FOR_TOUCH'].includes(voiceState)} revision={voiceRevision} lang={lang} draft={input} onTranscript={(text) => setInput(text)} /></Suspense>}
-          {inputMode === 'recording' && <button type="button" disabled={!consent || !audioConsent || !signedIn || ['MIC_REQUESTED','TRANSCRIBING'].includes(captureState)} onClick={toggleRecording}>{lang === 'en' ? (captureState === 'LISTENING' ? 'Finish recording' : 'Start recording / listen to interrupt') : (captureState === 'LISTENING' ? '结束录音' : '开始录音／监听打断')}</button>}
+          {inputMode === 'recording' && <button type="button" className={`jdt-wechat-talk ${captureState === 'LISTENING' ? 'is-listening' : ''} ${captureState === 'TRANSCRIBING' ? 'is-transcribing' : ''}`} disabled={!consent || !audioConsent || !signedIn || ['MIC_REQUESTED','TRANSCRIBING'].includes(captureState)} onClick={toggleRecording}>{lang === 'en' ? (captureState === 'LISTENING' ? 'Finish recording' : 'Start recording / listen to interrupt') : (captureState === 'LISTENING' ? '结束录音' : '开始录音／监听打断')}</button>}
           {captureError && <div className="jdt-notice" role="alert">{captureError}</div>}
-          <button type="button" onClick={() => { voice.current?.interrupt(); interruptTurn(); setVoiceRevision((value) => value + 1) }}>{lang === 'en' ? 'Interrupt' : '打断'}</button>
-          <button type="button" onClick={() => { voice.current?.reset(); setCaptureError(''); setPlaybackError(''); interruptTurn(); setVoiceRevision((value) => value + 1) }}>{lang === 'en' ? 'Cancel voice' : '取消语音'}</button>
+          <button type="button" onClick={() => { stopBubbleTts(); voice.current?.interrupt(); interruptTurn(); setVoiceRevision((value) => value + 1) }}>{lang === 'en' ? 'Interrupt' : '打断'}</button>
+          <button type="button" onClick={() => { stopBubbleTts(); voice.current?.reset(); setCaptureError(''); setPlaybackError(''); interruptTurn(); setVoiceRevision((value) => value + 1) }}>{lang === 'en' ? 'Cancel voice' : '取消语音'}</button>
           {voiceState === 'WAITING_FOR_TOUCH' && <p role="status">{lang === 'en' ? 'Tap the avatar to allow audio playback, or cancel.' : '请轻点人物播放声音，或取消本次朗读。'}</p>}
           <span role="status">{({ IDLE:lang === 'en' ? 'Voice idle' : '语音空闲', MIC_REQUESTED:lang === 'en' ? 'Requesting microphone' : '正在申请麦克风', LISTENING:lang === 'en' ? 'Listening; sustained speech interrupts playback' : '正在录音；持续说话可打断朗读', TRANSCRIBING:lang === 'en' ? 'Transcribing' : '正在转写', PREPARING_AUDIO:lang === 'en' ? 'Preparing audio' : '正在生成语音', SPEAKING:lang === 'en' ? 'Speaking' : '正在朗读', ERROR:lang === 'en' ? 'Voice unavailable; use text' : '语音未完成，可使用文字' })[displayedVoiceState]}</span>
         </div>}
-        <form onSubmit={(e) => { e.preventDefault(); void send() }}>
+        <form className="jdt-compose-form" onSubmit={(e) => { e.preventDefault(); void send() }}>
+          {signedIn && <button type="button" className={`jdt-voice-entry ${features ? 'is-open' : ''}`} aria-expanded={features} onClick={() => toggleVoicePanel(true)}><span aria-hidden="true">🎙 </span>{lang === 'en' ? (features ? 'Hide voice' : 'Enable voice') : (features ? '收起语音' : '开启语音')}</button>}
           <textarea aria-label={c.input} aria-describedby={privacyId} maxLength={DRAFT_LIMIT} rows={2} value={input} placeholder={c.placeholder}
             onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); void send() }
