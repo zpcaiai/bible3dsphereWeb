@@ -6,11 +6,12 @@ import { LiveKitRealtimeSession } from './LiveKitRealtimeSession'
 const DRAFT_LIMIT = 4000
 const REALTIME_STARTUP_MS = 10_000
 
-export default function JdtRealtimeInput({ consent, blocked, revision, onTranscript, lang, draft = '', lifecycle }) {
-  const session = useRef(null), request = useRef(null), epoch = useRef(0), transcript = useRef(onTranscript)
+export default function JdtRealtimeInput({ consent, blocked, revision, onTranscript, onStateChange, lang, draft = '', lifecycle }) {
+  const session = useRef(null), request = useRef(null), epoch = useRef(0), transcript = useRef(onTranscript), stateCallback = useRef(onStateChange)
   const localLifecycle = useRef({ disconnect: null, closing: null })
   const connectionLifecycle = lifecycle ?? localLifecycle.current
   transcript.current = onTranscript
+  stateCallback.current = onStateChange
   const hasDraftCapacity = draft.length < DRAFT_LIMIT
   const controls = useRef({ consent, blocked, revision, hasDraftCapacity })
   controls.current = { consent, blocked, revision, hasDraftCapacity }
@@ -50,13 +51,15 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
   useEffect(() => { disconnect() }, [consent, revision, disconnect])
   useEffect(() => {
     if (blocked) { disconnect() }
-  }, [blocked])
+  }, [blocked, disconnect])
   useEffect(() => {
     if (!hasDraftCapacity && (request.current || session.current)) {
       disconnect()
       setError(draftLimitMessage)
     }
-  }, [hasDraftCapacity, draftLimitMessage])
+  }, [hasDraftCapacity, draftLimitMessage, disconnect])
+  useEffect(() => { stateCallback.current?.(state) }, [state])
+  useEffect(() => () => { stateCallback.current?.('DISCONNECTED') }, [])
   async function start() {
     if (!canStart || request.current || session.current?.getState() === 'RECOVERING') return
     const priorClose = disconnect()
@@ -65,6 +68,9 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
       && !controls.current.blocked && controls.current.revision === revision && controls.current.hasDraftCapacity
     const controller = new AbortController(); request.current = controller
     const timeoutMessage = en ? 'Realtime timed out; use recorded input.' : '实时语音超时，可使用录音转写。'
+    const unavailableMessage = en
+      ? 'Realtime input is unavailable; use recorded input.'
+      : '实时语音暂不可用，可使用录音转写。'
     const armStartupTimeout = () => setTimeout(() => {
       if (epoch.current !== current) return
       disconnect()
@@ -84,9 +90,6 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
         return null
       })
       if (controller.signal.aborted || !allowed()) return
-      const unavailableMessage = en
-        ? 'Realtime input is unavailable; use recorded input.'
-        : '实时语音暂不可用，可使用录音转写。'
       const invalidTokenMessage = en
         ? 'Invalid realtime token response; use recorded input.'
         : '实时语音响应无效，可使用录音转写。'
@@ -135,10 +138,12 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
       if (!stillActive()) return
       timer = armStartupTimeout()
       await connection.setMicrophoneEnabled(true)
+      stillActive()
     } catch (caught) {
       if (epoch.current === current) {
         disconnect()
-        setError(['AbortError', 'TimeoutError'].includes(caught.name) ? timeoutMessage : caught.message)
+        const detail = typeof caught?.message === 'string' ? caught.message.trim() : ''
+        setError(['AbortError', 'TimeoutError'].includes(caught?.name) ? timeoutMessage : (detail || unavailableMessage))
       }
     } finally { clearTimeout(timer); if (request.current === controller) request.current = null }
   }

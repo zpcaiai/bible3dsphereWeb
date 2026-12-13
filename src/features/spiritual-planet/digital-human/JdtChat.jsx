@@ -15,6 +15,7 @@ const JdtAvatarStage = lazy(() => import('./JdtAvatarStage'))
 const JdtRealtimeInput = lazy(() => import('./JdtRealtimeInput'))
 const DRAFT_LIMIT = 4000
 const BUBBLE_STARTUP_TIMEOUT_MS = 15000
+const INPUT_RELEASE_TIMEOUT_MS = 8000
 const BUBBLE_COMPLETION_SLACK_MS = 30000
 const BUBBLE_MAX_COMPLETION_MS = 210000
 const BUBBLE_SYNTH_KEEPALIVE_MS = 10000
@@ -305,6 +306,7 @@ function JdtConversation({ user, onOpenSafety }) {
   const [quickVoiceOpen, setQuickVoiceOpen] = useState(false)
   const [audioConsent, setAudioConsent] = useState(false), [voiceState, setVoiceState] = useState('IDLE')
   const [captureState, setCaptureState] = useState('IDLE')
+  const [realtimeState, setRealtimeState] = useState('DISCONNECTED')
   const [pageHidden, setPageHidden] = useState(() => globalThis.document?.visibilityState === 'hidden')
   const [bubbleReadingIndex, setBubbleReadingIndex] = useState(null)
   const [avatarFrame, setAvatarFrame] = useState(NEUTRAL_ANIMATION_FRAME)
@@ -314,7 +316,7 @@ function JdtConversation({ user, onOpenSafety }) {
     : (bubbleReadingIndex !== null && voiceState === 'IDLE' ? 'SPEAKING' : (voiceState === 'IDLE' ? captureState : voiceState))
   const avatarMood = avatarFrame.speaking || displayedVoiceState === 'SPEAKING'
     ? 'SPEAKING'
-    : (captureState === 'LISTENING' ? 'LISTENING' : (busy ? 'THINKING' : 'IDLE'))
+    : ((captureState === 'LISTENING' || realtimeState === 'LISTENING') ? 'LISTENING' : (busy ? 'THINKING' : 'IDLE'))
   const [inputMode, setInputMode] = useState('recording'), [voiceRevision, setVoiceRevision] = useState(0)
   const [pendingRecordingMic, setPendingRecordingMic] = useState(null)
   const [playbackCue, setPlaybackCue] = useState(null)
@@ -519,21 +521,39 @@ function JdtConversation({ user, onOpenSafety }) {
     void voiceSession().startCapture({ consent: audioConsent, beforeMicrophone }).catch((caught) => setCaptureError(caught.message))
   }
 
-  function releaseInputsForPlayback() {
+  function initiateInputRelease() {
     voice.current?.cancelCapture()
     const pendingRecording = voice.current?.pendingMicrophone
     const realtime = realtimeInput.current
     const closing = realtime.disconnect?.() ?? realtime.closing
-    if (!pendingRecording && !closing) return null
-    return Promise.all([
-      pendingRecording,
-      closing?.then(() => true, () => false) ?? true,
-    ]).then(([, realtimeReleased]) => realtimeReleased)
+    return (pendingRecording || closing) ? { pendingRecording, closing } : null
+  }
+
+  function awaitInputRelease(pendingRelease, signal) {
+    if (signal.aborted) return Promise.resolve({ timedOut: false, released: false })
+    let timer = null
+    let onAbort = null
+    const settled = Promise.all([
+      pendingRelease.pendingRecording?.then(() => true, () => true) ?? true,
+      pendingRelease.closing?.then(() => true, () => false) ?? true,
+    ]).then(([, realtimeReleased]) => ({ timedOut: false, released: realtimeReleased }))
+    const bounded = new Promise((resolve) => {
+      onAbort = () => resolve({ timedOut: false, released: false })
+      signal.addEventListener('abort', onAbort, { once: true })
+      timer = setTimeout(() => resolve({ timedOut: true, released: false }), INPUT_RELEASE_TIMEOUT_MS)
+    })
+    return Promise.race([settled, bounded]).finally(() => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    })
   }
 
   const realtimePlaybackError = lang === 'en'
     ? 'Realtime input could not disconnect. Reading was stopped.'
     : '实时语音未断开，已暂停朗读。'
+  const inputReleaseTimeoutError = () => (langRef.current === 'en'
+    ? 'Microphone or realtime input is still releasing. Reading was paused; respond to any browser prompt or try again.'
+    : '麦克风或实时语音尚未释放，已暂停朗读。请先处理浏览器权限提示或重试。')
 
   async function toggleBubbleTts(message, index) {
     if (pageHidden || busy || captureBusy || message?.failed || requiresIndependentSpeechReview(message)) return
@@ -571,13 +591,13 @@ function JdtConversation({ user, onOpenSafety }) {
     setBubbleReadingIndex(index)
 
     // Retire any pending recording grant and RTC microphone before speaker output.
-    const closing = releaseInputsForPlayback()
-    if (closing) {
-      const released = await closing
+    const pendingRelease = initiateInputRelease()
+    if (pendingRelease) {
+      const releaseResult = await awaitInputRelease(pendingRelease, controller.signal)
       if (bubbleGenRef.current !== gen || controller.signal.aborted) return
-      if (!released) {
+      if (!releaseResult.released) {
         stopBubbleTts()
-        setPlaybackError(realtimePlaybackError)
+        setPlaybackError(releaseResult.timedOut ? inputReleaseTimeoutError() : realtimePlaybackError)
         return
       }
     }
@@ -724,7 +744,7 @@ function JdtConversation({ user, onOpenSafety }) {
     stopBubbleTts()
     setPlaybackError('')
     const candidate = message.speechCandidate
-    const closing = releaseInputsForPlayback()
+    const pendingRelease = initiateInputRelease()
     let player
     const host = lipHost.current, digest = lipRuntime?.voiceProfileSha256
     const presenter = lipEnabled && lipRuntime?.configured ? {
@@ -753,9 +773,9 @@ function JdtConversation({ user, onOpenSafety }) {
       stop: () => player?.stop(),
     } : null
     await voiceSession().play(async (signal) => {
-      const released = closing ? await closing : true
+      const releaseResult = pendingRelease ? await awaitInputRelease(pendingRelease, signal) : { timedOut: false, released: true }
       if (signal.aborted) throw new DOMException('Cancelled', 'AbortError')
-      if (!released) throw new Error(realtimePlaybackError)
+      if (!releaseResult.released) throw new Error(releaseResult.timedOut ? inputReleaseTimeoutError() : realtimePlaybackError)
       // Consume the single-use grant only as the bound speech request is submitted.
       setMessages((previous) => previous.map((m, i) => i === index ? { ...m, speechCandidate: null } : m))
       const response = await fetch(`${API_BASE}/agent/jdt/speech`, authFetchInit(getToken(), {
@@ -940,7 +960,7 @@ function JdtConversation({ user, onOpenSafety }) {
           {!lipRuntime?.configured && <p>{lang === 'en' ? 'Avatar playback awaits provider configuration and reviewed assets. Ordinary voice remains available.' : '口型服务或审核资产尚未配置，仍可使用普通语音。'}</p>}
           <label><input type="checkbox" checked={audioConsent} onChange={(e) => { setAudioConsent(e.target.checked); if (!e.target.checked) { voice.current?.reset(); setCaptureError('') } }} />{lang === 'en' ? 'Allow microphone recording and upload for transcription; review the text before sending.' : '同意麦克风录音并上传转写，识别后核对文字再发送。'}</label>
           <label>{lang === 'en' ? 'Voice input mode' : '语音输入方式'} <select value={inputMode} onChange={(e) => changeInputMode(e.target.value)}><option value="recording">{lang === 'en' ? 'Recorded input / speech interruption' : '录音转写／说话打断'}</option><option value="livekit">{lang === 'en' ? 'LiveKit realtime (half duplex)' : 'LiveKit 实时（半双工）'}</option></select></label>
-          {inputMode === 'livekit' && <Suspense fallback={null}><JdtRealtimeInput consent={consent && audioConsent} blocked={pageHidden || Boolean(pendingRecordingMic) || busy || bubbleReadingIndex !== null || ['SPEAKING','PREPARING_AUDIO','WAITING_FOR_TOUCH'].includes(voiceState)} lifecycle={realtimeInput.current} revision={voiceRevision} lang={lang} draft={input} onTranscript={(text) => setInput(text)} /></Suspense>}
+          {inputMode === 'livekit' && <Suspense fallback={null}><JdtRealtimeInput consent={consent && audioConsent} blocked={pageHidden || Boolean(pendingRecordingMic) || busy || bubbleReadingIndex !== null || ['SPEAKING','PREPARING_AUDIO','WAITING_FOR_TOUCH'].includes(voiceState)} lifecycle={realtimeInput.current} revision={voiceRevision} lang={lang} draft={input} onTranscript={(text) => setInput(text)} onStateChange={setRealtimeState} /></Suspense>}
           {pendingRecordingMic && <p role="status">{lang === 'en' ? 'Respond to the browser microphone prompt before starting realtime input.' : '请先处理浏览器的麦克风权限提示，再开始实时转写。'}</p>}
           {inputMode === 'recording' && <button type="button" className={`jdt-wechat-talk ${captureState === 'LISTENING' ? 'is-listening' : ''} ${captureState === 'TRANSCRIBING' ? 'is-transcribing' : ''}`} disabled={pageHidden || !consent || !audioConsent || !signedIn || ['MIC_REQUESTED','TRANSCRIBING'].includes(captureState)} onClick={toggleRecording}>{lang === 'en' ? (captureState === 'LISTENING' ? 'Finish recording' : 'Start recording / listen to interrupt') : (captureState === 'LISTENING' ? '结束录音' : '开始录音／监听打断')}</button>}
           {captureError && <div className="jdt-notice" role="alert">{captureError}</div>}
