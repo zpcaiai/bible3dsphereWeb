@@ -2336,4 +2336,160 @@ describe('小迪 digital-human conversation', () => {
     expect(liveDisconnect).toHaveBeenCalled()
     expect(draft.value).toBe('')
   })
+
+  it.each([
+    ['sync-synth-throw', 'zh'],
+    ['sync-synth-throw', 'en'],
+    ['stalled-audio-completion', 'zh'],
+    ['stalled-synth-keepalive-and-timeout', 'en'],
+    ['clean-stop-before-timeout', 'zh'],
+  ])('recovers stalled or failed bubble speech playback and keeps Chrome synthesis alive (%s, %s)', async (scenario, uiLang) => {
+    const english = uiLang === 'en'
+    if (english) setRuntimeLang('en')
+    const reply = english ? 'Short reply' : '简短回复'
+
+    const audioPause = vi.fn()
+    const revoke = vi.fn()
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:bounded-bubble'
+      static revokeObjectURL = revoke
+    })
+    vi.stubGlobal('Audio', class {
+      constructor(src) {
+        this.src = src
+        this.duration = 1.2
+        this.currentTime = 0.2
+        this.paused = false
+        this.ended = false
+        this.seeking = false
+        this.readyState = 4
+      }
+      pause = audioPause
+      async play() {}
+    })
+
+    let pauseCalls = 0
+    const synthPause = vi.fn(() => {
+      pauseCalls += 1
+      if (pauseCalls === 2) throw new Error('pause unsupported mid-utterance')
+    })
+    const synthResume = vi.fn()
+    const synthCancel = vi.fn()
+    const synthSpeak = vi.fn((utterance) => {
+      if (scenario === 'sync-synth-throw') {
+        if (english) {
+          utterance.onerror?.({ error: 'synthesis-failed' })
+          return
+        }
+        throw new DOMException('Speech engine unavailable', 'NotAllowedError')
+      }
+    })
+    vi.stubGlobal('SpeechSynthesisUtterance', class {
+      constructor(text) { this.text = text }
+    })
+    vi.stubGlobal('speechSynthesis', {
+      speaking: true,
+      paused: false,
+      speak: synthSpeak,
+      pause: synthPause,
+      resume: synthResume,
+      cancel: synthCancel,
+      getVoices: () => [],
+    })
+
+    const useServerAudio = ['stalled-audio-completion', 'clean-stop-before-timeout'].includes(scenario)
+    fetchMock.mockImplementation((url) => {
+      const str = String(url)
+      if (str.endsWith('/memory')) return json({ enabled: false, items: [] })
+      if (str.endsWith('/runtime')) return json({ livekit: { configured: true } })
+      if (str.endsWith('/tts')) {
+        if (useServerAudio) {
+          return Promise.resolve({ ok: true, blob: async () => new Blob(['audio-bytes'], { type: 'audio/mpeg' }) })
+        }
+        return json({ detail: 'tts unavailable' }, 502)
+      }
+      if (str.endsWith('/agent/chat')) return json(answer(reply))
+      return json({ jdtConfigured: true })
+    })
+
+    render(<JdtChat user={USER} />)
+    await screen.findByText(english ? 'Text conversation' : '文字对话')
+    fireEvent.click(screen.getByRole('button', { name: english ? /Enable voice/ : /开启语音/ }))
+    fireEvent.click(screen.getByRole('button', { name: english ? 'Agree & enable voice' : '一键同意并启用语音' }))
+    fireEvent.change(screen.getByLabelText(english ? 'Voice input mode' : '语音输入方式'), { target: { value: 'livekit' } })
+    const startRealtime = await screen.findByRole('button', { name: english ? 'Start realtime input' : '开始实时转写' })
+    expect(startRealtime.disabled).toBe(false)
+
+    const draft = screen.getByRole('textbox', { name: english ? 'Message to Xiaodi' : '发给小迪的消息' })
+    fireEvent.change(draft, { target: { value: english ? 'Ask something' : '提个问题' } })
+    fireEvent.click(screen.getByRole('button', { name: english ? 'Send ↑' : '发送 ↑' }))
+    const article = (await screen.findByText(reply)).closest('article')
+    const bubbleBtn = article.querySelector('.jdt-bubble-tts')
+    const avatar = document.querySelector('.jdt-avatar')
+
+    const preservedDraft = english ? 'Keep my draft' : '保留草稿'
+    fireEvent.change(draft, { target: { value: preservedDraft } })
+
+    vi.useFakeTimers()
+    try {
+      await act(async () => { fireEvent.click(bubbleBtn) })
+      const expectedError = english
+        ? 'Voice playback could not finish; text remains available.'
+        : '语音朗读未能完成，已保留文字内容。'
+
+      if (scenario === 'sync-synth-throw') {
+        expect(synthSpeak).toHaveBeenCalledOnce()
+        expect(bubbleBtn.getAttribute('aria-pressed')).toBe('false')
+        expect(avatar.dataset.speaking).toBe('false')
+        expect(avatar.dataset.viseme).toBe('REST')
+        expect(startRealtime.disabled).toBe(false)
+        expect(screen.getByRole('alert').textContent).toBe(expectedError)
+        expect(draft.value).toBe(preservedDraft)
+        return
+      }
+
+      expect(bubbleBtn.getAttribute('aria-pressed')).toBe('true')
+      expect(startRealtime.disabled).toBe(true)
+
+      if (scenario === 'clean-stop-before-timeout') {
+        await act(() => vi.advanceTimersByTimeAsync(5000))
+        fireEvent.click(bubbleBtn)
+        expect(bubbleBtn.getAttribute('aria-pressed')).toBe('false')
+        expect(startRealtime.disabled).toBe(false)
+        await act(() => vi.advanceTimersByTimeAsync(40000))
+        expect(screen.queryByRole('alert')).toBeNull()
+        return
+      }
+
+      if (scenario === 'stalled-audio-completion') {
+        await act(() => vi.advanceTimersByTimeAsync(31199))
+        expect(bubbleBtn.getAttribute('aria-pressed')).toBe('true')
+        expect(startRealtime.disabled).toBe(true)
+        await act(() => vi.advanceTimersByTimeAsync(1))
+        expect(audioPause).toHaveBeenCalledOnce()
+        expect(revoke).toHaveBeenCalledWith('blob:bounded-bubble')
+      } else {
+        synthCancel.mockClear()
+        await act(() => vi.advanceTimersByTimeAsync(10000))
+        expect(synthPause).toHaveBeenCalledTimes(1)
+        expect(synthResume).toHaveBeenCalledTimes(1)
+        await act(() => vi.advanceTimersByTimeAsync(10000))
+        expect(synthPause).toHaveBeenCalledTimes(2)
+        expect(synthResume).toHaveBeenCalledTimes(1)
+        await act(() => vi.advanceTimersByTimeAsync(9999))
+        expect(bubbleBtn.getAttribute('aria-pressed')).toBe('true')
+        await act(() => vi.advanceTimersByTimeAsync(1))
+        expect(synthCancel).toHaveBeenCalledOnce()
+      }
+
+      expect(bubbleBtn.getAttribute('aria-pressed')).toBe('false')
+      expect(avatar.dataset.speaking).toBe('false')
+      expect(avatar.dataset.viseme).toBe('REST')
+      expect(startRealtime.disabled).toBe(false)
+      expect(screen.getByRole('alert').textContent).toBe(expectedError)
+      expect(draft.value).toBe(preservedDraft)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

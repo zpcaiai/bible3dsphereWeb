@@ -15,6 +15,9 @@ const JdtAvatarStage = lazy(() => import('./JdtAvatarStage'))
 const JdtRealtimeInput = lazy(() => import('./JdtRealtimeInput'))
 const DRAFT_LIMIT = 4000
 const BUBBLE_STARTUP_TIMEOUT_MS = 15000
+const BUBBLE_COMPLETION_SLACK_MS = 30000
+const BUBBLE_MAX_COMPLETION_MS = 210000
+const BUBBLE_SYNTH_KEEPALIVE_MS = 10000
 const SAFE_EXTERNAL_URL = new RegExp('^ht' + 'tps://[^\\s]+$', 'i')
 const SENSITIVE_SPEECH_RE = new RegExp(
   '圣经|经文|信仰|上帝|耶稣|基督|神学|牧养|牧师|祷告|教会|呼召|'
@@ -119,6 +122,26 @@ function releaseBubbleAudio(session) {
     audio.src = ''
   }
   if (revoke && objectUrl) URL.revokeObjectURL?.(objectUrl)
+}
+
+function cleanupBubbleSession(active, { cancelSynth = true } = {}) {
+  if (!active) return
+  clearTimeout(active.startupTimer)
+  clearTimeout(active.completionTimer)
+  clearInterval(active.keepaliveTimer)
+  active.controller?.abort()
+  releaseBubbleAudio(active)
+  active.loop?.stop()
+  if (cancelSynth && active.utteranceActive) {
+    globalThis.speechSynthesis?.cancel?.()
+  }
+}
+
+function bubbleCompletionTimeoutMs(spokenText, mediaDurationSeconds) {
+  if (Number.isFinite(mediaDurationSeconds) && mediaDurationSeconds > 0) {
+    return Math.min(BUBBLE_MAX_COMPLETION_MS, Math.ceil(mediaDurationSeconds * 1000) + BUBBLE_COMPLETION_SLACK_MS)
+  }
+  return Math.min(180000, Math.max(BUBBLE_COMPLETION_SLACK_MS, spokenText.length * 450 + 25000))
 }
 
 function renderPortraitMouth(viseme, jawOpen, lipRound, lipPress, speaking, mood) {
@@ -340,15 +363,7 @@ function JdtConversation({ user, onOpenSafety }) {
     bubbleGenRef.current += 1
     const active = bubbleTtsRef.current
     bubbleTtsRef.current = null
-    if (active) {
-      clearTimeout(active.startupTimer)
-      active.controller?.abort()
-      releaseBubbleAudio(active)
-      active.loop?.stop()
-      if (cancelSynth && active.utteranceActive) {
-        globalThis.speechSynthesis?.cancel?.()
-      }
-    }
+    cleanupBubbleSession(active, { cancelSynth })
     updateAvatarExpression(NEUTRAL_ANIMATION_FRAME)
     setBubbleReadingIndex(null)
   }, [updateAvatarExpression])
@@ -376,13 +391,7 @@ function JdtConversation({ user, onOpenSafety }) {
     bubbleGenRef.current += 1
     const active = bubbleTtsRef.current
     bubbleTtsRef.current = null
-    if (active) {
-      clearTimeout(active.startupTimer)
-      active.controller?.abort()
-      releaseBubbleAudio(active)
-      active.loop?.stop()
-      if (active.utteranceActive) globalThis.speechSynthesis?.cancel?.()
-    }
+    cleanupBubbleSession(active)
     voice.current?.dispose(); voice.current = null
   }, [])
   useEffect(() => { endRef.current?.scrollIntoView?.({ block: 'nearest' }) }, [messages, busy])
@@ -547,7 +556,17 @@ function JdtConversation({ user, onOpenSafety }) {
         updateAvatarExpression(frame)
       },
     })
-    const session = { controller, loop, audio: null, objectUrl: '', revoke: false, utteranceActive: false, startupTimer: null }
+    const session = {
+      controller,
+      loop,
+      audio: null,
+      objectUrl: '',
+      revoke: false,
+      utteranceActive: false,
+      startupTimer: null,
+      completionTimer: null,
+      keepaliveTimer: null,
+    }
     bubbleTtsRef.current = session
     setBubbleReadingIndex(index)
 
@@ -563,16 +582,30 @@ function JdtConversation({ user, onOpenSafety }) {
       }
     }
 
+    const incompletePlaybackMessage = () => (langRef.current === 'en'
+      ? 'Voice playback could not finish; text remains available.'
+      : '语音朗读未能完成，已保留文字内容。')
+    const armCompletionTimeout = (durationSeconds) => {
+      clearTimeout(session.completionTimer)
+      session.completionTimer = setTimeout(() => {
+        if (bubbleGenRef.current !== gen) return
+        stopBubbleTts()
+        setPlaybackError(incompletePlaybackMessage())
+      }, bubbleCompletionTimeoutMs(spokenText, durationSeconds))
+    }
+
     const { langCode, voiceName } = detectSpeechLocale(spokenText, lang)
     const startBrowserUtterance = () => {
       // A decode failure can fire error and also reject play().
       if (bubbleGenRef.current !== gen || session.utteranceActive) return
       clearTimeout(session.startupTimer)
+      clearTimeout(session.completionTimer)
+      clearInterval(session.keepaliveTimer)
       const synth = globalThis.speechSynthesis
       const Utterance = globalThis.SpeechSynthesisUtterance
       if (!synth || typeof synth.speak !== 'function' || typeof Utterance !== 'function') {
         stopBubbleTts({ cancelSynth: false })
-        setPlaybackError(lang === 'en'
+        setPlaybackError(langRef.current === 'en'
           ? 'Voice playback is unavailable in this browser; text remains available.'
           : '当前浏览器暂不支持语音朗读，已保留文字内容。')
         return
@@ -599,14 +632,30 @@ function JdtConversation({ user, onOpenSafety }) {
         const code = event?.error
         stopBubbleTts({ cancelSynth: false })
         if (code !== 'canceled' && code !== 'interrupted') {
-          setPlaybackError(lang === 'en'
-            ? 'Voice playback could not finish; text remains available.'
-            : '语音朗读未能完成，已保留文字内容。')
+          setPlaybackError(incompletePlaybackMessage())
         }
       }
       session.utteranceActive = true
       loop.start()
-      synth.speak(utterance)
+      try {
+        synth.speak(utterance)
+      } catch {
+        stopBubbleTts({ cancelSynth: false })
+        setPlaybackError(incompletePlaybackMessage())
+        return
+      }
+      if (bubbleGenRef.current !== gen) return
+      session.keepaliveTimer = setInterval(() => {
+        if (bubbleGenRef.current === gen && session.utteranceActive && synth.speaking && !synth.paused) {
+          try {
+            synth.pause?.()
+            synth.resume?.()
+          } catch (caught) {
+            void caught
+          }
+        }
+      }, BUBBLE_SYNTH_KEEPALIVE_MS)
+      armCompletionTimeout(Number.NaN)
     }
 
     if (typeof globalThis.Audio === 'function') {
@@ -648,6 +697,7 @@ function JdtConversation({ user, onOpenSafety }) {
             }
             if (bubbleGenRef.current !== gen || controller.signal.aborted || session.audio !== audio) return
             loop.start({ mediaElement: audio })
+            armCompletionTimeout(audio.duration)
             return
           }
         }
