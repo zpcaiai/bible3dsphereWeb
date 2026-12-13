@@ -683,8 +683,16 @@ function JdtConversation({ user, onOpenSafety }) {
             method: 'POST', signal: tokenSignal, cache: 'no-store', headers: bearerHeaders(getToken(), { 'Content-Type': 'application/json' }),
             body: JSON.stringify({ avatarConsent: true, voiceProfileSha256: digest }),
           }))
-          const data = await result.json()
-          if (!result.ok) throw new Error(typeof data.detail === 'string' ? data.detail : c.error)
+          const data = await result.json().catch((caught) => {
+            if (tokenSignal?.aborted || caught?.name === 'AbortError') throw caught
+            return null
+          })
+          if (!result.ok) throw new Error(typeof data?.detail === 'string' && data.detail.trim() ? data.detail : c.error)
+          if (!data || typeof data !== 'object' || Array.isArray(data)
+            || typeof data.accessToken !== 'string' || !data.accessToken.trim()
+            || !data.runtime || typeof data.runtime !== 'object' || Array.isArray(data.runtime)) {
+            throw new Error(c.invalid)
+          }
           return data
         } })
         await player.play(buffer, signal, callbacks)
@@ -701,12 +709,22 @@ function JdtConversation({ user, onOpenSafety }) {
         method:'POST', signal, cache:'no-store', headers:bearerHeaders(getToken(), {'Content-Type':'application/json'}),
         body:JSON.stringify({ token:candidate.token, text:message.content, privatePlaybackConfirmed:true, withTiming:true }),
       }))
-      if (!response.ok) { const data = await response.json().catch(() => ({})); throw new Error(typeof data.detail === 'string' ? data.detail : c.error) }
+      if (!response.ok) {
+        const data = await response.json().catch((caught) => {
+          if (signal.aborted || caught?.name === 'AbortError') throw caught
+          return null
+        })
+        throw new Error(typeof data?.detail === 'string' && data.detail.trim() ? data.detail : c.error)
+      }
       const contentType = response.headers.get('content-type') || ''
       if (contentType.startsWith('audio/')) return response.arrayBuffer()
       if (!contentType.startsWith('application/json')) throw new Error(c.invalid)
-      const bundle = await response.json()
-      if (bundle.contentType !== 'audio/mpeg' || typeof bundle.audioBase64 !== 'string'
+      const bundle = await response.json().catch((caught) => {
+        if (signal.aborted || caught?.name === 'AbortError') throw caught
+        return null
+      })
+      if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)
+        || bundle.contentType !== 'audio/mpeg' || typeof bundle.audioBase64 !== 'string'
         || bundle.audioBase64.length > 11184812 || !/^[a-f0-9]{64}$/.test(bundle.audioSha256)) throw new Error(c.invalid)
       const decoded = atob(bundle.audioBase64)
       if (decoded.length < 64 || decoded.length > 8 * 1024 * 1024) throw new Error(c.invalid)
@@ -743,11 +761,14 @@ function JdtConversation({ user, onOpenSafety }) {
         headers: bearerHeaders(getToken(), { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ agent: 'jdt', messages: context, consent: true, ...turnOptions }),
       }))
-      const data = await response.json().catch(() => ({}))
+      const data = await response.json().catch((caught) => {
+        if (controller.signal.aborted || caught?.name === 'AbortError') throw caught
+        return null
+      })
       if (requestRef.current !== request) return
       if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError')
       if (!response.ok) {
-        const detail = typeof data.detail === 'string' ? data.detail : c.error
+        const detail = typeof data?.detail === 'string' && data.detail.trim() ? data.detail : c.error
         const memoryRejected = (response.status === 403 && detail === '偏好记忆未启用或已撤回同意')
           || (response.status === 409 && detail === '偏好或记忆同意已改变，本轮回答已丢弃，请重新提问')
         if (turnOptions.useMemory && memoryRejected) {
@@ -756,7 +777,8 @@ function JdtConversation({ user, onOpenSafety }) {
         }
         throw new Error(detail)
       }
-      if (data.agent !== 'jdt' || typeof data.reply !== 'string' || !data.reply.trim()
+      if (!data || typeof data !== 'object' || Array.isArray(data)
+        || data.agent !== 'jdt' || typeof data.reply !== 'string' || !data.reply.trim()
         || data.contentReviewState !== 'UNREVIEWED_AI_DRAFT' || data.speechApproved !== false) throw new Error(c.invalid)
       setMessages([...visible, { role: 'assistant', content: data.reply, state: data.state,
         sources: Array.isArray(data.sources) ? data.sources : [], searchState: data.searchState,

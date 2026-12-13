@@ -1957,4 +1957,165 @@ describe('小迪 digital-human conversation', () => {
       act(() => { bufferSource.onended?.() })
     }
   })
+
+  it.each([
+    ['speech-truncated-json', '未收到有效的小迪回答，请稍后重试。'],
+    ['speech-null-json', '未收到有效的小迪回答，请稍后重试。'],
+    ['speech-error-html-502', '小迪暂时无法回应，请稍后重试。'],
+    ['speech-error-null', '小迪暂时无法回应，请稍后重试。'],
+    ['speech-error-blank-detail', '小迪暂时无法回应，请稍后重试。'],
+    ['speech-error-body-abort', null],
+    ['speech-body-abort', null],
+    ['avatar-html-502', '小迪暂时无法回应，请稍后重试。'],
+    ['avatar-html-200', '未收到有效的小迪回答，请稍后重试。'],
+    ['avatar-empty-array-200', '未收到有效的小迪回答，请稍后重试。'],
+    ['avatar-body-abort', null],
+  ])('guards reviewed speech and avatar token endpoints against malformed gateway responses (%s)', async (scenario, expectedAlert) => {
+    await start()
+    const avatarCase = scenario.startsWith('avatar-')
+    const samples = new Float32Array(1600).fill(0.1)
+    vi.stubGlobal('AudioContext', class {
+      async resume() {}
+      async close() {}
+      async decodeAudioData() {
+        return {
+          duration: 0.1,
+          numberOfChannels: 1,
+          sampleRate: 16000,
+          length: 1600,
+          getChannelData: () => samples,
+        }
+      }
+    })
+    vi.stubGlobal('OfflineAudioContext', class {
+      destination = {}
+      createBufferSource() { return { connect: vi.fn(), start: vi.fn(), disconnect: vi.fn() } }
+      async startRendering() { return { getChannelData: () => samples } }
+    })
+
+    let pendingBodyEntered
+    const bodyStarted = new Promise((resolve) => { pendingBodyEntered = resolve })
+    fetchMock.mockImplementation((url, init) => {
+      if (String(url).endsWith('/memory')) return json({ enabled: false, items: [] })
+      if (String(url).endsWith('/runtime')) {
+        return json({
+          voice: { configured: true },
+          avatar: { lipSync: { configured: avatarCase, voiceProfileSha256: 'a'.repeat(64) } },
+        })
+      }
+      if (String(url).endsWith('/speech')) {
+        if (avatarCase) {
+          return Promise.resolve(new Response(new Uint8Array([1, 2, 3, 4]), {
+            headers: { 'Content-Type': 'audio/mpeg' },
+          }))
+        }
+        const speechErrorCase = scenario.startsWith('speech-error-')
+        return Promise.resolve({
+          ok: !speechErrorCase,
+          status: speechErrorCase ? 502 : 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: () => {
+            if (scenario === 'speech-body-abort' || scenario === 'speech-error-body-abort') {
+              pendingBodyEntered()
+              return new Promise((_resolve, reject) => {
+                init.signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')), { once: true })
+              })
+            }
+            if (scenario === 'speech-null-json' || scenario === 'speech-error-null') return Promise.resolve(null)
+            if (scenario === 'speech-error-blank-detail') return Promise.resolve({ detail: '   ' })
+            return Promise.reject(new SyntaxError('Unexpected end of JSON input'))
+          },
+        })
+      }
+      if (String(url).endsWith('/avatar/token')) {
+        return Promise.resolve({
+          ok: scenario !== 'avatar-html-502',
+          status: scenario === 'avatar-html-502' ? 502 : 200,
+          json: () => {
+            if (scenario === 'avatar-body-abort') {
+              pendingBodyEntered()
+              return new Promise((_resolve, reject) => {
+                init.signal.addEventListener('abort', () => reject(new DOMException('Cancelled', 'AbortError')), { once: true })
+              })
+            }
+            if (scenario === 'avatar-empty-array-200') return Promise.resolve([])
+            return Promise.reject(new SyntaxError("Unexpected token '<', \"<html>gateway</html>\" is not valid JSON"))
+          },
+        })
+      }
+      return json({ ...answer(), speechCandidate: { available: true, token: 'c'.repeat(43) } })
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+    if (avatarCase) {
+      const lipToggle = screen.getByLabelText('允许将核对后朗读的语音发送给第三方数字人口型服务')
+      await waitFor(() => expect(lipToggle.disabled).toBe(false))
+      fireEvent.click(lipToggle)
+    }
+    await send('测试语音网关异常')
+    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    fireEvent.change(draft, { target: { value: '保留输入框草稿' } })
+    fireEvent.click(screen.getByLabelText('我已核对本条回答，同意发送给语音服务私下朗读。'))
+    fireEvent.click(screen.getByRole('button', { name: '朗读本条回答' }))
+
+    if (expectedAlert === null) {
+      await bodyStarted
+      fireEvent.click(screen.getByRole('button', { name: '取消语音' }))
+      await act(async () => {})
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByText('语音空闲')).toBeTruthy()
+    } else {
+      const alert = await screen.findByRole('alert', {}, { timeout: 5000 })
+      expect(alert.textContent).toBe(expectedAlert)
+      expect(alert.textContent).not.toMatch(/Unexpected|JSON|Cannot read|Avatar requires/i)
+    }
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(draft.value).toBe('保留输入框草稿')
+  })
+
+  it.each([
+    ['html-502', 502, () => Promise.reject(new SyntaxError("Unexpected token '<'")), '小迪暂时无法回应，请稍后重试。'],
+    ['null-502', 502, async () => null, '小迪暂时无法回应，请稍后重试。'],
+    ['blank-detail-503', 503, async () => ({ detail: '   ' }), '小迪暂时无法回应，请稍后重试。'],
+    ['null-200', 200, async () => null, '未收到有效的小迪回答，请稍后重试。'],
+    ['array-200', 200, async () => [], '未收到有效的小迪回答，请稍后重试。'],
+    ['body-abort-200', 200, null, '已停止本次回答。'],
+  ])('guards chat turns against malformed gateway responses and keeps retry visible (%s, %i)', async (label, status, readJson, expectedAlert) => {
+    await start()
+    let calls = 0
+    let bodyEntered
+    const waitingBody = new Promise((resolve) => { bodyEntered = resolve })
+    fetchMock.mockImplementation((url, init) => {
+      if (String(url).endsWith('/agent/chat')) {
+        calls += 1
+        if (calls === 1) {
+          return Promise.resolve({
+            ok: status < 400,
+            status,
+            json: readJson || (() => {
+              bodyEntered()
+              return new Promise((_resolve, reject) => {
+                init.signal.addEventListener('abort', () => reject(new DOMException('Stopped', 'AbortError')), { once: true })
+              })
+            }),
+          })
+        }
+        return json(answer('重试后恢复正常回答。'))
+      }
+      return json({ jdtConfigured: true })
+    })
+    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '测试聊天网关异常' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    if (label === 'body-abort-200') {
+      await waitingBody
+      fireEvent.click(screen.getByRole('button', { name: '停止回答' }))
+    }
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain(expectedAlert)
+    expect(alert.textContent).not.toMatch(/Unexpected|JSON|Cannot read/i)
+    const retryBtn = screen.getByRole('button', { name: '重试这条消息' })
+    expect(retryBtn.disabled).toBe(false)
+    fireEvent.click(retryBtn)
+    await screen.findByText('重试后恢复正常回答。')
+  })
 })

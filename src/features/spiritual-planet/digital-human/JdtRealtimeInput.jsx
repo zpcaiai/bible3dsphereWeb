@@ -79,10 +79,21 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
         method:'POST', signal:controller.signal, headers:bearerHeaders(getToken(), {'Content-Type':'application/json'}),
         body:JSON.stringify({audioConsent:true}), cache:'no-store',
       }))
-      const data = await response.json()
+      const data = await response.json().catch((caught) => {
+        if (controller.signal.aborted || caught?.name === 'AbortError') throw caught
+        return null
+      })
       if (controller.signal.aborted || !allowed()) return
-      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'LiveKit unavailable')
-      if (typeof data.token !== 'string' || typeof data.url !== 'string' || !data.url.startsWith('wss://')) throw new Error('Invalid realtime token response')
+      const unavailableMessage = en
+        ? 'Realtime input is unavailable; use recorded input.'
+        : '实时语音暂不可用，可使用录音转写。'
+      const invalidTokenMessage = en
+        ? 'Invalid realtime token response; use recorded input.'
+        : '实时语音响应无效，可使用录音转写。'
+      if (!response.ok) throw new Error(typeof data?.detail === 'string' && data.detail.trim() ? data.detail : unavailableMessage)
+      if (typeof data?.token !== 'string' || !data.token.trim() || typeof data.url !== 'string' || !data.url.startsWith('wss://')) {
+        throw new Error(invalidTokenMessage)
+      }
       const connection = new LiveKitRealtimeSession({
         continuousTranscription: true,
         onStateChange: (next) => {
