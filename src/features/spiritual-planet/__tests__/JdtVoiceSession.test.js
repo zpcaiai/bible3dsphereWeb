@@ -511,3 +511,168 @@ it('delegates the same decoded audio once and blocks late presenter states after
   report('SPEAKING'); finish(); await pending
   expect(states.at(-1)).toBe('IDLE'); expect(session.presenter).toBeNull(); session.dispose()
 })
+
+it.each([
+  ['bearer', 'fixture-jwt-token', 'en', 'Bearer fixture-jwt-token'],
+  ['cookie', 'cookie-session', 'zh', undefined],
+])('forwards %s credentials to /speech/transcribe and rejects non-string transcripts', async (_kind, token, uiLang, expectedAuth) => {
+  const microphoneStop = vi.fn()
+  let upload
+  class Context {
+    async resume() {}
+    async close() {}
+    createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() } }
+    createAnalyser() { return { disconnect: vi.fn() } }
+  }
+  class Recorder {
+    static isTypeSupported() { return true }
+    mimeType = 'audio/webm;codecs=opus'
+    start() { this.state = 'recording' }
+    stop() {
+      this.state = 'inactive'
+      this.ondataavailable?.({ data: new Blob(['recording-fixture'], { type: this.mimeType }) })
+      upload = this.onstop?.()
+    }
+  }
+  vi.stubGlobal('AudioContext', Context)
+  vi.stubGlobal('MediaRecorder', Recorder)
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: microphoneStop }] }) } })
+  const fetch = vi.fn(async () => ({
+    ok: false,
+    status: 502,
+    headers: new Headers({ 'content-type': 'text/html' }),
+    json: async () => { throw new SyntaxError('Unexpected token <') },
+  }))
+  vi.stubGlobal('fetch', fetch)
+  const onCaptureError = vi.fn()
+  const onTranscript = vi.fn()
+  const session = new JdtVoiceSession({
+    onTranscript,
+    onCaptureError,
+    getAuthToken: () => token,
+    getUiLang: () => uiLang,
+  })
+  try {
+    await session.startCapture({ consent: true })
+    session.stopCapture()
+    await upload
+    expect(fetch).toHaveBeenCalledOnce()
+    const [, init] = fetch.mock.calls[0]
+    expect(init.headers?.Authorization).toBe(expectedAuth)
+    expect(init.credentials).toBe('same-origin')
+    expect(onCaptureError).toHaveBeenCalledWith(expect.objectContaining({
+      message: uiLang === 'en'
+        ? 'Speech transcription failed. Please try again or continue in text.'
+        : '语音识别失败，请检查网络连接',
+    }))
+    expect(onTranscript).not.toHaveBeenCalled()
+  } finally {
+    session.dispose()
+  }
+
+  const nonStringErrors = []
+  const customSession = new JdtVoiceSession({
+    onTranscript,
+    onCaptureError: (err) => nonStringErrors.push(err.message),
+    getUiLang: () => uiLang,
+    transcribe: async () => ({ transcript: { unexpected: true } }),
+  })
+  try {
+    await customSession.startCapture({ consent: true })
+    customSession.stopCapture()
+    await upload
+    expect(onTranscript).not.toHaveBeenCalled()
+    expect(nonStringErrors).toEqual([
+      uiLang === 'en'
+        ? 'No clear speech was detected. Try again or continue in text.'
+        : '未识别到清晰语音，请重试或使用文字。',
+    ])
+  } finally {
+    customSession.dispose()
+  }
+})
+
+it.each(['zh', 'en'])('localizes capture guard and recorder errors (%s)', async (uiLang) => {
+  const english = uiLang === 'en'
+  vi.stubGlobal('AudioContext', undefined)
+  vi.stubGlobal('webkitAudioContext', undefined)
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('MediaRecorder', class { static isTypeSupported() { return true } })
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn() } })
+
+  const noAudioCtx = new JdtVoiceSession({ getUiLang: () => uiLang })
+  await expect(noAudioCtx.startCapture({ consent: false })).rejects.toThrow(
+    english ? 'Please consent to recording and transcription upload first.' : '请先同意录音上传转写。',
+  )
+  await expect(noAudioCtx.startCapture({ consent: true })).rejects.toThrow(
+    english
+      ? 'Audio analysis is unavailable in this browser; continue in text or try another browser.'
+      : '浏览器不支持音频分析，请使用文字或更换浏览器。',
+  )
+  noAudioCtx.dispose()
+  await expect(noAudioCtx.startCapture({ consent: true })).rejects.toThrow(
+    english ? 'Voice session is closed.' : '语音会话已关闭。',
+  )
+
+  vi.stubGlobal('isSecureContext', false)
+  const insecure = new JdtVoiceSession({ getUiLang: () => uiLang })
+  await expect(insecure.startCapture({ consent: true })).rejects.toThrow(
+    english
+      ? 'HTTPS and a browser with audio recording are required; you can continue in text.'
+      : '需要 HTTPS 和支持录音的浏览器；可以继续文字对话。',
+  )
+  insecure.dispose()
+
+  let activeRecorder
+  class Context {
+    async resume() {}
+    async close() {}
+    createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() } }
+    createAnalyser() { return { disconnect: vi.fn() } }
+  }
+  class Recorder {
+    constructor() { activeRecorder = this }
+    static isTypeSupported() { return true }
+    mimeType = 'audio/webm'
+    start() { this.state = 'recording' }
+    stop() { this.state = 'inactive' }
+  }
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('AudioContext', Context)
+  vi.stubGlobal('MediaRecorder', Recorder)
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: vi.fn() }] }) } })
+
+  const errors = []
+  const session = new JdtVoiceSession({
+    getUiLang: () => uiLang,
+    onCaptureError: (err) => errors.push(err.message),
+  })
+  try {
+    await session.startCapture({ consent: true })
+    activeRecorder.ondataavailable({ data: { size: 10 * 1024 * 1024 + 1 } })
+    expect(errors.at(-1)).toBe(
+      english ? 'Recording exceeds 10MB. Shorten it and try again.' : '录音超过 10MB，请缩短后重试。',
+    )
+
+    await session.startCapture({ consent: true })
+    activeRecorder.onerror()
+    expect(errors.at(-1)).toBe(
+      english ? 'Recording failed. Continue in text or try again.' : '录音失败，请使用文字或重试。',
+    )
+
+    await session.startCapture({ consent: true })
+    const emptyRecorder = activeRecorder
+    session.stopCapture()
+    await emptyRecorder.onstop()
+    expect(errors.at(-1)).toBe(
+      english ? 'No valid recording was captured.' : '没有采集到有效录音。',
+    )
+  } finally {
+    session.dispose()
+  }
+})

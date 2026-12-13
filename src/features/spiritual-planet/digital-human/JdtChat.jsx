@@ -310,6 +310,8 @@ function JdtConversation({ user, onOpenSafety }) {
   const privacyId = useId()
   const signedIn = Boolean(user?.id || user?.email)
 
+  const langRef = useRef(lang)
+  langRef.current = lang
   const avatarMoodRef = useRef('IDLE')
   avatarMoodRef.current = avatarMood
   expressionRef.current = { ...avatarFrame, mood: avatarMood }
@@ -456,6 +458,7 @@ function JdtConversation({ user, onOpenSafety }) {
 
   function voiceSession() {
     if (!voice.current) voice.current = new JdtVoiceSession({ onState: setVoiceState, onCaptureState: setCaptureState,
+      getUiLang: () => langRef.current,
       onTranscript: (text) => setInput((draft) => {
         const separator = draft && !/\s$/u.test(draft) ? '\n' : ''
         const remaining = DRAFT_LIMIT - draft.length - separator.length
@@ -737,11 +740,13 @@ function JdtConversation({ user, onOpenSafety }) {
   }
 
   async function send(retry = null) {
-    if (requestRef.current || !signedIn || !consent || configured !== true) return
+    if (requestRef.current || captureBusy || !signedIn || !consent || configured !== true) return
     const text = retry?.text || input.trim()
     if (!text || text.length > DRAFT_LIMIT) return
     stopBubbleTts()
     voice.current?.reset()
+    realtimeInput.current.disconnect?.()
+    if (!retry) setVoiceRevision((value) => value + 1)
     setCaptureError(''); setPlaybackError('')
     const history = retry?.history || messages.filter((m) => !m.failed).map(({ role, content }) => ({ role, content }))
     // Keep the preceding assistant/user pair boundaries and append this user turn.
@@ -864,7 +869,7 @@ function JdtConversation({ user, onOpenSafety }) {
       <div className="jdt-controls">
         {!signedIn && <p role="status">{c.login}</p>}
         {(configured === false || metaError) && <div className="jdt-notice" role="alert"><span>{metaError ? c.metaError : c.unavailable}</span><button type="button" onClick={() => setAttempt((v) => v + 1)}>{c.reload}</button></div>}
-        {chatError && <div className="jdt-notice" role="alert"><span>{chatError}</span>{failedTurn && <button type="button" disabled={busy || !consent} onClick={() => send(failedTurn)}>{c.retry}</button>}</div>}
+        {chatError && <div className="jdt-notice" role="alert"><span>{chatError}</span>{failedTurn && <button type="button" disabled={busy || captureBusy || !consent} onClick={() => send(failedTurn)}>{c.retry}</button>}</div>}
         {playbackError && <div className="jdt-notice" role="alert">{playbackError}</div>}
         <p id={privacyId} className="jdt-privacy">{c.privacy}</p>
         <label className="jdt-consent" htmlFor={consentId}><input id={consentId} type="checkbox" checked={consent} onChange={(e) => { setConsent(e.target.checked); if (!e.target.checked) clearConversation() }} />{c.consent}</label>
@@ -900,7 +905,7 @@ function JdtConversation({ user, onOpenSafety }) {
             onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); void send() }
             }} />
-          <button type="submit" disabled={!signedIn || !consent || configured !== true || busy || !input.trim()}>{c.send} ↑</button>
+          <button type="submit" disabled={!signedIn || !consent || configured !== true || busy || captureBusy || !input.trim()}>{c.send} ↑</button>
         </form>
         <div className="jdt-input-help"><span>{c.help}</span><span>{input.length}/{DRAFT_LIMIT}</span></div>
       </div>

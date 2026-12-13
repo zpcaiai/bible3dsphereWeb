@@ -1,4 +1,5 @@
 import { transcribeAudioBlob } from '../../../api'
+import { getToken } from '../../../auth'
 import { getRuntimeLang } from '../../../i18n/runtime'
 import { cueAt, validateSpeechTiming } from './JdtSpeechTiming'
 
@@ -34,16 +35,25 @@ export class SpeechActivity {
 
 export class JdtVoiceSession {
   constructor({ onState = () => {}, onCaptureState = null, onTranscript = () => {}, onInterrupt = () => {},
-    onError = () => {}, onCaptureError = onError, onMouth = () => {}, onCue = () => {}, transcribe = transcribeAudioBlob } = {}) {
-    Object.assign(this, { onState, onCaptureState, onTranscript, onInterrupt, onError, onCaptureError, onMouth, onCue, transcribe })
+    onError = () => {}, onCaptureError = onError, onMouth = () => {}, onCue = () => {},
+    transcribe = transcribeAudioBlob, getAuthToken = getToken, getUiLang = null } = {}) {
+    Object.assign(this, { onState, onCaptureState, onTranscript, onInterrupt, onError, onCaptureError, onMouth, onCue, transcribe, getAuthToken, getUiLang })
     this.captureRevision = 0; this.playRevision = 0; this.disposed = false
     this.pendingMicrophone = null
     this.activity = new SpeechActivity()
   }
 
+  isEnglish() {
+    return (this.getUiLang ? this.getUiLang() : 'zh') === 'en'
+  }
+
   context() {
     const Context = globalThis.AudioContext || globalThis.webkitAudioContext
-    if (!Context) throw new Error('浏览器不支持音频分析，请使用文字或更换浏览器。')
+    if (!Context) {
+      throw new Error(this.isEnglish()
+        ? 'Audio analysis is unavailable in this browser; continue in text or try another browser.'
+        : '浏览器不支持音频分析，请使用文字或更换浏览器。')
+    }
     this.audioContext ??= new Context()
     return this.audioContext
   }
@@ -58,10 +68,18 @@ export class JdtVoiceSession {
   }
 
   async startCapture({ consent = false, autoStop = true, beforeMicrophone } = {}) {
-    if (!consent) throw new Error('请先同意录音上传转写。')
-    if (this.disposed) throw new Error('语音会话已关闭。')
+    if (!consent) {
+      throw new Error(this.isEnglish()
+        ? 'Please consent to recording and transcription upload first.'
+        : '请先同意录音上传转写。')
+    }
+    if (this.disposed) {
+      throw new Error(this.isEnglish() ? 'Voice session is closed.' : '语音会话已关闭。')
+    }
     if (!globalThis.isSecureContext || !navigator.mediaDevices?.getUserMedia || !globalThis.MediaRecorder) {
-      throw new Error('需要 HTTPS 和支持录音的浏览器；可以继续文字对话。')
+      throw new Error(this.isEnglish()
+        ? 'HTTPS and a browser with audio recording are required; you can continue in text.'
+        : '需要 HTTPS 和支持录音的浏览器；可以继续文字对话。')
     }
     this.cancelCapture()
     const revision = ++this.captureRevision
@@ -115,10 +133,17 @@ export class JdtVoiceSession {
       recorder.ondataavailable = ({ data }) => {
         if (revision !== this.captureRevision) return
         bytes += data.size
-        if (bytes > 10 * 1024 * 1024) { this.failCapture(new Error('录音超过 10MB，请缩短后重试。')); return }
+        if (bytes > 10 * 1024 * 1024) {
+          this.failCapture(new Error(this.isEnglish()
+            ? 'Recording exceeds 10MB. Shorten it and try again.'
+            : '录音超过 10MB，请缩短后重试。'))
+          return
+        }
         if (data.size) chunks.push(data)
       }
-      recorder.onerror = () => this.failCapture(new Error('录音失败，请使用文字或重试。'))
+      recorder.onerror = () => this.failCapture(new Error(this.isEnglish()
+        ? 'Recording failed. Continue in text or try again.'
+        : '录音失败，请使用文字或重试。'))
       recorder.onstop = async () => {
         recorder.ondataavailable = null; recorder.onerror = null; recorder.onstop = null
         if (this.recorder !== recorder || revision !== this.captureRevision || this.disposed) return
@@ -132,14 +157,30 @@ export class JdtVoiceSession {
         this.recorder = null
         this.releaseMic()
         const blob = new Blob(chunks, { type: recorder.mimeType || type || 'audio/webm' })
-        if (!blob.size) { this.failCapture(new Error('没有采集到有效录音。')); return }
+        if (!blob.size) {
+          this.failCapture(new Error(this.isEnglish()
+            ? 'No valid recording was captured.'
+            : '没有采集到有效录音。'))
+          return
+        }
         const controller = new AbortController(); this.transcription = controller
         this.reportCaptureState('TRANSCRIBING')
         try {
-          const result = await this.transcribe(blob, { signal: controller.signal, contentType: blob.type })
+          const token = this.getAuthToken?.()
+          const english = this.isEnglish()
+          const result = await this.transcribe(blob, {
+            signal: controller.signal,
+            contentType: blob.type,
+            ...(token ? { token } : {}),
+            ...(english ? { uiLang: 'en' } : {}),
+          })
           if (controller.signal.aborted || revision !== this.captureRevision || this.disposed) return
-          const text = String(result?.transcript || '').trim()
-          if (!text) throw new Error('未识别到清晰语音，请重试或使用文字。')
+          const text = typeof result?.transcript === 'string' ? result.transcript.trim() : ''
+          if (!text) {
+            throw new Error(english
+              ? 'No clear speech was detected. Try again or continue in text.'
+              : '未识别到清晰语音，请重试或使用文字。')
+          }
           this.reportCaptureState('IDLE'); this.onTranscript(text)
         } catch (error) {
           if (!controller.signal.aborted && revision === this.captureRevision) this.failCapture(error)
