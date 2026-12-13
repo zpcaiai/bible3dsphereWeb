@@ -37,7 +37,7 @@ function TrackCard({ track, onOpen }) {
       <span>{track.batchIds.map((id) => `B${id}`).join(' · ')}</span>
       <h3>{i18nT(track.title)}</h3>
       <p>{i18nT(track.summary)}</p>
-      <button type="button" onClick={() => onOpen(track)} aria-label={`${i18nT('查看课程轨道')}：${i18nT(track.title)}`}>
+      <button type="button" onClick={() => onOpen(track)} aria-label={`${i18nT('查看实施状态')} · ${i18nT('查看课程轨道')}：${i18nT(track.title)}`}>
         {i18nT('查看实施状态')} <span aria-hidden="true">›</span>
       </button>
     </article>
