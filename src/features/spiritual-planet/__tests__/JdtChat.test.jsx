@@ -1682,4 +1682,279 @@ describe('小迪 digital-human conversation', () => {
     }
     expect(draft.value).toBe('保留草稿')
   })
+
+  it.each([
+    ['bubble-audio', 'visibilitychange'],
+    ['bubble-startup', 'pagehide'],
+    ['bubble-synth', 'visibilitychange'],
+    ['reviewed-preparing', 'visibilitychange'],
+    ['reviewed-speaking', 'visibilitychange'],
+    ['reviewed-pending-mic', 'pagehide'],
+  ])('stops Xiaodi playback when the page leaves the foreground (%s, %s)', async (mode, hideEvent) => {
+    const { webcrypto } = await import('node:crypto')
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    await start()
+    const replyText = '好呀'
+    const audioBytes = new Uint8Array(96).fill(7)
+    const audioDigest = Array.from(
+      new Uint8Array(await webcrypto.subtle.digest('SHA-256', audioBytes)),
+      (byte) => byte.toString(16).padStart(2, '0'),
+    ).join('')
+    const audioBase64 = Buffer.from(audioBytes).toString('base64')
+    const retiredTrack = { stop: vi.fn() }
+    let grantMic
+    const pendingMic = new Promise((resolve) => {
+      grantMic = () => resolve({ getTracks: () => [retiredTrack] })
+    })
+    const capture = vi.fn(() => pendingMic)
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: capture } })
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('crypto', webcrypto)
+    let frame = null
+    vi.stubGlobal('requestAnimationFrame', (cb) => { frame = cb; return 1 })
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+
+    let bufferSource = null
+    vi.stubGlobal('AudioContext', class {
+      currentTime = 0.05
+      async resume() {}
+      async close() {}
+      async decodeAudioData() { return { duration: 1 } }
+      createBufferSource() {
+        bufferSource = { start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn() }
+        return bufferSource
+      }
+      createAnalyser() {
+        return {
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          getFloatTimeDomainData(values) { values.fill(0.12) },
+        }
+      }
+    })
+    vi.stubGlobal('MediaRecorder', class {
+      static isTypeSupported() { return true }
+      start() { this.state = 'recording' }
+      stop() { this.state = 'inactive' }
+    })
+
+    let mediaEl = null
+    const mediaPlay = vi.fn(async () => {})
+    const mediaPause = vi.fn()
+    const revokeUrl = vi.fn()
+    vi.stubGlobal('Audio', class {
+      constructor(src) {
+        this.src = src
+        this.currentTime = 0.1
+        this.duration = 2
+        this.readyState = 4
+        this.paused = false
+        mediaEl = this
+      }
+      play = mediaPlay
+      pause = mediaPause
+    })
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:background-playback'
+      static revokeObjectURL = revokeUrl
+    })
+
+    let activeUtterance = null
+    const synthSpeak = vi.fn((u) => { activeUtterance = u })
+    const synthCancel = vi.fn()
+    vi.stubGlobal('SpeechSynthesisUtterance', class {
+      constructor(text) { this.text = text }
+    })
+    vi.stubGlobal('speechSynthesis', {
+      speak: synthSpeak,
+      cancel: synthCancel,
+      getVoices: () => [],
+    })
+
+    let finishTts, ttsSignal
+    const tts = vi.fn((init) => {
+      ttsSignal = init?.signal
+      if (mode === 'bubble-startup') {
+        return new Promise((resolve) => {
+          finishTts = () => resolve({ ok: true, blob: async () => new Blob(['voice'], { type: 'audio/mpeg' }) })
+        })
+      }
+      if (mode === 'bubble-synth') return json({ detail: 'TTS_UNAVAILABLE' }, 503)
+      return Promise.resolve({ ok: true, blob: async () => new Blob(['voice'], { type: 'audio/mpeg' }) })
+    })
+    let finishSpeech, speechSignal
+    const speechPayload = () => ({
+      ok: true,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({
+        contentType: 'audio/mpeg',
+        audioBase64,
+        audioSha256: audioDigest,
+        originalTiming: {
+          kind: 'PROVIDER_CHARACTER_ALIGNMENT',
+          phonemeVisemes: false,
+          normalization: 'PROVIDER_ORIGINAL',
+          characters: ['好', '呀'],
+          starts: [0, 0.2],
+          ends: [0.2, 0.5],
+        },
+      }),
+    })
+    const speech = vi.fn((init) => {
+      speechSignal = init?.signal
+      if (mode === 'reviewed-preparing') {
+        return new Promise((resolve) => {
+          finishSpeech = () => resolve(speechPayload())
+        })
+      }
+      return Promise.resolve(speechPayload())
+    })
+
+    const reviewed = mode.startsWith('reviewed-')
+    fetchMock.mockImplementation((url, init) => {
+      if (String(url).endsWith('/tts')) return tts(init)
+      if (String(url).endsWith('/speech')) return speech(init)
+      if (String(url).endsWith('/memory')) return json({ enabled: false, items: [] })
+      if (String(url).endsWith('/runtime')) return json({ voice: { configured: true } })
+      if (reviewed) {
+        return json({ ...answer(replyText), speechCandidate: { available: true, token: 'b'.repeat(43) } })
+      }
+      return json(answer(replyText))
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+    if (mode === 'reviewed-pending-mic') {
+      fireEvent.click(screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。'))
+    }
+    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    fireEvent.change(draft, { target: { value: '朗读测试' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    await screen.findByText(replyText)
+    fireEvent.change(draft, { target: { value: '切后台保留草稿' } })
+
+    const article = screen.getByText(replyText).closest('article')
+    const bubbleButton = () => article.querySelector('.jdt-bubble-tts')
+    const reviewedButton = () => screen.queryByRole('button', { name: '朗读本条回答' })
+    const avatar = document.querySelector('.jdt-avatar')
+
+    if (mode === 'reviewed-pending-mic') {
+      fireEvent.click(screen.getByRole('button', { name: '开始录音／监听打断' }))
+      await waitFor(() => expect(capture).toHaveBeenCalledOnce())
+      fireEvent.click(screen.getByRole('button', { name: '取消语音' }))
+    }
+
+    if (reviewed) {
+      fireEvent.click(screen.getByLabelText('我已核对本条回答，同意发送给语音服务私下朗读。'))
+      fireEvent.click(reviewedButton())
+      if (mode === 'reviewed-speaking') {
+        await waitFor(() => expect(bufferSource?.start).toHaveBeenCalledOnce())
+        act(() => frame?.(16))
+        expect(screen.getByLabelText('音频逐字对齐文本')).toBeTruthy()
+        expect(screen.getByText('正在朗读')).toBeTruthy()
+      } else if (mode === 'reviewed-preparing') {
+        await waitFor(() => expect(speech).toHaveBeenCalledOnce())
+        expect(speechSignal.aborted).toBe(false)
+        expect(screen.getByText('正在生成语音')).toBeTruthy()
+      } else {
+        await act(async () => {})
+        expect(speech).not.toHaveBeenCalled()
+      }
+    } else {
+      fireEvent.click(bubbleButton())
+      if (mode === 'bubble-audio') {
+        await waitFor(() => expect(mediaPlay).toHaveBeenCalledOnce())
+        expect(bubbleButton().getAttribute('aria-pressed')).toBe('true')
+      } else if (mode === 'bubble-startup') {
+        await waitFor(() => expect(tts).toHaveBeenCalledOnce())
+        expect(ttsSignal.aborted).toBe(false)
+      } else {
+        await waitFor(() => expect(synthSpeak).toHaveBeenCalledOnce())
+        expect(avatar.dataset.speaking).toBe('true')
+      }
+    }
+
+    const triggerHide = () => {
+      if (hideEvent === 'pagehide') {
+        fireEvent(window, new Event('pagehide'))
+      } else {
+        visibility.mockReturnValue('hidden')
+        fireEvent(document, new Event('visibilitychange'))
+      }
+    }
+    const triggerShow = () => {
+      visibility.mockReturnValue('visible')
+      if (hideEvent === 'pagehide') {
+        fireEvent(window, new Event('pageshow'))
+      } else {
+        fireEvent(document, new Event('visibilitychange'))
+      }
+    }
+
+    synthCancel.mockClear()
+    triggerHide()
+
+    expect(bubbleButton().disabled).toBe(true)
+    expect(bubbleButton().getAttribute('aria-pressed')).toBe('false')
+    expect(avatar.dataset.speaking).toBe('false')
+    expect(avatar.dataset.viseme).toBe('REST')
+    expect(screen.getByText('语音空闲')).toBeTruthy()
+
+    if (mode === 'bubble-audio') {
+      expect(mediaPause).toHaveBeenCalledOnce()
+      expect(mediaEl.src).toBe('')
+      expect(revokeUrl).toHaveBeenCalledWith('blob:background-playback')
+      expect(synthSpeak).not.toHaveBeenCalled()
+    } else if (mode === 'bubble-startup') {
+      expect(ttsSignal.aborted).toBe(true)
+      await act(async () => { finishTts() })
+      expect(mediaPlay).not.toHaveBeenCalled()
+      expect(synthSpeak).not.toHaveBeenCalled()
+    } else if (mode === 'bubble-synth') {
+      expect(synthCancel).toHaveBeenCalledOnce()
+      act(() => {
+        activeUtterance.onerror?.({ error: 'interrupted' })
+        activeUtterance.onend?.()
+      })
+    } else if (mode === 'reviewed-preparing') {
+      expect(speechSignal.aborted).toBe(true)
+      await act(async () => { finishSpeech() })
+      expect(bufferSource).toBeNull()
+    } else if (mode === 'reviewed-speaking') {
+      expect(bufferSource.stop).toHaveBeenCalledOnce()
+      expect(bufferSource.disconnect).toHaveBeenCalledOnce()
+      expect(screen.queryByLabelText('音频逐字对齐文本')).toBeNull()
+    } else if (mode === 'reviewed-pending-mic') {
+      expect(reviewedButton().disabled).toBe(true)
+      await act(async () => { grantMic() })
+      expect(retiredTrack.stop).toHaveBeenCalledOnce()
+      expect(speech).not.toHaveBeenCalled()
+      expect(bufferSource).toBeNull()
+    }
+
+    const ttsCallsWhileHidden = tts.mock.calls.length
+    const speechCallsWhileHidden = speech.mock.calls.length
+    bubbleButton().disabled = false
+    fireEvent.click(bubbleButton())
+    bubbleButton().disabled = true
+    if (reviewedButton()) {
+      reviewedButton().disabled = false
+      fireEvent.click(reviewedButton())
+      reviewedButton().disabled = true
+    }
+    await act(async () => {})
+    expect(tts).toHaveBeenCalledTimes(ttsCallsWhileHidden)
+    expect(speech).toHaveBeenCalledTimes(speechCallsWhileHidden)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(draft.value).toBe('切后台保留草稿')
+
+    triggerShow()
+    expect(bubbleButton().disabled).toBe(false)
+    if (mode === 'reviewed-pending-mic') {
+      expect(reviewedButton().disabled).toBe(false)
+      fireEvent.click(reviewedButton())
+      await waitFor(() => expect(bufferSource?.start).toHaveBeenCalledOnce())
+      expect(speech).toHaveBeenCalledOnce()
+      act(() => { bufferSource.onended?.() })
+    }
+  })
 })

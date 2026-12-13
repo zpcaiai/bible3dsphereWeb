@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { API_BASE, authFetchInit, bearerHeaders } from '../../../api'
 import { getToken } from '../../../auth'
 import { useLang } from '../../../i18n/LanguageContext'
@@ -310,14 +310,16 @@ function JdtConversation({ user, onOpenSafety }) {
   const privacyId = useId()
   const signedIn = Boolean(user?.id || user?.email)
 
+  const avatarMoodRef = useRef('IDLE')
+  avatarMoodRef.current = avatarMood
   expressionRef.current = { ...avatarFrame, mood: avatarMood }
 
-  function updateAvatarExpression(nextFrame) {
+  const updateAvatarExpression = useCallback((nextFrame) => {
     const normalized = nextFrame || NEUTRAL_ANIMATION_FRAME
     mouth.current = normalized.speaking
       ? Math.max(normalized.jawOpen || 0, (normalized.lipRound || 0) * 0.45)
       : 0
-    expressionRef.current = { ...normalized, mood: normalized.speaking ? 'SPEAKING' : avatarMood }
+    expressionRef.current = { ...normalized, mood: normalized.speaking ? 'SPEAKING' : avatarMoodRef.current }
     setAvatarFrame((prev) => (
       prev.viseme === normalized.viseme
       && prev.jawOpen === normalized.jawOpen
@@ -330,9 +332,9 @@ function JdtConversation({ user, onOpenSafety }) {
         ? prev
         : normalized
     ))
-  }
+  }, [])
 
-  function stopBubbleTts({ cancelSynth = true } = {}) {
+  const stopBubbleTts = useCallback(({ cancelSynth = true } = {}) => {
     bubbleGenRef.current += 1
     const active = bubbleTtsRef.current
     bubbleTtsRef.current = null
@@ -347,7 +349,7 @@ function JdtConversation({ user, onOpenSafety }) {
     }
     updateAvatarExpression(NEUTRAL_ANIMATION_FRAME)
     setBubbleReadingIndex(null)
-  }
+  }, [updateAvatarExpression])
 
   useEffect(() => {
     if (!signedIn) return undefined
@@ -384,23 +386,25 @@ function JdtConversation({ user, onOpenSafety }) {
   useEffect(() => { endRef.current?.scrollIntoView?.({ block: 'nearest' }) }, [messages, busy])
 
   useEffect(() => {
-    function syncMicrophoneVisibility(event) {
+    function syncPageVisibility(event) {
       const hidden = event.type === 'pagehide' || document.visibilityState === 'hidden'
       setPageHidden(hidden)
       if (!hidden) return
-      voice.current?.cancelCapture()
+      stopBubbleTts()
+      voice.current?.reset()
       setCaptureState('IDLE')
+      setVoiceState('IDLE')
       realtimeInput.current.disconnect?.()
     }
-    document.addEventListener('visibilitychange', syncMicrophoneVisibility)
-    window.addEventListener('pagehide', syncMicrophoneVisibility)
-    window.addEventListener('pageshow', syncMicrophoneVisibility)
+    document.addEventListener('visibilitychange', syncPageVisibility)
+    window.addEventListener('pagehide', syncPageVisibility)
+    window.addEventListener('pageshow', syncPageVisibility)
     return () => {
-      document.removeEventListener('visibilitychange', syncMicrophoneVisibility)
-      window.removeEventListener('pagehide', syncMicrophoneVisibility)
-      window.removeEventListener('pageshow', syncMicrophoneVisibility)
+      document.removeEventListener('visibilitychange', syncPageVisibility)
+      window.removeEventListener('pagehide', syncPageVisibility)
+      window.removeEventListener('pageshow', syncPageVisibility)
     }
-  }, [])
+  }, [stopBubbleTts])
 
   function clearConversation() {
     abortPendingReply(requestRef)
@@ -463,7 +467,7 @@ function JdtConversation({ user, onOpenSafety }) {
       onError: (caught) => setPlaybackError(caught.message),
       onMouth: (energy) => {
         mouth.current = energy
-        updateAvatarExpression(classifyCueViseme(cueRef.current?.character, energy))
+        updateAvatarExpression(energy > 0 ? classifyCueViseme(cueRef.current?.character, energy) : NEUTRAL_ANIMATION_FRAME)
       },
       onCue: (nextCue) => {
         cueRef.current = nextCue
@@ -520,7 +524,7 @@ function JdtConversation({ user, onOpenSafety }) {
     : '实时语音未断开，已暂停朗读。'
 
   async function toggleBubbleTts(message, index) {
-    if (busy || captureBusy || message?.failed || requiresIndependentSpeechReview(message)) return
+    if (pageHidden || busy || captureBusy || message?.failed || requiresIndependentSpeechReview(message)) return
     if (bubbleReadingIndex === index) {
       stopBubbleTts()
       return
@@ -663,7 +667,7 @@ function JdtConversation({ user, onOpenSafety }) {
   }
 
   async function speak(message, index) {
-    if (captureBusy || !message.playbackReviewed || !message.speechCandidate?.available) return
+    if (pageHidden || busy || captureBusy || !message.playbackReviewed || !message.speechCandidate?.available) return
     stopBubbleTts()
     setPlaybackError('')
     const candidate = message.speechCandidate
@@ -816,7 +820,7 @@ function JdtConversation({ user, onOpenSafety }) {
                   type="button"
                   className={`jdt-bubble-tts ${readingThis ? 'is-speaking' : ''}`}
                   aria-pressed={readingThis}
-                  disabled={busy || captureBusy}
+                  disabled={pageHidden || busy || captureBusy}
                   onClick={() => void toggleBubbleTts(m, index)}
                 >
                   {lang === 'en'
@@ -825,7 +829,7 @@ function JdtConversation({ user, onOpenSafety }) {
                 </button>
               </div>
             )}
-            {m.speechCandidate?.available && <div className="jdt-playback"><label><input type="checkbox" checked={m.playbackReviewed} onChange={(e) => setMessages((previous) => previous.map((message, i) => i === index ? { ...message, playbackReviewed:e.target.checked } : message))} />{lang === 'en' ? 'I reviewed this answer; send it to the voice provider for private playback.' : '我已核对本条回答，同意发送给语音服务私下朗读。'}</label><button type="button" disabled={!m.playbackReviewed || busy || captureBusy} onClick={() => void speak(m, index)}>{lang === 'en' ? 'Read this answer' : '朗读本条回答'}</button></div>}
+            {m.speechCandidate?.available && <div className="jdt-playback"><label><input type="checkbox" checked={m.playbackReviewed} onChange={(e) => setMessages((previous) => previous.map((message, i) => i === index ? { ...message, playbackReviewed:e.target.checked } : message))} />{lang === 'en' ? 'I reviewed this answer; send it to the voice provider for private playback.' : '我已核对本条回答，同意发送给语音服务私下朗读。'}</label><button type="button" disabled={pageHidden || !m.playbackReviewed || busy || captureBusy} onClick={() => void speak(m, index)}>{lang === 'en' ? 'Read this answer' : '朗读本条回答'}</button></div>}
             {reviewBlocked && <small>{lang === 'en' ? 'Speech awaits independent content review.' : '朗读需独立人工内容审核。'}</small>}
           </article>
         })}
