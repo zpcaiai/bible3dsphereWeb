@@ -503,10 +503,16 @@ function JdtConversation({ user, onOpenSafety }) {
     void voiceSession().startCapture({ consent: audioConsent, beforeMicrophone }).catch((caught) => setCaptureError(caught.message))
   }
 
-  function disconnectRealtimeForPlayback() {
+  function releaseInputsForPlayback() {
+    voice.current?.cancelCapture()
+    const pendingRecording = voice.current?.pendingMicrophone
     const realtime = realtimeInput.current
     const closing = realtime.disconnect?.() ?? realtime.closing
-    return closing?.then(() => true, () => false)
+    if (!pendingRecording && !closing) return null
+    return Promise.all([
+      pendingRecording,
+      closing?.then(() => true, () => false) ?? true,
+    ]).then(([, realtimeReleased]) => realtimeReleased)
   }
 
   const realtimePlaybackError = lang === 'en'
@@ -538,8 +544,8 @@ function JdtConversation({ user, onOpenSafety }) {
     bubbleTtsRef.current = session
     setBubbleReadingIndex(index)
 
-    // Retire the RTC microphone before any speaker output, including browser TTS.
-    const closing = disconnectRealtimeForPlayback()
+    // Retire any pending recording grant and RTC microphone before speaker output.
+    const closing = releaseInputsForPlayback()
     if (closing) {
       const released = await closing
       if (bubbleGenRef.current !== gen || controller.signal.aborted) return
@@ -661,7 +667,7 @@ function JdtConversation({ user, onOpenSafety }) {
     stopBubbleTts()
     setPlaybackError('')
     const candidate = message.speechCandidate
-    const closing = disconnectRealtimeForPlayback()
+    const closing = releaseInputsForPlayback()
     let player
     const host = lipHost.current, digest = lipRuntime?.voiceProfileSha256
     const presenter = lipEnabled && lipRuntime?.configured ? {
