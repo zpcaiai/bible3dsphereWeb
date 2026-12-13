@@ -484,3 +484,38 @@ it.each(['consent', 'blocked', 'revision'])('rejects late clauses after %s chang
   await act(async () => old.options.onFinalTranscript('旧房间的话'))
   expect(screen.getByLabelText('reviewed draft').value).toBe('保留草稿')
 })
+
+it.each([
+  ['zh', 502, async () => { throw new SyntaxError("Unexpected token '<', \"<html>502</html>\" is not valid JSON") }, '实时语音暂不可用，可使用录音转写。'],
+  ['en', 503, async () => ({ detail: '   ' }), 'Realtime input is unavailable; use recorded input.'],
+  ['zh', 200, async () => { throw new SyntaxError("Unexpected token '<', \"<!doctype html>\" is not valid JSON") }, '实时语音响应无效，可使用录音转写。'],
+  ['en', 200, async () => null, 'Invalid realtime token response; use recorded input.'],
+  ['zh', 200, async () => ({ token: '   ', url: 'wss://unused.example.test' }), '实时语音响应无效，可使用录音转写。'],
+])('guards realtime token startup against non-JSON gateway errors and malformed payloads (%s, %i)', async (lang, status, readJson, expectedAlert) => {
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: status < 400, status, json: readJson })))
+  render(<DraftHarness initialText="保留草稿" lang={lang} />)
+  const startLabel = lang === 'en' ? 'Start realtime input' : '开始实时转写'
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: startLabel })))
+  expect(sessions).toHaveLength(0)
+  expect(screen.getByRole('status').textContent).toBe('DISCONNECTED')
+  expect(screen.getByRole('alert').textContent).toBe(expectedAlert)
+  expect(screen.getByLabelText('reviewed draft').value).toBe('保留草稿')
+})
+
+it('preserves startup timeout semantics when the realtime token response body stalls after headers arrive', async () => {
+  vi.useFakeTimers()
+  vi.stubGlobal('fetch', vi.fn((_url, init) => Promise.resolve({
+    ok: true,
+    status: 200,
+    json: () => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')), { once: true })
+    }),
+  })))
+  render(<DraftHarness initialText="保留草稿" />)
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '开始实时转写' })))
+  await act(async () => vi.advanceTimersByTimeAsync(10_000))
+  expect(sessions).toHaveLength(0)
+  expect(screen.getByRole('status').textContent).toBe('DISCONNECTED')
+  expect(screen.getByRole('alert').textContent).toBe('实时语音超时，可使用录音转写。')
+  expect(screen.getByLabelText('reviewed draft').value).toBe('保留草稿')
+})

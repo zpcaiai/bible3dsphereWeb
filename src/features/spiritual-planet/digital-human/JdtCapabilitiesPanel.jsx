@@ -39,8 +39,14 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
         method, signal: controller.signal, cache: 'no-store', headers: bearerHeaders(getToken(), { 'Content-Type':'application/json' }),
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }))
-      const data = await response.json()
-      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : text('操作未完成', 'Action failed'))
+      const data = await response.json().catch((caught) => {
+        if (controller.signal.aborted || caught?.name === 'AbortError') throw caught
+        return null
+      })
+      if (!response.ok) throw new Error(typeof data?.detail === 'string' && data.detail.trim() ? data.detail : text('操作未完成', 'Action failed'))
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error(text('服务响应格式无效，请稍后重试。', 'Invalid service response; try again later.'))
+      }
       return data
     } finally { clearTimeout(timer); requests.current.delete(controller) }
   }, [text])
@@ -165,7 +171,15 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
     <fieldset disabled={pending}><legend>{text('只读工具', 'Read-only tools')}</legend>
       <select aria-label={text('工具', 'Tool')} value={tool} onChange={(e) => { setTool(e.target.value); setResult(null) }}><option value="calculator">{text('计算器', 'Calculator')}</option><option value="current_time">{text('当前时间', 'Current time')}</option></select>
       {tool === 'calculator' && <input aria-label={text('计算表达式', 'Arithmetic expression')} value={argument} maxLength={160} onChange={(e) => setArgument(e.target.value)} />}
-      <button type="button" disabled={tool === 'calculator' && !argument.trim()} onClick={() => void action(async () => { setResult(null); const data = await api('tools', 'POST', { tool, arguments: tool === 'calculator' ? { expression: argument } : { timezone:'Asia/Shanghai' } }); if (active.current) setResult(data.result) })}>{text('执行工具', 'Run tool')}</button>
+      <button type="button" disabled={tool === 'calculator' && !argument.trim()} onClick={() => void action(async () => {
+        setResult(null)
+        const data = await api('tools', 'POST', { tool, arguments: tool === 'calculator' ? { expression: argument } : { timezone:'Asia/Shanghai' } })
+        const validValue = (typeof data.result?.value === 'number' && Number.isFinite(data.result.value))
+          || (typeof data.result?.value === 'string' && data.result.value.trim().length > 0)
+        const validTime = typeof data.result?.time === 'string' && data.result.time.trim().length > 0
+        if (!validValue && !validTime) throw new Error(text('工具返回结果无效，请稍后重试。', 'Invalid tool result; try again later.'))
+        if (active.current) setResult(data.result)
+      })}>{text('执行工具', 'Run tool')}</button>
       {result && <output aria-label={text('工具结果', 'Tool result')}>{result.value ?? result.time}</output>}
     </fieldset>
   </details>
