@@ -2118,4 +2118,222 @@ describe('小迪 digital-human conversation', () => {
     fireEvent.click(retryBtn)
     await screen.findByText('重试后恢复正常回答。')
   })
+
+  it.each([
+    ['truncated-json-200', 'zh', null, { status: 200, type: 'application/json', jsonError: new SyntaxError('Unterminated string in JSON') }, '语音转写服务响应无效，请稍后重试。'],
+    ['html-200', 'zh', null, { status: 200, type: 'text/html', body: '<!doctype html>' }, '语音转写服务响应无效，请稍后重试。'],
+    ['fastapi-422', 'zh', null, { status: 422, type: 'application/json', body: { detail: [{ msg: '音频文件缺失' }] } }, '音频文件缺失'],
+    ['bearer-html-502-en', 'en', 'fixture-voice-bearer', { status: 502, type: 'text/html', jsonError: new SyntaxError('Unexpected token <') }, 'Speech transcription failed. Please try again or continue in text.'],
+  ])('guards Xiaodi recorded transcription responses and forwards bearer auth (%s)', async (_label, uiLang, bearer, failureFixture, expectedAlert) => {
+    const english = uiLang === 'en'
+    if (english) setRuntimeLang('en')
+    if (bearer) setToken(bearer)
+
+    const stopTrack = vi.fn()
+    class Context {
+      async resume() {}
+      async close() {}
+      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+      createAnalyser() { return { disconnect() {} } }
+    }
+    class Recorder {
+      static isTypeSupported() { return true }
+      mimeType = 'audio/webm;codecs=opus'
+      start() { this.state = 'recording' }
+      stop() {
+        this.state = 'inactive'
+        this.ondataavailable?.({ data: new Blob(['voice-sample'], { type: this.mimeType }) })
+        void this.onstop?.()
+      }
+    }
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('AudioContext', Context)
+    vi.stubGlobal('MediaRecorder', Recorder)
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: stopTrack }] }) } })
+
+    let transcribeCalls = 0
+    const transcribeHeaders = []
+    fetchMock.mockImplementation((url, init = {}) => {
+      const str = String(url)
+      if (str.endsWith('/memory')) return json({ enabled: false, items: [] })
+      if (str.endsWith('/runtime')) return json({})
+      if (str.endsWith('/speech/transcribe')) {
+        transcribeCalls += 1
+        transcribeHeaders.push(init.headers || {})
+        if (transcribeCalls === 1) {
+          return Promise.resolve({
+            ok: failureFixture.status < 400,
+            status: failureFixture.status,
+            headers: new Headers({ 'content-type': failureFixture.type }),
+            json: async () => {
+              if (failureFixture.jsonError) throw failureFixture.jsonError
+              return failureFixture.body
+            },
+          })
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ transcript: english ? 'recovered clause' : '恢复后的转写文本' }),
+        })
+      }
+      return json({ jdtConfigured: true })
+    })
+
+    render(<JdtChat user={USER} />)
+    await screen.findByText(english ? 'Text conversation' : '文字对话')
+    fireEvent.click(screen.getByRole('button', { name: english ? /Enable voice/ : /开启语音/ }))
+    fireEvent.click(screen.getByRole('button', { name: english ? 'Agree & enable voice' : '一键同意并启用语音' }))
+
+    const draft = screen.getByRole('textbox', { name: english ? 'Message to Xiaodi' : '发给小迪的消息' })
+    const initialDraft = english ? 'Keep existing draft' : '保留已有草稿'
+    fireEvent.change(draft, { target: { value: initialDraft } })
+
+    const startBtnName = english ? 'Start recording / listen to interrupt' : '开始录音／监听打断'
+    const finishBtnName = english ? 'Finish recording' : '结束录音'
+
+    fireEvent.click(screen.getByRole('button', { name: startBtnName }))
+    fireEvent.click(await screen.findByRole('button', { name: finishBtnName }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe(expectedAlert)
+    expect(alert.textContent).not.toMatch(/Unexpected|JSON|\[object Object\]/i)
+    expect(draft.value).toBe(initialDraft)
+    if (bearer) {
+      expect(transcribeHeaders[0].Authorization).toBe(`Bearer ${bearer}`)
+    } else {
+      expect(transcribeHeaders[0].Authorization).toBeUndefined()
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: startBtnName }))
+    fireEvent.click(await screen.findByRole('button', { name: finishBtnName }))
+    await waitFor(() => {
+      expect(draft.value).toBe(`${initialDraft}\n${english ? 'recovered clause' : '恢复后的转写文本'}`)
+    })
+    expect(stopTrack).toHaveBeenCalledTimes(2)
+  })
+
+  it('blocks premature send or failed-turn retry while capture or transcription is active and retires LiveKit synchronously on send', async () => {
+    const { LiveKitRealtimeSession } = await import('../digital-human/LiveKitRealtimeSession')
+    let liveSession
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'connect').mockImplementation(async function () {
+      liveSession = this
+    })
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'waitForTranscriptionAgent').mockResolvedValue(undefined)
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'setMicrophoneEnabled').mockImplementation(async function () {
+      this.setState('LISTENING')
+    })
+    const liveDisconnect = vi.spyOn(LiveKitRealtimeSession.prototype, 'disconnect').mockResolvedValue(undefined)
+
+    const stopTrack = vi.fn()
+    class Context {
+      async resume() {}
+      async close() {}
+      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+      createAnalyser() { return { disconnect() {} } }
+    }
+    class Recorder {
+      static isTypeSupported() { return true }
+      mimeType = 'audio/webm;codecs=opus'
+      start() { this.state = 'recording' }
+      stop() {
+        this.state = 'inactive'
+        this.ondataavailable?.({ data: new Blob(['voice-part-2'], { type: this.mimeType }) })
+        void this.onstop?.()
+      }
+    }
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('AudioContext', Context)
+    vi.stubGlobal('MediaRecorder', Recorder)
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: stopTrack }] }) } })
+
+    await start()
+    let chatCalls = 0
+    let resolveTranscribe
+    let transcribeSignal
+    const sentPayloads = []
+    fetchMock.mockImplementation((url, init = {}) => {
+      const str = String(url)
+      if (str.endsWith('/memory')) return json({ enabled: false, items: [] })
+      if (str.endsWith('/runtime')) return json({ livekit: { configured: true } })
+      if (str.endsWith('/livekit/token')) return json({ token: 'lk-tok', url: 'wss://example.test' })
+      if (str.endsWith('/speech/transcribe')) {
+        transcribeSignal = init.signal
+        return new Promise((resolve) => { resolveTranscribe = resolve })
+      }
+      if (str.endsWith('/agent/chat')) {
+        chatCalls += 1
+        sentPayloads.push(JSON.parse(init.body))
+        if (chatCalls === 1) return json({ detail: '首轮发送失败' }, 502)
+        if (chatCalls === 3 && liveSession) {
+          liveSession.onFinalTranscript('迟到的实时分句')
+        }
+        return json(answer(`成功回复-${chatCalls}`))
+      }
+      return json({ jdtConfigured: true })
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '开启语音' }))
+    fireEvent.click(screen.getByRole('button', { name: '一键同意并启用语音' }))
+    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const sendBtn = screen.getByRole('button', { name: '发送 ↑' })
+
+    fireEvent.change(draft, { target: { value: '首轮失败问题' } })
+    fireEvent.click(sendBtn)
+    await screen.findByText('首轮发送失败')
+    const retryBtn = screen.getByRole('button', { name: '重试这条消息' })
+    expect(retryBtn.disabled).toBe(false)
+
+    fireEvent.change(draft, { target: { value: '前半句草稿' } })
+    fireEvent.click(screen.getByRole('button', { name: '开始录音／监听打断' }))
+    const finishBtn = await screen.findByRole('button', { name: '结束录音' })
+
+    expect(sendBtn.disabled).toBe(true)
+    expect(retryBtn.disabled).toBe(true)
+    fireEvent.keyDown(draft, { key: 'Enter' })
+    fireEvent.submit(draft.closest('form'))
+    fireEvent.click(retryBtn)
+    expect(chatCalls).toBe(1)
+    expect(stopTrack).not.toHaveBeenCalled()
+
+    fireEvent.click(finishBtn)
+    await waitFor(() => expect(transcribeSignal).toBeDefined())
+    expect(sendBtn.disabled).toBe(true)
+    expect(retryBtn.disabled).toBe(true)
+    fireEvent.keyDown(draft, { key: 'Enter' })
+    fireEvent.click(retryBtn)
+    expect(transcribeSignal.aborted).toBe(false)
+    expect(chatCalls).toBe(1)
+
+    await act(async () => {
+      resolveTranscribe({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ transcript: '后半句语音' }),
+      })
+    })
+    await waitFor(() => expect(draft.value).toBe('前半句草稿\n后半句语音'))
+    expect(sendBtn.disabled).toBe(false)
+    expect(retryBtn.disabled).toBe(false)
+
+    fireEvent.click(sendBtn)
+    await screen.findByText('成功回复-2')
+    expect(sentPayloads[1].messages.at(-1).content).toBe('前半句草稿\n后半句语音')
+
+    fireEvent.change(screen.getByLabelText('语音输入方式'), { target: { value: 'livekit' } })
+    fireEvent.click(await screen.findByRole('button', { name: '开始实时转写' }))
+    await screen.findByText('LISTENING')
+    liveDisconnect.mockClear()
+    fireEvent.change(draft, { target: { value: '实时语音确认发送文本' } })
+    fireEvent.click(sendBtn)
+    await screen.findByText('成功回复-3')
+    expect(liveDisconnect).toHaveBeenCalled()
+    expect(draft.value).toBe('')
+  })
 })

@@ -291,4 +291,57 @@ describe('Slice w1: SharedPrayerPage (/prayer-share), real GET /api/personal/sea
     expect(screen.getByText(/腓立比书/)).toBeTruthy()
     expect(screen.queryByText(/Bob 私密卡片/)).toBeNull()
   })
+
+  it.each([
+    ['truncated-json-200', 'zh', { ok: true, status: 200, type: 'application/json; charset=utf-8', jsonError: new SyntaxError('Unterminated string in JSON') }, '语音转写服务响应无效，请稍后重试。'],
+    ['html-200', 'zh', { ok: true, status: 200, type: 'text/html; charset=utf-8', body: '<!doctype html>' }, '语音转写服务响应无效，请稍后重试。'],
+    ['json-null-200', 'en', { ok: true, status: 200, type: 'application/json', body: null }, 'Invalid transcription response. Please try again or continue in text.'],
+    ['json-array-200', 'zh', { ok: true, status: 200, type: 'application/json', body: [] }, '语音转写服务响应无效，请稍后重试。'],
+    ['missing-transcript-200', 'zh', { ok: true, status: 200, type: 'application/json', body: { ok: true } }, '语音转写服务响应无效，请稍后重试。'],
+    ['non-string-transcript-200', 'en', { ok: true, status: 200, type: 'application/json', body: { transcript: { bad: 1 } } }, 'Invalid transcription response. Please try again or continue in text.'],
+    ['truncated-json-502', 'zh', { ok: false, status: 502, type: 'application/json', jsonError: new SyntaxError('Unexpected token <') }, '语音识别失败，请检查网络连接'],
+    ['html-502-en', 'en', { ok: false, status: 502, type: 'text/html', body: '502 Bad Gateway' }, 'Speech transcription failed. Please try again or continue in text.'],
+    ['json-null-500', 'zh', { ok: false, status: 500, type: 'application/json', body: null }, '语音识别失败，请检查网络连接'],
+    ['blank-detail-500', 'zh', { ok: false, status: 500, type: 'application/json', body: { detail: '   ', error: '' } }, '语音识别失败，请检查网络连接'],
+    ['error-field-400', 'zh', { ok: false, status: 400, type: 'application/json', body: { error: '音频采样无效' } }, '音频采样无效'],
+    ['fastapi-422-array', 'zh', { ok: false, status: 422, type: 'application/json', body: { detail: [{ loc: ['body', 'file'], msg: 'Field required' }, { msg: '   ' }] } }, 'Field required'],
+    ['fastapi-422-empty-array', 'en', { ok: false, status: 422, type: 'application/json', body: { detail: [{}] } }, 'Speech transcription failed. Please try again or continue in text.'],
+    ['status-503-zh', 'zh', { ok: false, status: 503, type: 'text/html', body: '503' }, '云转写未配置：请在后端设置 DEEPGRAM_API_KEY。'],
+    ['status-503-en', 'en', { ok: false, status: 503, type: 'text/html', body: '503' }, 'Speech transcription is currently unavailable. Please try again or continue in text.'],
+    ['status-413-zh', 'zh', { ok: false, status: 413, type: 'application/json', body: {} }, '录音太长，请缩短后重试。'],
+    ['status-413-en', 'en', { ok: false, status: 413, type: 'application/json', body: {} }, 'Recording is too long. Shorten it and try again.'],
+    ['status-415-zh', 'zh', { ok: false, status: 415, type: 'application/json', body: {} }, '当前音频格式不支持，请换浏览器或重试。'],
+    ['status-415-en', 'en', { ok: false, status: 415, type: 'application/json', body: {} }, 'Audio format is not supported in this browser. Try another browser or continue in text.'],
+  ])('guards transcribeAudioBlob gateway responses (%s)', async (_name, lang, fixture, expectedMessage) => {
+    global.fetch = vi.fn(async () => ({
+      ok: fixture.ok,
+      status: fixture.status,
+      headers: new Headers({ 'content-type': fixture.type }),
+      json: async () => {
+        if (fixture.jsonError) throw fixture.jsonError
+        return fixture.body
+      },
+    }))
+    await expect(transcribeAudioBlob(new Blob(['audio'], { type: 'audio/mp4' }), { uiLang: lang })).rejects.toThrow(expectedMessage)
+  })
+
+  it('preserves valid empty-speech transcripts, sanitizes non-string metadata, and localizes English timeouts', async () => {
+    global.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ transcript: '   ', detected_language: 123, detectedLanguage: 'en-US', provider: '   ' }),
+    }))
+    const silent = await transcribeAudioBlob(new Blob(['audio'], { type: 'audio/mpeg' }), { uiLang: 'en' })
+    expect(silent).toEqual({ transcript: '', detectedLanguage: 'en-US', provider: 'server' })
+
+    vi.useFakeTimers()
+    global.fetch = vi.fn((_url, { signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }))
+    const timed = transcribeAudioBlob(new Blob(['audio'], { type: 'audio/wav' }), { timeoutMs: 5000, uiLang: 'en' })
+    const expectation = expect(timed).rejects.toThrow('Speech transcription timed out. Please try again.')
+    await vi.advanceTimersByTimeAsync(5000)
+    await expectation
+  })
 })
