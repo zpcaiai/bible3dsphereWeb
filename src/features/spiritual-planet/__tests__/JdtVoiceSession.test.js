@@ -676,3 +676,85 @@ it.each(['zh', 'en'])('localizes capture guard and recorder errors (%s)', async 
     session.dispose()
   }
 })
+
+it.each([
+  ['timeout', 'zh'],
+  ['timeout', 'en'],
+  ['ended', 'zh'],
+  ['interrupt', 'zh'],
+  ['nonfinite-duration', 'en'],
+])('bounds reviewed WebAudio playback completion (%s, %s)', async (outcome, language) => {
+  const previousLanguage = getRuntimeLang()
+  setRuntimeLang(language)
+  vi.useFakeTimers()
+  const stopSource = vi.fn()
+  let sourceNode
+  const duration = outcome === 'nonfinite-duration' ? Number.NaN : 2.5
+  class Context {
+    currentTime = 0
+    destination = {}
+    async resume() {}
+    async close() {}
+    async decodeAudioData() { return { duration } }
+    createBufferSource() {
+      sourceNode = { start: vi.fn(), stop: stopSource, connect: vi.fn(), disconnect: vi.fn() }
+      return sourceNode
+    }
+    createAnalyser() {
+      return { fftSize: 1024, connect: vi.fn(), disconnect: vi.fn(), getFloatTimeDomainData: (v) => v.fill(0.08) }
+    }
+  }
+  vi.stubGlobal('AudioContext', Context)
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  const onState = vi.fn()
+  const onError = vi.fn()
+  const onMouth = vi.fn()
+  const onCue = vi.fn()
+  const session = new JdtVoiceSession({
+    onState,
+    onError,
+    onMouth,
+    onCue,
+    ...(outcome === 'nonfinite-duration' ? { getUiLang: () => language } : {}),
+  })
+  const deadlineMs = outcome === 'nonfinite-duration' ? 30000 : 32500
+  try {
+    await session.play(async () => new ArrayBuffer(128))
+    expect(sourceNode.start).toHaveBeenCalledOnce()
+    expect(onState).toHaveBeenLastCalledWith('SPEAKING')
+    await vi.advanceTimersByTimeAsync(deadlineMs - 1)
+    expect(onError).not.toHaveBeenCalled()
+    expect(onState).toHaveBeenLastCalledWith('SPEAKING')
+
+    if (outcome === 'ended') {
+      sourceNode.onended()
+      expect(onState).toHaveBeenLastCalledWith('IDLE')
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(onError).not.toHaveBeenCalled()
+      return
+    }
+    if (outcome === 'interrupt') {
+      session.interrupt()
+      expect(stopSource).toHaveBeenCalledOnce()
+      expect(onState).toHaveBeenLastCalledWith('IDLE')
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(onError).not.toHaveBeenCalled()
+      return
+    }
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(stopSource).toHaveBeenCalledOnce()
+    expect(onMouth).toHaveBeenLastCalledWith(0)
+    expect(onCue).toHaveBeenLastCalledWith(null)
+    expect(onState).toHaveBeenLastCalledWith('ERROR')
+    expect(onError).toHaveBeenCalledOnce()
+    expect(onError.mock.calls[0][0].message).toBe(language === 'en'
+      ? 'Speech playback did not finish. You can continue in text.'
+      : '语音播报未能完成，可以继续文字对话。')
+  } finally {
+    session.dispose()
+    vi.useRealTimers()
+    setRuntimeLang(previousLanguage)
+  }
+})

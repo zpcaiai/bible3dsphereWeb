@@ -4,7 +4,16 @@ import { getRuntimeLang } from '../../../i18n/runtime'
 import { cueAt, validateSpeechTiming } from './JdtSpeechTiming'
 
 const PLAYBACK_PREPARATION_TIMEOUT_MS = 35000
+const PLAYBACK_COMPLETION_SLACK_MS = 30000
+const MAX_PLAYBACK_COMPLETION_MS = 210000
 const RECORDING_FLUSH_TIMEOUT_MS = 5000
+
+function playbackCompletionTimeoutMs(durationSeconds) {
+  const durationMs = Number.isFinite(durationSeconds) && durationSeconds > 0
+    ? Math.ceil(durationSeconds * 1000)
+    : 0
+  return Math.min(MAX_PLAYBACK_COMPLETION_MS, durationMs + PLAYBACK_COMPLETION_SLACK_MS)
+}
 
 function microphoneEndedError() {
   return new Error(getRuntimeLang() === 'en'
@@ -255,6 +264,7 @@ export class JdtVoiceSession {
 
   stopPlayback() {
     clearTimeout(this.playbackStartupTimer); this.playbackStartupTimer = null
+    clearTimeout(this.playbackCompletionTimer); this.playbackCompletionTimer = null
     ++this.playRevision; this.playbackRequest?.abort(); this.playbackRequest = null
     const presenter = this.presenter; this.presenter = null; presenter?.stop()
     cancelAnimationFrame(this.mouthFrame)
@@ -317,7 +327,16 @@ export class JdtVoiceSession {
       }
       this.source.onended = () => { if (revision === this.playRevision) { this.stopPlayback(); this.reportPlaybackState('IDLE') } }
       this.playbackStartedAt = context.currentTime
-      this.source.start(); this.onState('SPEAKING'); this.mouthFrame = requestAnimationFrame(animate)
+      this.source.start()
+      this.mouthFrame = requestAnimationFrame(animate)
+      const english = this.getUiLang ? this.isEnglish() : getRuntimeLang() === 'en'
+      this.playbackCompletionTimer = setTimeout(() => {
+        if (revision !== this.playRevision || this.disposed) return
+        this.failPlayback(new Error(english
+          ? 'Speech playback did not finish. You can continue in text.'
+          : '语音播报未能完成，可以继续文字对话。'))
+      }, playbackCompletionTimeoutMs(buffer?.duration))
+      this.onState('SPEAKING')
     } catch (error) {
       if (!controller.signal.aborted && revision === this.playRevision && !this.disposed) {
         this.failPlayback(error)
