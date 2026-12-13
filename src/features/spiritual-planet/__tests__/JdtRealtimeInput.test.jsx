@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
+import { flushSync } from 'react-dom'
 import { RoomEvent } from 'livekit-client'
 import JdtRealtimeInput from '../digital-human/JdtRealtimeInput'
 
@@ -517,5 +518,63 @@ it('preserves startup timeout semantics when the realtime token response body st
   expect(sessions).toHaveLength(0)
   expect(screen.getByRole('status').textContent).toBe('DISCONNECTED')
   expect(screen.getByRole('alert').textContent).toBe('实时语音超时，可使用录音转写。')
+  expect(screen.getByLabelText('reviewed draft').value).toBe('保留草稿')
+})
+
+it('reports realtime lifecycle state transitions to parent and resets on unmount', async () => {
+  configuredFetch()
+  const onStateChange = vi.fn()
+  const { unmount } = render(<DraftHarness onStateChange={onStateChange} />)
+  expect(onStateChange).toHaveBeenLastCalledWith('DISCONNECTED')
+
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '开始实时转写' })))
+  expect(onStateChange.mock.calls.map(([s]) => s)).toEqual(['DISCONNECTED', 'CONNECTING', 'LISTENING'])
+
+  unmount()
+  expect(onStateChange).toHaveBeenLastCalledWith('DISCONNECTED')
+})
+
+it('disconnects immediately if input becomes blocked while microphone activation resolves', async () => {
+  configuredFetch()
+  let finishMic
+  pendingMicrophone.promise = new Promise((resolve) => { finishMic = resolve })
+  const onStateChange = vi.fn()
+  let blockParent
+  function ParentHarness() {
+    const [blocked, setBlocked] = useState(false)
+    blockParent = () => setBlocked(true)
+    return <DraftHarness blocked={blocked} onStateChange={onStateChange} />
+  }
+  render(<ParentHarness />)
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: '开始实时转写' })))
+  const room = sessions.at(-1)
+  expect(room.setMicrophoneEnabled).toHaveBeenCalledWith(true)
+  room.setMicrophoneEnabled.mockClear()
+
+  // Commit blocked=true during microphone resolution before passive useEffect runs
+  await act(async () => {
+    pendingMicrophone.promise = null
+    const originalCallback = room.options.onStateChange
+    room.options.onStateChange = (next) => {
+      if (next === 'LISTENING') flushSync(() => blockParent())
+      originalCallback(next)
+    }
+    finishMic()
+  })
+  expect(onStateChange.mock.calls.map(([s]) => s)).not.toContain('LISTENING')
+  expect(room.disconnect).toHaveBeenCalledOnce()
+  expect(screen.getByRole('status').textContent).toBe('DISCONNECTED')
+})
+
+it.each([
+  ['zh', () => Promise.reject(null), '实时语音暂不可用，可使用录音转写。'],
+  ['en', () => Promise.reject(new Error('   ')), 'Realtime input is unavailable; use recorded input.'],
+])('surfaces localized fallback alerts for null or blank startup rejections (%s)', async (lang, rejectToken, expectedAlert) => {
+  vi.stubGlobal('fetch', vi.fn(rejectToken))
+  render(<DraftHarness initialText="保留草稿" lang={lang} />)
+  const startLabel = lang === 'en' ? 'Start realtime input' : '开始实时转写'
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: startLabel })))
+  expect(screen.getByRole('status').textContent).toBe('DISCONNECTED')
+  expect(screen.getByRole('alert').textContent).toBe(expectedAlert)
   expect(screen.getByLabelText('reviewed draft').value).toBe('保留草稿')
 })

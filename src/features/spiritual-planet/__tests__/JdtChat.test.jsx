@@ -2492,4 +2492,209 @@ describe('小迪 digital-human conversation', () => {
       vi.useRealTimers()
     }
   })
+
+  it.each([
+    ['bubble', 'zh', '麦克风或实时语音尚未释放，已暂停朗读。请先处理浏览器权限提示或重试。'],
+    ['reviewed', 'en', 'Microphone or realtime input is still releasing. Reading was paused; respond to any browser prompt or try again.'],
+    ['sync-abort', 'zh', ''],
+  ])('bounds stalled input release before speech playback and preserves reviewed speech grants (%s, %s)', async (mode, uiLang, expectedAlert) => {
+    const english = uiLang === 'en'
+    if (english) setRuntimeLang('en')
+    const reviewed = mode === 'reviewed'
+    const syncAbort = mode === 'sync-abort'
+    const replyText = '一周可以分三次，每次学习一小时。'
+    const { LiveKitRealtimeSession } = await import('../digital-human/LiveKitRealtimeSession')
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'connect').mockResolvedValue(undefined)
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'waitForTranscriptionAgent').mockResolvedValue(undefined)
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'setMicrophoneEnabled').mockImplementation(async function () {
+      this.setState('LISTENING')
+    })
+    let finishDisconnect
+    let onDisconnectCalled = null
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'disconnect').mockImplementation(
+      () => {
+        onDisconnectCalled?.()
+        return new Promise((resolve) => { finishDisconnect = resolve })
+      },
+    )
+    vi.stubGlobal('AudioContext', class {
+      async resume() {}
+      async close() {}
+      async decodeAudioData() { return { duration: 1 } }
+    })
+    const tts = vi.fn()
+    const speech = vi.fn()
+    fetchMock.mockImplementation((url) => {
+      const str = String(url)
+      if (str.endsWith('/livekit/token')) return json({ token: 'test-room', url: 'wss://example.test' })
+      if (str.endsWith('/tts')) { tts(); return json({ detail: 'should not call tts' }, 500) }
+      if (str.endsWith('/speech')) { speech(); return json({ detail: 'should not call speech' }, 500) }
+      if (str.endsWith('/memory')) return json({ enabled: false, items: [] })
+      if (str.endsWith('/runtime')) return json({ livekit: { configured: true } })
+      if (str.endsWith('/agent/chat')) {
+        return reviewed
+          ? json({ ...answer(replyText), speechCandidate: { available: true, token: 'r'.repeat(43) } })
+          : json(answer(replyText))
+      }
+      return json({ jdtConfigured: true })
+    })
+
+    render(<JdtChat user={USER} />)
+    await screen.findByText(english ? 'Text conversation' : '文字对话')
+    fireEvent.click(screen.getByRole('button', { name: english ? /Enable voice/ : /开启语音/ }))
+    fireEvent.click(screen.getByRole('button', { name: english ? 'Agree & enable voice' : '一键同意并启用语音' }))
+
+    const draft = screen.getByRole('textbox', { name: english ? 'Message to Xiaodi' : '发给小迪的消息' })
+    fireEvent.change(draft, { target: { value: english ? 'Read with bounded input release' : '测试播报前输入释放上界' } })
+    fireEvent.click(screen.getByRole('button', { name: english ? 'Send ↑' : '发送 ↑' }))
+    const reply = (await screen.findByText(replyText)).closest('article')
+
+    fireEvent.change(screen.getByLabelText(english ? 'Voice input mode' : '语音输入方式'), { target: { value: 'livekit' } })
+    fireEvent.click(await screen.findByRole('button', { name: english ? 'Start realtime input' : '开始实时转写' }))
+    await screen.findByText('LISTENING')
+
+    const preserved = english ? 'Keep this draft safe' : '保留当前输入草稿'
+    fireEvent.change(draft, { target: { value: preserved } })
+    const bubbleBtn = reply.querySelector('.jdt-bubble-tts')
+    if (reviewed) {
+      fireEvent.click(screen.getByLabelText('I reviewed this answer; send it to the voice provider for private playback.'))
+    }
+
+    vi.useFakeTimers()
+    try {
+      if (syncAbort) {
+        onDisconnectCalled = () => {
+          onDisconnectCalled = null
+          fireEvent.click(screen.getByRole('button', { name: '取消语音' }))
+        }
+      }
+      fireEvent.click(reviewed ? screen.getByRole('button', { name: 'Read this answer' }) : bubbleBtn)
+      await act(async () => {})
+      if (syncAbort) {
+        expect(bubbleBtn.getAttribute('aria-pressed')).toBe('false')
+        expect(vi.getTimerCount()).toBe(0)
+        expect(tts).not.toHaveBeenCalled()
+        expect(screen.queryByRole('alert')).toBeNull()
+        expect(draft.value).toBe(preserved)
+        return
+      }
+      if (!reviewed) expect(bubbleBtn.getAttribute('aria-pressed')).toBe('true')
+
+      await act(() => vi.advanceTimersByTimeAsync(7999))
+      expect(screen.queryByRole('alert')).toBeNull()
+      if (!reviewed) expect(bubbleBtn.getAttribute('aria-pressed')).toBe('true')
+
+      await act(() => vi.advanceTimersByTimeAsync(1))
+      expect(tts).not.toHaveBeenCalled()
+      expect(speech).not.toHaveBeenCalled()
+      expect(screen.getByRole('alert').textContent).toBe(expectedAlert)
+      if (!reviewed) {
+        expect(bubbleBtn.getAttribute('aria-pressed')).toBe('false')
+      } else {
+        expect(screen.getByRole('button', { name: 'Read this answer' }).disabled).toBe(false)
+      }
+      expect(draft.value).toBe(preserved)
+    } finally {
+      finishDisconnect?.()
+      vi.useRealTimers()
+    }
+  })
+
+  it('unlocks text send and playback controls when MIC_REQUESTED startup times out', async () => {
+    let finishMic
+    const stopTrack = vi.fn()
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('MediaRecorder', class {
+      static isTypeSupported() { return true }
+      start() {}
+      stop() {}
+    })
+    vi.stubGlobal('AudioContext', class {
+      async resume() {}
+      async close() {}
+    })
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: vi.fn(() => new Promise((resolve) => { finishMic = resolve })),
+      },
+    })
+    fetchMock.mockImplementation((url) => {
+      const str = String(url)
+      if (str.endsWith('/memory')) return json({ enabled: false, items: [] })
+      if (str.endsWith('/runtime')) return json({ livekit: { configured: true } })
+      if (str.endsWith('/agent/chat')) return json(answer())
+      return json({ jdtConfigured: true })
+    })
+    render(<JdtChat user={USER} />)
+    await screen.findByText('文字对话')
+    fireEvent.click(screen.getByRole('button', { name: /开启语音/ }))
+    fireEvent.click(screen.getByRole('button', { name: '一键同意并启用语音' }))
+
+    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const sendBtn = screen.getByRole('button', { name: '发送 ↑' })
+    fireEvent.change(draft, { target: { value: '先拿一条回答' } })
+    fireEvent.click(sendBtn)
+    const bubbleBtn = (await screen.findByText('一周可以分三次，每次学习一小时。')).closest('article').querySelector('.jdt-bubble-tts')
+
+    fireEvent.change(draft, { target: { value: '权限挂起后仍可发送文字' } })
+    const recordBtn = screen.getByRole('button', { name: '开始录音／监听打断' })
+
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(recordBtn)
+      await act(async () => {})
+      expect(sendBtn.disabled).toBe(true)
+      expect(recordBtn.disabled).toBe(true)
+      expect(bubbleBtn.disabled).toBe(true)
+
+      await act(() => vi.advanceTimersByTimeAsync(14999))
+      expect(sendBtn.disabled).toBe(true)
+
+      await act(() => vi.advanceTimersByTimeAsync(1))
+      expect(sendBtn.disabled).toBe(false)
+      expect(recordBtn.disabled).toBe(false)
+      expect(bubbleBtn.disabled).toBe(false)
+      expect(screen.getByRole('alert').textContent).toBe('麦克风启动超时，请处理浏览器权限提示后重试，或继续文字对话。')
+
+      await act(async () => {
+        finishMic({ getTracks: () => [{ readyState: 'live', stop: stopTrack }] })
+      })
+      expect(stopTrack).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reflects LiveKit LISTENING in avatar mood and resets on disconnect', async () => {
+    const { LiveKitRealtimeSession } = await import('../digital-human/LiveKitRealtimeSession')
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'connect').mockResolvedValue(undefined)
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'waitForTranscriptionAgent').mockResolvedValue(undefined)
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'setMicrophoneEnabled').mockImplementation(async function () {
+      this.setState('LISTENING')
+    })
+    vi.spyOn(LiveKitRealtimeSession.prototype, 'disconnect').mockImplementation(async function () {
+      this.setState('DISCONNECTED')
+    })
+    await start()
+    fetchMock.mockImplementation((url) => {
+      if (url.endsWith('/livekit/token')) return json({ token: 'test-room', url: 'wss://example.test' })
+      if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+      return json(answer())
+    })
+    const avatar = document.querySelector('.jdt-avatar')
+    expect(avatar.dataset.mood).toBe('IDLE')
+
+    fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+    fireEvent.click(screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。'))
+    fireEvent.change(screen.getByLabelText('语音输入方式'), { target: { value: 'livekit' } })
+    fireEvent.click(await screen.findByRole('button', { name: '开始实时转写' }))
+    await screen.findByText('LISTENING')
+
+    expect(avatar.dataset.mood).toBe('LISTENING')
+    expect(avatar.classList.contains('is-listening')).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: '断开实时语音' }))
+    await waitFor(() => expect(avatar.dataset.mood).toBe('IDLE'))
+    expect(avatar.classList.contains('is-listening')).toBe(false)
+  })
 })

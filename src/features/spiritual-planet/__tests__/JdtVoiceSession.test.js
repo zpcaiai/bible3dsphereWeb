@@ -758,3 +758,178 @@ it.each([
     setRuntimeLang(previousLanguage)
   }
 })
+
+it.each([
+  ['resume', 'zh'],
+  ['handoff', 'en'],
+  ['permission', 'zh'],
+  ['permission-reject', 'en'],
+  ['cancel', 'en'],
+])('bounds capture startup across stalled phases and stops late microphone grants (%s, %s)', async (phase, language) => {
+  const previousLanguage = getRuntimeLang()
+  setRuntimeLang(language === 'en' ? 'zh' : 'en')
+  vi.useFakeTimers()
+  let finishPhase, rejectPhase
+  const stalled = new Promise((resolve, reject) => { finishPhase = resolve; rejectPhase = reject })
+  const stopLateTrack = vi.fn()
+  const lateStream = { getTracks: () => [{ readyState: 'live', stop: stopLateTrack }] }
+  const getUserMedia = vi.fn(() => ['permission', 'permission-reject', 'cancel'].includes(phase) ? stalled : Promise.resolve(lateStream))
+  const startRecorder = vi.fn()
+  class Context {
+    resume() { return phase === 'resume' ? stalled : Promise.resolve() }
+    close() { return Promise.resolve() }
+    createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() } }
+    createAnalyser() { return { connect: vi.fn(), disconnect: vi.fn(), getFloatTimeDomainData: vi.fn() } }
+  }
+  class Recorder {
+    static isTypeSupported() { return true }
+    start = startRecorder
+    stop = vi.fn()
+  }
+  vi.stubGlobal('AudioContext', Context)
+  vi.stubGlobal('MediaRecorder', Recorder)
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } })
+  const onCaptureState = vi.fn()
+  const onCaptureError = vi.fn()
+  const session = new JdtVoiceSession({
+    onCaptureState,
+    onCaptureError,
+    ...(phase === 'handoff' ? { getUiLang: () => language } : {}),
+  })
+  if (phase !== 'handoff') setRuntimeLang(language)
+  const pending = session.startCapture({
+    consent: true,
+    beforeMicrophone: phase === 'handoff' ? () => stalled : undefined,
+  })
+  try {
+    expect(onCaptureState).toHaveBeenLastCalledWith('MIC_REQUESTED')
+    await vi.advanceTimersByTimeAsync(14999)
+    expect(onCaptureError).not.toHaveBeenCalled()
+    expect(onCaptureState).toHaveBeenLastCalledWith('MIC_REQUESTED')
+
+    if (phase === 'cancel') {
+      session.reset()
+      expect(onCaptureState).toHaveBeenLastCalledWith('IDLE')
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(onCaptureError).not.toHaveBeenCalled()
+      finishPhase(lateStream)
+      await pending
+      expect(stopLateTrack).toHaveBeenCalledOnce()
+      expect(startRecorder).not.toHaveBeenCalled()
+      return
+    }
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(onCaptureState).toHaveBeenLastCalledWith('ERROR')
+    expect(onCaptureError).toHaveBeenCalledOnce()
+    expect(onCaptureError.mock.calls[0][0].message).toBe(language === 'en'
+      ? 'Microphone startup timed out. Respond to any browser permission prompt and try again, or continue in text.'
+      : '麦克风启动超时，请处理浏览器权限提示后重试，或继续文字对话。')
+
+    if (phase === 'permission-reject') {
+      expect(session.pendingMicrophone).not.toBeNull()
+      rejectPhase(new DOMException('Permission dismissed late', 'NotAllowedError'))
+      await pending
+      expect(session.pendingMicrophone).toBeNull()
+      expect(onCaptureError).toHaveBeenCalledOnce()
+      expect(startRecorder).not.toHaveBeenCalled()
+      return
+    }
+
+    finishPhase(phase === 'permission' ? lateStream : undefined)
+    await pending
+    expect(startRecorder).not.toHaveBeenCalled()
+    if (phase === 'permission') expect(stopLateTrack).toHaveBeenCalledOnce()
+    else expect(getUserMedia).not.toHaveBeenCalled()
+  } finally {
+    session.dispose()
+    finishPhase?.(lateStream)
+    await pending.catch(() => {})
+    vi.useRealTimers()
+    setRuntimeLang(previousLanguage)
+  }
+})
+
+it.each(['zh', 'en'])('recreates a closed AudioContext and prioritizes getUiLang across runtime errors (%s)', async (language) => {
+  const previousLanguage = getRuntimeLang()
+  setRuntimeLang(language === 'en' ? 'zh' : 'en')
+  vi.useFakeTimers()
+  const instances = []
+  class Context {
+    constructor() {
+      this.state = 'running'
+      instances.push(this)
+    }
+    async resume() {}
+    async close() { this.state = 'closed' }
+    createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() } }
+    createAnalyser() { return { connect: vi.fn(), disconnect: vi.fn(), getFloatTimeDomainData: vi.fn() } }
+  }
+  class HangingFlushRecorder {
+    static isTypeSupported() { return true }
+    start() { this.state = 'recording' }
+    stop() { this.state = 'inactive' }
+  }
+  let trackState = 'live'
+  vi.stubGlobal('AudioContext', Context)
+  vi.stubGlobal('MediaRecorder', HangingFlushRecorder)
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  vi.stubGlobal('navigator', {
+    mediaDevices: {
+      getUserMedia: vi.fn(async () => ({
+        getTracks: () => [{ readyState: trackState, stop: vi.fn(), addEventListener: vi.fn() }],
+      })),
+    },
+  })
+  const onCaptureError = vi.fn()
+  const onError = vi.fn()
+  const session = new JdtVoiceSession({
+    onCaptureState: vi.fn(),
+    onCaptureError,
+    onError,
+    getUiLang: () => language,
+  })
+  try {
+    const first = session.context()
+    expect(instances).toHaveLength(1)
+    first.state = 'closed'
+    const second = session.context()
+    expect(instances).toHaveLength(2)
+    expect(second).not.toBe(first)
+
+    await session.startCapture({ consent: true })
+    session.stopCapture()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(onCaptureError).toHaveBeenLastCalledWith(expect.objectContaining({
+      message: language === 'en'
+        ? 'Recording did not finish. Record again or continue in text.'
+        : '录音未完成，可以重录或使用文字。',
+    }))
+
+    trackState = 'ended'
+    await session.startCapture({ consent: true })
+    expect(onCaptureError).toHaveBeenLastCalledWith(expect.objectContaining({
+      message: language === 'en'
+        ? 'The microphone disconnected. This recording was not uploaded. Try recording again.'
+        : '麦克风已断开，本次录音未上传。请重新录音。',
+    }))
+
+    let finishPlay
+    const hangingPlay = session.play(() => new Promise((resolve) => { finishPlay = resolve }))
+    await vi.advanceTimersByTimeAsync(35000)
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+      message: language === 'en'
+        ? 'Speech preparation timed out. You can continue in text.'
+        : '语音准备超时，可以继续文字对话。',
+    }))
+    finishPlay(new ArrayBuffer(128))
+    await hangingPlay
+  } finally {
+    session.dispose()
+    vi.useRealTimers()
+    setRuntimeLang(previousLanguage)
+  }
+})

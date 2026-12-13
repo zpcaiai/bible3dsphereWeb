@@ -6,6 +6,7 @@ import { cueAt, validateSpeechTiming } from './JdtSpeechTiming'
 const PLAYBACK_PREPARATION_TIMEOUT_MS = 35000
 const PLAYBACK_COMPLETION_SLACK_MS = 30000
 const MAX_PLAYBACK_COMPLETION_MS = 210000
+const CAPTURE_STARTUP_TIMEOUT_MS = 15000
 const RECORDING_FLUSH_TIMEOUT_MS = 5000
 
 function playbackCompletionTimeoutMs(durationSeconds) {
@@ -13,12 +14,6 @@ function playbackCompletionTimeoutMs(durationSeconds) {
     ? Math.ceil(durationSeconds * 1000)
     : 0
   return Math.min(MAX_PLAYBACK_COMPLETION_MS, durationMs + PLAYBACK_COMPLETION_SLACK_MS)
-}
-
-function microphoneEndedError() {
-  return new Error(getRuntimeLang() === 'en'
-    ? 'The microphone disconnected. This recording was not uploaded. Try recording again.'
-    : '麦克风已断开，本次录音未上传。请重新录音。')
 }
 
 export function rms(samples) {
@@ -56,6 +51,16 @@ export class JdtVoiceSession {
     return (this.getUiLang ? this.getUiLang() : 'zh') === 'en'
   }
 
+  runtimeEnglish() {
+    return this.getUiLang ? this.isEnglish() : getRuntimeLang() === 'en'
+  }
+
+  microphoneEndedError() {
+    return new Error(this.runtimeEnglish()
+      ? 'The microphone disconnected. This recording was not uploaded. Try recording again.'
+      : '麦克风已断开，本次录音未上传。请重新录音。')
+  }
+
   context() {
     const Context = globalThis.AudioContext || globalThis.webkitAudioContext
     if (!Context) {
@@ -63,7 +68,9 @@ export class JdtVoiceSession {
         ? 'Audio analysis is unavailable in this browser; continue in text or try another browser.'
         : '浏览器不支持音频分析，请使用文字或更换浏览器。')
     }
-    this.audioContext ??= new Context()
+    if (!this.audioContext || this.audioContext.state === 'closed') {
+      this.audioContext = new Context()
+    }
     return this.audioContext
   }
 
@@ -93,6 +100,12 @@ export class JdtVoiceSession {
     this.cancelCapture()
     const revision = ++this.captureRevision
     this.reportCaptureState('MIC_REQUESTED')
+    this.captureStartupTimer = setTimeout(() => {
+      if (this.disposed || revision !== this.captureRevision) return
+      this.failCapture(new Error(this.runtimeEnglish()
+        ? 'Microphone startup timed out. Respond to any browser permission prompt and try again, or continue in text.'
+        : '麦克风启动超时，请处理浏览器权限提示后重试，或继续文字对话。'))
+    }, CAPTURE_STARTUP_TIMEOUT_MS)
     let stream
     try {
       const context = this.context()
@@ -126,7 +139,7 @@ export class JdtVoiceSession {
       this.micEvents = micEvents
       const handleMicEnd = () => {
         if (!this.disposed && revision === this.captureRevision && this.stream === stream) {
-          this.failCapture(microphoneEndedError())
+          this.failCapture(this.microphoneEndedError())
         }
       }
       for (const track of tracks) track.addEventListener?.('ended', handleMicEnd, { signal: micEvents.signal })
@@ -209,6 +222,7 @@ export class JdtVoiceSession {
         this.micFrame = requestAnimationFrame(analyse)
       }
       recorder.start(250)
+      clearTimeout(this.captureStartupTimer); this.captureStartupTimer = null
       this.reportCaptureState('LISTENING')
       this.micFrame = requestAnimationFrame(analyse)
       this.captureTimer = setTimeout(() => this.stopCapture(), 30000)
@@ -231,7 +245,7 @@ export class JdtVoiceSession {
     const recorder = this.recorder
     if (recorder?.state !== 'recording') return
     if (this.stream?.getTracks().some((track) => track.readyState === 'ended')) {
-      this.failCapture(microphoneEndedError())
+      this.failCapture(this.microphoneEndedError())
       return
     }
     this.requestedRecorderStop = recorder
@@ -241,7 +255,7 @@ export class JdtVoiceSession {
     // The browser emits the final chunk and stop event after stop() returns.
     this.recordingFlushTimer = setTimeout(() => {
       if (this.recorder !== recorder) return
-      this.failCapture(new Error(getRuntimeLang() === 'en'
+      this.failCapture(new Error(this.runtimeEnglish()
         ? 'Recording did not finish. Record again or continue in text.'
         : '录音未完成，可以重录或使用文字。'))
     }, RECORDING_FLUSH_TIMEOUT_MS)
@@ -249,6 +263,7 @@ export class JdtVoiceSession {
   }
 
   cancelCapture() {
+    clearTimeout(this.captureStartupTimer); this.captureStartupTimer = null
     clearTimeout(this.recordingFlushTimer); this.recordingFlushTimer = null
     ++this.captureRevision; this.transcription?.abort(); this.transcription = null
     this.requestedRecorderStop = null
@@ -286,7 +301,7 @@ export class JdtVoiceSession {
     this.onState('PREPARING_AUDIO')
     this.playbackStartupTimer = setTimeout(() => {
       if (controller.signal.aborted || revision !== this.playRevision || this.disposed) return
-      this.failPlayback(new Error(getRuntimeLang() === 'en'
+      this.failPlayback(new Error(this.runtimeEnglish()
         ? 'Speech preparation timed out. You can continue in text.'
         : '语音准备超时，可以继续文字对话。'))
     }, PLAYBACK_PREPARATION_TIMEOUT_MS)
@@ -329,7 +344,7 @@ export class JdtVoiceSession {
       this.playbackStartedAt = context.currentTime
       this.source.start()
       this.mouthFrame = requestAnimationFrame(animate)
-      const english = this.getUiLang ? this.isEnglish() : getRuntimeLang() === 'en'
+      const english = this.runtimeEnglish()
       this.playbackCompletionTimer = setTimeout(() => {
         if (revision !== this.playRevision || this.disposed) return
         this.failPlayback(new Error(english
