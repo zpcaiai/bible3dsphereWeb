@@ -40,6 +40,136 @@ async function send(text) {
 }
 
 describe('小迪 digital-human conversation', () => {
+  it.each(['speech', 'manual stop', 'silent finish', 'pending playback', 'media error', 'recorder error'])('handles ordinary playback interruption with %s', async (action) => {
+    let audio, level = 0
+    let frameId = 0
+    const frames = new Map()
+    const startRecorder = vi.fn()
+    const stopTrack = vi.fn()
+    const track = { readyState: 'live', stop: stopTrack }
+    const mic = vi.fn(async () => ({ getTracks: () => [track] }))
+    const upload = vi.fn(async () => Response.json({ transcript: '新问题' }))
+    const synthSpeak = vi.fn()
+    vi.stubGlobal('speechSynthesis', { speak: synthSpeak, cancel: vi.fn(), getVoices: () => [] })
+    vi.stubGlobal('SpeechSynthesisUtterance', class {})
+    vi.stubGlobal('isSecureContext', true)
+    vi.stubGlobal('requestAnimationFrame', (callback) => { frames.set(++frameId, callback); return frameId })
+    vi.stubGlobal('cancelAnimationFrame', (id) => frames.delete(id))
+    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getUserMedia: mic } })
+    vi.stubGlobal('AudioContext', class {
+      resume() { return Promise.resolve() }
+      close() { return Promise.resolve() }
+      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+      createAnalyser() { return { disconnect() {}, getFloatTimeDomainData: (samples) => samples.fill(level) } }
+    })
+    vi.stubGlobal('MediaRecorder', class {
+      state = 'inactive'
+      static isTypeSupported() { return true }
+      start() {
+        if (action === 'recorder error') throw new Error('录音设备忙')
+        this.state = 'recording'; startRecorder()
+      }
+      stop() {
+        this.state = 'inactive'
+        this.ondataavailable?.({ data: new Blob(['speech'], { type: 'audio/webm' }) })
+        this.onstop?.()
+      }
+    })
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL() { return 'blob:interruption' }
+      static revokeObjectURL() {}
+    })
+    const play = action === 'pending playback' ? new Promise(() => {}) : Promise.resolve()
+    vi.stubGlobal('Audio', class {
+      constructor() { audio = this }
+      pause = vi.fn()
+      play = vi.fn(() => play)
+      removeAttribute() {}
+      load() {}
+    })
+    await start()
+    fetchMock.mockImplementation((url) => {
+      if (url.endsWith('/tts')) return Promise.resolve({ ok: true, blob: async () => new Blob(['audio']) })
+      if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+      if (url.endsWith('/speech/transcribe')) return upload()
+      return json(answer())
+    })
+    await send('先听一条普通回答')
+    fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+    fireEvent.click(screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。'))
+    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    fireEvent.change(draft, { target: { value: '保留草稿' } })
+    const reply = screen.getByText('一周可以分三次，每次学习一小时。').closest('article')
+    fireEvent.click(reply.querySelector('.jdt-bubble-tts'))
+    await waitFor(() => expect(audio?.play).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByRole('button', { name: '开始录音／监听打断' }))
+    await waitFor(() => expect(mic).toHaveBeenCalledOnce())
+    await act(async () => {})
+
+    if (action === 'pending playback') {
+      expect(audio.pause).toHaveBeenCalledOnce()
+      expect(startRecorder).toHaveBeenCalledOnce()
+      return
+    }
+
+    const advance = (time, amplitude) => act(() => {
+      level = amplitude
+      const scheduled = [...frames.values()]
+      frames.clear()
+      scheduled.forEach((callback) => callback(time))
+    })
+    await advance(100, 0)
+    expect.soft(audio.pause).not.toHaveBeenCalled()
+    expect.soft(startRecorder).not.toHaveBeenCalled()
+    expect(upload).not.toHaveBeenCalled()
+
+    if (action === 'media error') {
+      act(() => audio.onerror())
+      expect(audio.pause).toHaveBeenCalledOnce()
+      expect(synthSpeak).not.toHaveBeenCalled()
+      expect(screen.getByRole('alert').textContent).toContain('语音朗读未能完成')
+      expect(startRecorder).not.toHaveBeenCalled()
+      return
+    }
+    if (action === 'manual stop') {
+      const stop = reply.querySelector('.jdt-bubble-tts')
+      expect(stop.disabled).toBe(false)
+      fireEvent.click(stop)
+      expect(audio.pause).toHaveBeenCalledOnce()
+      expect(startRecorder).not.toHaveBeenCalled()
+      expect(stopTrack).not.toHaveBeenCalled()
+      return
+    }
+    if (action === 'silent finish') {
+      fireEvent.click(screen.getByRole('button', { name: '结束监听' }))
+      expect(stopTrack).toHaveBeenCalledOnce()
+      expect(audio.pause).not.toHaveBeenCalled()
+      expect(upload).not.toHaveBeenCalled()
+      expect(draft.value).toBe('保留草稿')
+      return
+    }
+
+    await advance(200, 0.15)
+    await advance(379, 0.15)
+    expect(audio.pause).not.toHaveBeenCalled()
+    expect(startRecorder).not.toHaveBeenCalled()
+    await advance(380, 0.15)
+    expect(audio.pause).toHaveBeenCalledOnce()
+    if (action === 'recorder error') {
+      expect(screen.getByRole('alert').textContent).toContain('录音设备忙')
+      expect(stopTrack).toHaveBeenCalledOnce()
+      expect(upload).not.toHaveBeenCalled()
+      return
+    }
+    expect(startRecorder).toHaveBeenCalledOnce()
+    expect(audio.pause.mock.invocationCallOrder[0]).toBeLessThan(startRecorder.mock.invocationCallOrder[0])
+    fireEvent.click(screen.getByRole('button', { name: '结束录音' }))
+    await waitFor(() => expect(draft.value).toBe('保留草稿\n新问题'))
+    expect(upload).toHaveBeenCalledOnce()
+    expect(stopTrack).toHaveBeenCalledOnce()
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/agent/chat'))).toHaveLength(1)
+  })
+
   it.each([
     [403, '偏好记忆未启用或已撤回同意', false],
     [409, '偏好或记忆同意已改变，本轮回答已丢弃，请重新提问', true],
