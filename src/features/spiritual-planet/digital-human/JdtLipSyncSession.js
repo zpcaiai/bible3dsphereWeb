@@ -27,7 +27,7 @@ export class JdtLipSyncSession {
     // The temporary token is kept only until authentication, never in URL/storage.
     session.accessToken = ''
     this.operation = op
-    op.frame.title = '小迪同音频口型 / Xiaodi audio-driven avatar'
+    op.frame.title = '灵儿同音频口型 / Ling’er audio-driven avatar'
     op.frame.allow = 'autoplay'; op.frame.sandbox = 'allow-scripts allow-same-origin'
     op.frame.referrerPolicy = 'no-referrer'; op.frame.style.cssText = 'width:100%;height:320px;border:0'
     op.listener = (event) => this.handleMessage(op, event)

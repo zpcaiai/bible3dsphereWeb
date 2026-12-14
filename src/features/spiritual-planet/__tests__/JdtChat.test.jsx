@@ -34,12 +34,12 @@ async function start(props = {}) {
   return result
 }
 async function send(text) {
-  fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: text } })
+  fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: text } })
   fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
   await screen.findByText('一周可以分三次，每次学习一小时。')
 }
 
-describe('小迪 digital-human conversation', () => {
+describe('灵儿 digital-human conversation', () => {
   it.each(['sustained speech', 'incomplete echo cancellation', 'track changes'])(
     'keeps a qualified microphone during ordinary LiveKit duplex playback (%s)', async (scenario) => {
       const { LiveKitRealtimeSession } = await import('../digital-human/LiveKitRealtimeSession')
@@ -88,7 +88,7 @@ describe('小迪 digital-human conversation', () => {
       fireEvent.change(screen.getByLabelText('语音输入方式'), { target: { value: 'livekit-duplex' } })
       fireEvent.click(await screen.findByRole('button', { name: '开始实时转写' }))
       await screen.findByText('LISTENING')
-      const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+      const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
       fireEvent.change(draft, { target: { value: '帮我安排学习计划' } })
       fireEvent.click(screen.getByRole('button', { name: '发出并听回复', exact: true }))
       await screen.findByText('正在朗读')
@@ -174,7 +174,7 @@ describe('小迪 digital-human conversation', () => {
       fireEvent.change(mode, { target: { value: 'livekit' } })
       fireEvent.click(await screen.findByRole('button', { name: '开始实时转写' }))
       await screen.findByText('LISTENING')
-      const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+      const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
       fireEvent.change(draft, { target: { value: '帮我安排学习计划' } })
       fireEvent.click(screen.getByRole('button', {
         name: scenario === 'normal read' ? '发出并听回复' : '发出并听回复，听完继续转写', exact: true,
@@ -248,7 +248,7 @@ describe('小迪 digital-human conversation', () => {
         return json({})
       })
       fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
-      const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+      const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
       fireEvent.change(draft, { target: { value: '帮我安排学习计划' } })
       const plain = scenario === 'plain send'
       expect(screen.getAllByRole('button', { name: /^发送/ })).toHaveLength(1)
@@ -290,7 +290,7 @@ describe('小迪 digital-human conversation', () => {
     vi.stubGlobal('speechSynthesis', { speak, cancel, getVoices: () => [] })
     await start()
     fetchMock.mockImplementation((url) => url.endsWith('/tts') ? json({}, 503) : json(answer('不把读书计划说得太复杂。')))
-    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     fireEvent.change(draft, { target: { value: '先问学习计划' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
     const article = (await screen.findByText('不把读书计划说得太复杂。')).closest('article')
@@ -408,7 +408,7 @@ describe('小迪 digital-human conversation', () => {
     await send('先听一条普通回答')
     fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
     fireEvent.click(screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。'))
-    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     fireEvent.change(draft, { target: { value: '保留草稿' } })
     const reply = screen.getByText('一周可以分三次，每次学习一小时。').closest('article')
     fireEvent.click(reply.querySelector('.jdt-bubble-tts'))
@@ -524,7 +524,7 @@ describe('小迪 digital-human conversation', () => {
     fireEvent.click(screen.getByText('语音、记忆与工具', { exact: true }))
     const consent = screen.getByLabelText('我同意保存并使用偏好记忆')
     await waitFor(() => expect(consent.checked).toBe(true))
-    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     const sendQuestion = (text) => {
       fireEvent.change(draft, { target: { value: text } })
       fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
@@ -612,7 +612,7 @@ describe('小迪 digital-human conversation', () => {
       fireEvent.click(screen.getByText('语音、记忆与工具', { exact: true }))
     }
     const ask = async (index) => {
-      fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: `设置生命周期问题-${index}` } })
+      fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: `设置生命周期问题-${index}` } })
       fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
       await screen.findByText(`设置生命周期回复-${index}`)
     }
@@ -683,7 +683,7 @@ describe('小迪 digital-human conversation', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
     fireEvent.click(screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。'))
-    const field = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const field = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     fireEvent.change(field, { target: { value: original } })
 
     const startRecording = () => fireEvent.click(screen.getByRole('button', { name: '开始录音／监听打断' }))
@@ -724,7 +724,7 @@ describe('小迪 digital-human conversation', () => {
     fireEvent.click(screen.getByText('语音、记忆与工具'))
     await screen.findByText('标准音色已配置',{exact:false})
     fireEvent.click(screen.getByLabelText('为新回答准备朗读（逐条核对确认）'))
-    fireEvent.change(screen.getByRole('textbox',{name:'发给小迪的消息'}),{target:{value:'问候一下'}})
+    fireEvent.change(screen.getByRole('textbox',{name:'发给灵儿的消息'}),{target:{value:'问候一下'}})
     fireEvent.click(screen.getByText('发送 ↑'))
     await screen.findByText('你好')
     fireEvent.click(screen.getByLabelText('我已核对本条回答，同意发送给语音服务私下朗读。'))
@@ -754,33 +754,30 @@ describe('小迪 digital-human conversation', () => {
     expect(caption.textContent).toContain(mode==='original'?'原文逐字时间轴':'服务商归一化文本时间轴')
   })
 
-  it('reuses the unchanged David portrait as a disclosed preview while retaining Xiaodi agent identity', async () => {
+  it('uses the supplied portrait while retaining the jdt conversation identity', async () => {
     await start()
-    const portrait = screen.getByRole('img', {name:'小迪艺术重建肖像'})
-    expect(portrait.getAttribute('src')).toBe('/assets/digital-human/portraits-v1/david.webp')
-    expect(portrait.dataset.portraitCharacterId).toBe('david')
-    expect(portrait.dataset.reviewState).toBe('PREVIEW_ONLY')
-    const metadata=JSON.parse(readFileSync('public/assets/digital-human/portraits-v1/david.json','utf8'))
-    const bytes=readFileSync('public/assets/digital-human/portraits-v1/david.webp')
-    expect(createHash('sha256').update(bytes).digest('hex')).toBe(metadata.sha256)
-    expect(portrait.dataset.portraitSha256).toBe(metadata.sha256)
+    const portrait = screen.getByRole('img', {name:'灵儿头像'})
+    expect(portrait.getAttribute('src')).toBe('/assets/digital-human/xiaodi/linger.webp')
+    expect(portrait.closest('[data-persona="jdt"]').dataset.visualSource).toBe('linger')
+    const metadata=JSON.parse(readFileSync('public/assets/digital-human/xiaodi/linger-preview.json','utf8'))
+    const bytes=readFileSync(`public${portrait.getAttribute('src')}`)
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(metadata.sourcePortraitSha256)
     expect(metadata.reviewState).toBe('PREVIEW_ONLY')
-    expect(screen.getByText('复用大卫艺术肖像 · 对话角色仍为小迪')).toBeTruthy()
-    expect(screen.getByText('艺术重建 · 非历史真实肖像 · 待人工审核')).toBeTruthy()
+    expect(metadata.productionApproved).toBe(false)
     await send('安排学习')
     expect(turns[0].agent).toBe('jdt')
     expect(fetchMock.mock.calls.some(([url])=>String(url).includes('/avatar/token'))).toBe(false)
     expect(document.querySelector('iframe')).toBeNull()
   })
 
-  it('can retry the reused image without changing consent or blocking the text conversation', async () => {
+  it('can retry the supplied image without changing consent or blocking the text conversation', async () => {
     await start()
-    fireEvent.error(screen.getByRole('img',{name:'小迪艺术重建肖像'}))
-    expect(screen.getByRole('img',{name:'小迪头像暂不可用'})).toBeTruthy()
+    fireEvent.error(screen.getByRole('img',{name:'灵儿头像'}))
+    expect(screen.getByRole('img',{name:'灵儿头像暂不可用'})).toBeTruthy()
     expect(screen.getByRole('checkbox').checked).toBe(true)
     await send('学习计划')
     fireEvent.click(screen.getByRole('button',{name:'重试头像'}))
-    expect(screen.getByRole('img',{name:'小迪艺术重建肖像'}).getAttribute('src')).toBe('/assets/digital-human/portraits-v1/david.webp')
+    expect(screen.getByRole('img',{name:'灵儿头像'}).getAttribute('src')).toBe('/assets/digital-human/xiaodi/linger.webp')
     expect(screen.getByRole('checkbox').checked).toBe(true)
     expect(turns).toHaveLength(1)
   })
@@ -816,7 +813,7 @@ describe('小迪 digital-human conversation', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '你好' } })
     expect(screen.getByRole('button', { name: '发送 ↑' }).disabled).toBe(true)
     expect(document.querySelector('.jdt-avatar svg')).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 2 }).textContent).toContain('小迪')
+    expect(screen.getByRole('heading', { level: 2 }).textContent).toContain('灵儿')
     expect(document.body.textContent).not.toContain('JDT')
     await screen.findByText('文字对话')
     expect(turns).toEqual([])
@@ -837,12 +834,12 @@ describe('小迪 digital-human conversation', () => {
     expect(options.credentials).toBe('same-origin')
     expect(options.headers.Authorization).toBeUndefined()
     expect(persist).not.toHaveBeenCalled()
-    expect(screen.getAllByText('小迪 · AI 草稿 · 待核实')).toHaveLength(2)
+    expect(screen.getAllByText('灵儿 · AI 草稿 · 待核实')).toHaveLength(2)
   })
 
   it('keeps explicit failure and retries the same turn without duplicating it', async () => {
     await start()
-    fetchMock.mockImplementationOnce(() => json({ detail: '小迪暂时无法回应，请稍后重试' }, 502))
+    fetchMock.mockImplementationOnce(() => json({ detail: '灵儿暂时无法回应，请稍后重试' }, 502))
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '重试问题' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
     expect(await screen.findByRole('alert')).toBeTruthy()
@@ -862,7 +859,7 @@ describe('小迪 digital-human conversation', () => {
       if (turns.length === 2) return new Promise(resolve => { finishRetry = resolve })
       return json(answer(turns.length === 3 ? '原问题的回覆' : '新问题的回覆'))
     })
-    const field = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const field = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     const draft = '  另一个问题'
     const edited = draft + '\n补充内容😊  '
     const submit = () => fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
@@ -987,7 +984,7 @@ describe('小迪 digital-human conversation', () => {
   it('blocks anonymous sending and keeps human safety support available', () => {
     const onOpenSafety = vi.fn()
     render(<JdtChat onOpenSafety={onOpenSafety} />)
-    expect(screen.getByText('请先登录，再与小迪对话。')).toBeTruthy()
+    expect(screen.getByText('请先登录，再与灵儿对话。')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /打开安全帮助/ }))
     expect(onOpenSafety).toHaveBeenCalledOnce()
     expect(fetchMock).not.toHaveBeenCalled()
@@ -1006,10 +1003,10 @@ describe('小迪 digital-human conversation', () => {
   it('shows unconfigured service honestly and can reconnect', async () => {
     fetchMock.mockImplementationOnce(() => json({ jdtConfigured: false }))
     render(<JdtChat user={USER} />)
-    expect(await screen.findByText('小迪的 AI 服务尚未配置，请稍后再试。')).toBeTruthy()
+    expect(await screen.findByText('灵儿的 AI 服务尚未配置，请稍后再试。')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '重新连接' }))
     await screen.findByText('文字对话')
-    expect(screen.queryByText('小迪的 AI 服务尚未配置，请稍后再试。')).toBeNull()
+    expect(screen.queryByText('灵儿的 AI 服务尚未配置，请稍后再试。')).toBeNull()
   })
 
   it('renders model text as text, rejects cross-character or speech-approved payloads', async () => {
@@ -1028,9 +1025,9 @@ describe('小迪 digital-human conversation', () => {
   it('uses the existing bearer credential and English UI', async () => {
     setRuntimeLang('en'); setToken('fixture-bearer')
     render(<JdtChat user={USER} />)
-    expect(screen.getByRole('region', { name: 'Talk with Xiaodi' })).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 2 }).textContent).toContain('Xiaodi')
-    expect(t('小迪')).toBe('Xiaodi')
+    expect(screen.getByRole('region', { name: 'Talk with Ling’er' })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2 }).textContent).toContain('Ling’er')
+    expect(t('灵儿')).toBe('Ling’er')
     expect(document.body.textContent).not.toContain('JDT')
     await screen.findByText('Text conversation')
     expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer fixture-bearer')
@@ -1130,7 +1127,7 @@ describe('小迪 digital-human conversation', () => {
     await act(async () => finishTranscription(new Response(JSON.stringify({ transcript: '完整的录音草稿' }), {
       headers: { 'Content-Type': 'application/json' },
     })))
-    const field = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const field = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     await waitFor(() => expect(field.value).toBe('完整的录音草稿'))
     if (!playbackFirst) {
       expect(read().disabled).toBe(false)
@@ -1164,7 +1161,7 @@ describe('小迪 digital-human conversation', () => {
     fireEvent.click(screen.getByLabelText('为新回答准备朗读（逐条核对确认）'))
     await send('先准备一段回答')
     fireEvent.click(screen.getByLabelText('我已核对本条回答，同意发送给语音服务私下朗读。'))
-    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '后一条消息' } })
+    fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '后一条消息' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
     const chatNotice = (await screen.findByText('文字请求失败')).closest('[role="alert"]')
     const retry = screen.getByRole('button', { name: '重试这条消息' })
@@ -1227,7 +1224,7 @@ describe('小迪 digital-human conversation', () => {
     })
     fireEvent.click(screen.getByText('设置语音、记忆与工具'))
     fireEvent.click(screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。'))
-    const field = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const field = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     fireEvent.change(field, { target: { value: '旧问题' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
     if (turn === 'failed') await screen.findByText('上一条发送失败')
@@ -1266,7 +1263,7 @@ describe('小迪 digital-human conversation', () => {
     fireEvent.click(screen.getByText('设置语音、记忆与工具'))
     fireEvent.click(screen.getByText('语音、记忆与工具'))
     await screen.findByText('标准音色已配置', { exact: false })
-    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '旧问题' } })
+    fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '旧问题' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
     await screen.findByRole('button', { name: '重试这条消息' })
     fireEvent.click(screen.getByLabelText('为新回答准备朗读（逐条核对确认）'))
@@ -1280,7 +1277,7 @@ describe('小迪 digital-human conversation', () => {
     await act(async () => {})
     let finish
     fetchMock.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
-    fireEvent.change(screen.getByRole('textbox', {name:'发给小迪的消息'}), {target:{value:'打断前问题'}})
+    fireEvent.change(screen.getByRole('textbox', {name:'发给灵儿的消息'}), {target:{value:'打断前问题'}})
     fireEvent.click(screen.getByText('发送 ↑'))
     const signal = fetchMock.mock.calls.at(-1)[1].signal
     fireEvent.click(screen.getByRole('button', {name:'打断', exact:true}))
@@ -1307,7 +1304,7 @@ describe('小迪 digital-human conversation', () => {
     class Context {resume(){return Promise.resolve()}close(){return Promise.resolve()}decodeAudioData=decode}
     vi.stubGlobal('AudioContext',Context)
     fireEvent.click(screen.getByText('朗读本条回答'))
-    await screen.findByText('未收到有效的小迪回答，请稍后重试。')
+    await screen.findByText('未收到有效的灵儿回答，请稍后重试。')
     expect(decode).not.toHaveBeenCalled()
     expect(screen.queryByLabelText('音频逐字对齐文本')).toBeNull()
   })
@@ -1332,13 +1329,13 @@ describe('小迪 digital-human conversation', () => {
     fireEvent.click(screen.getByLabelText('同意将以上公开关键词发送给检索服务；不包含私密叙述'))
     fireEvent.click(screen.getByLabelText('提问时检索以上关键词并显示来源'))
 
-    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '第一次提问' } })
+    fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '第一次提问' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
     await screen.findByText('回复-1')
     expect(turns[0]).toMatchObject({ useMemory: true, webSearch: true, searchQuery: 'Python 教程', searchConsent: true, prepareSpeech: true })
 
     fireEvent.click(screen.getByText('设置语音、记忆与工具'))
-    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '关闭设置后第二次提问' } })
+    fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '关闭设置后第二次提问' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
     await screen.findByText('回复-2')
     expect(turns[1].prepareSpeech).toBeUndefined()
@@ -1371,7 +1368,7 @@ describe('小迪 digital-human conversation', () => {
     fireEvent.click(screen.getByRole('button', { name: '一键同意并启用语音' }))
     expect(talkBtn.disabled).toBe(false)
 
-    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '测试快捷语音' } })
+    fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '测试快捷语音' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
     await screen.findByText('快捷开启语音回复')
     expect(turns[0].prepareSpeech).toBe(true)
@@ -1441,7 +1438,7 @@ describe('小迪 digital-human conversation', () => {
     const startRealtime = await screen.findByRole('button', { name: '开始实时转写' })
     fireEvent.click(startRealtime)
     await screen.findByText('LISTENING')
-    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     fireEvent.change(draft, { target: { value: '保留草稿' } })
     const reply = screen.getByText('一周可以分三次，每次学习一小时。').closest('article')
     const readReviewed = () => screen.getByRole('button', { name: '朗读本条回答' })
@@ -1534,7 +1531,7 @@ describe('小迪 digital-human conversation', () => {
     fireEvent.change(mode, { target: { value: 'livekit' } })
     fireEvent.click(await screen.findByRole('button', { name: '开始实时转写' }))
     await screen.findByText('LISTENING')
-    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     fireEvent.change(draft, { target: { value: '保留原来的草稿' } })
     fireEvent.change(mode, { target: { value: 'recording' } })
     expect(disconnect).toHaveBeenCalledOnce()
@@ -1601,7 +1598,7 @@ describe('小迪 digital-human conversation', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
     fireEvent.click(screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。'))
-    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     fireEvent.change(draft, { target: { value: '保留原来的草稿' } })
     const mode = screen.getByLabelText('语音输入方式')
     const startRecording = () => fireEvent.click(screen.getByRole('button', { name: '开始录音／监听打断' }))
@@ -1675,7 +1672,7 @@ describe('小迪 digital-human conversation', () => {
     await start()
     fireEvent.click(screen.getByRole('button', { name: '开启语音' }))
     fireEvent.click(screen.getByRole('button', { name: '一键同意并启用语音' }))
-    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     fireEvent.change(draft, { target: { value: '保留文字草稿' } })
     fireEvent.click(screen.getByRole('button', { name: '开始录音／监听打断' }))
     await waitFor(() => expect(microphone).toHaveBeenCalledOnce())
@@ -1721,7 +1718,7 @@ describe('小迪 digital-human conversation', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: '开启语音' }))
     fireEvent.click(screen.getByRole('button', { name: '一键同意并启用语音' }))
-    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     fireEvent.change(draft, { target: { value: '原来的文字草稿' } })
     fireEvent.change(screen.getByLabelText('语音输入方式'), { target: { value: 'livekit' } })
     const startRealtime = await screen.findByRole('button', { name: '开始实时转写' })
@@ -1774,7 +1771,7 @@ describe('小迪 digital-human conversation', () => {
       static createObjectURL = () => 'blob:voice-test'
       static revokeObjectURL = vi.fn()
     })
-    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '试播一下' } })
+    fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '试播一下' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
     const message = (await screen.findByText(spoken)).closest('article')
     const rig = document.querySelector('.jdt-avatar')
@@ -1838,7 +1835,7 @@ describe('小迪 digital-human conversation', () => {
       })
       vi.stubGlobal('speechSynthesis', { speak, cancel, getVoices: () => [] })
 
-      fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '帮我想想' } })
+      fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '帮我想想' } })
       fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
       const article = (await screen.findByText(reply)).closest('article')
       const button = article.querySelector('.jdt-bubble-tts')
@@ -1898,7 +1895,7 @@ describe('小迪 digital-human conversation', () => {
         signal = init.signal
         return ['body', 'media', 'server-started'].includes(scenario) ? Promise.resolve(audioResponse) : stalled
       })
-      fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '帮我想想' } })
+      fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '帮我想想' } })
       fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
       const button = (await screen.findByText(reply)).closest('article').querySelector('.jdt-bubble-tts')
 
@@ -1978,7 +1975,7 @@ describe('小迪 digital-human conversation', () => {
       return json({ jdtConfigured: true })
     })
 
-    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '测试朗读' } })
+    fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '测试朗读' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
     await screen.findByText('不把我们啊理念')
 
@@ -2010,7 +2007,7 @@ describe('小迪 digital-human conversation', () => {
     expect(avatar.dataset.speaking).toBe('false')
     expect(avatar.dataset.viseme).toBe('REST')
 
-    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '信仰话题' } })
+    fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '信仰话题' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
     await screen.findByText('基督信仰提醒我们在教会与祷告中彼此守望。')
     expect(screen.getByText('朗读需独立人工内容审核。')).toBeTruthy()
@@ -2076,7 +2073,7 @@ describe('小迪 digital-human conversation', () => {
     await send('读一段话')
     fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
     fireEvent.click(screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。'))
-    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     fireEvent.change(draft, { target: { value: '保留草稿' } })
 
     fireEvent.click(screen.getByRole('button', { name: '开始录音／监听打断' }))
@@ -2147,7 +2144,7 @@ describe('小迪 digital-human conversation', () => {
     ['reviewed-preparing', 'visibilitychange'],
     ['reviewed-speaking', 'visibilitychange'],
     ['reviewed-pending-mic', 'pagehide'],
-  ])('stops Xiaodi playback when the page leaves the foreground (%s, %s)', async (mode, hideEvent) => {
+  ])('stops Ling’er playback when the page leaves the foreground (%s, %s)', async (mode, hideEvent) => {
     const { webcrypto } = await import('node:crypto')
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     await start()
@@ -2283,7 +2280,7 @@ describe('小迪 digital-human conversation', () => {
     if (mode === 'reviewed-pending-mic') {
       fireEvent.click(screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。'))
     }
-    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     fireEvent.change(draft, { target: { value: '朗读测试' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
     await screen.findByText(replyText)
@@ -2416,16 +2413,16 @@ describe('小迪 digital-human conversation', () => {
   })
 
   it.each([
-    ['speech-truncated-json', '未收到有效的小迪回答，请稍后重试。'],
-    ['speech-null-json', '未收到有效的小迪回答，请稍后重试。'],
-    ['speech-error-html-502', '小迪暂时无法回应，请稍后重试。'],
-    ['speech-error-null', '小迪暂时无法回应，请稍后重试。'],
-    ['speech-error-blank-detail', '小迪暂时无法回应，请稍后重试。'],
+    ['speech-truncated-json', '未收到有效的灵儿回答，请稍后重试。'],
+    ['speech-null-json', '未收到有效的灵儿回答，请稍后重试。'],
+    ['speech-error-html-502', '灵儿暂时无法回应，请稍后重试。'],
+    ['speech-error-null', '灵儿暂时无法回应，请稍后重试。'],
+    ['speech-error-blank-detail', '灵儿暂时无法回应，请稍后重试。'],
     ['speech-error-body-abort', null],
     ['speech-body-abort', null],
-    ['avatar-html-502', '小迪暂时无法回应，请稍后重试。'],
-    ['avatar-html-200', '未收到有效的小迪回答，请稍后重试。'],
-    ['avatar-empty-array-200', '未收到有效的小迪回答，请稍后重试。'],
+    ['avatar-html-502', '灵儿暂时无法回应，请稍后重试。'],
+    ['avatar-html-200', '未收到有效的灵儿回答，请稍后重试。'],
+    ['avatar-empty-array-200', '未收到有效的灵儿回答，请稍后重试。'],
     ['avatar-body-abort', null],
   ])('guards reviewed speech and avatar token endpoints against malformed gateway responses (%s)', async (scenario, expectedAlert) => {
     await start()
@@ -2510,7 +2507,7 @@ describe('小迪 digital-human conversation', () => {
       fireEvent.click(lipToggle)
     }
     await send('测试语音网关异常')
-    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     fireEvent.change(draft, { target: { value: '保留输入框草稿' } })
     fireEvent.click(screen.getByLabelText('我已核对本条回答，同意发送给语音服务私下朗读。'))
     fireEvent.click(screen.getByRole('button', { name: '朗读本条回答' }))
@@ -2531,11 +2528,11 @@ describe('小迪 digital-human conversation', () => {
   })
 
   it.each([
-    ['html-502', 502, () => Promise.reject(new SyntaxError("Unexpected token '<'")), '小迪暂时无法回应，请稍后重试。'],
-    ['null-502', 502, async () => null, '小迪暂时无法回应，请稍后重试。'],
-    ['blank-detail-503', 503, async () => ({ detail: '   ' }), '小迪暂时无法回应，请稍后重试。'],
-    ['null-200', 200, async () => null, '未收到有效的小迪回答，请稍后重试。'],
-    ['array-200', 200, async () => [], '未收到有效的小迪回答，请稍后重试。'],
+    ['html-502', 502, () => Promise.reject(new SyntaxError("Unexpected token '<'")), '灵儿暂时无法回应，请稍后重试。'],
+    ['null-502', 502, async () => null, '灵儿暂时无法回应，请稍后重试。'],
+    ['blank-detail-503', 503, async () => ({ detail: '   ' }), '灵儿暂时无法回应，请稍后重试。'],
+    ['null-200', 200, async () => null, '未收到有效的灵儿回答，请稍后重试。'],
+    ['array-200', 200, async () => [], '未收到有效的灵儿回答，请稍后重试。'],
     ['body-abort-200', 200, null, '已停止本次回答。'],
   ])('guards chat turns against malformed gateway responses and keeps retry visible (%s, %i)', async (label, status, readJson, expectedAlert) => {
     await start()
@@ -2561,7 +2558,7 @@ describe('小迪 digital-human conversation', () => {
       }
       return json({ jdtConfigured: true })
     })
-    fireEvent.change(screen.getByRole('textbox', { name: '发给小迪的消息' }), { target: { value: '测试聊天网关异常' } })
+    fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '测试聊天网关异常' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
     if (label === 'body-abort-200') {
       await waitingBody
@@ -2581,7 +2578,7 @@ describe('小迪 digital-human conversation', () => {
     ['html-200', 'zh', null, { status: 200, type: 'text/html', body: '<!doctype html>' }, '语音转写服务响应无效，请稍后重试。'],
     ['fastapi-422', 'zh', null, { status: 422, type: 'application/json', body: { detail: [{ msg: '音频文件缺失' }] } }, '音频文件缺失'],
     ['bearer-html-502-en', 'en', 'fixture-voice-bearer', { status: 502, type: 'text/html', jsonError: new SyntaxError('Unexpected token <') }, 'Speech transcription failed. Please try again or continue in text.'],
-  ])('guards Xiaodi recorded transcription responses and forwards bearer auth (%s)', async (_label, uiLang, bearer, failureFixture, expectedAlert) => {
+  ])('guards Ling’er recorded transcription responses and forwards bearer auth (%s)', async (_label, uiLang, bearer, failureFixture, expectedAlert) => {
     const english = uiLang === 'en'
     if (english) setRuntimeLang('en')
     if (bearer) setToken(bearer)
@@ -2645,7 +2642,7 @@ describe('小迪 digital-human conversation', () => {
     fireEvent.click(screen.getByRole('button', { name: english ? /Enable voice/ : /开启语音/ }))
     fireEvent.click(screen.getByRole('button', { name: english ? 'Agree & enable voice' : '一键同意并启用语音' }))
 
-    const draft = screen.getByRole('textbox', { name: english ? 'Message to Xiaodi' : '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: english ? 'Message to Ling’er' : '发给灵儿的消息' })
     const initialDraft = english ? 'Keep existing draft' : '保留已有草稿'
     fireEvent.change(draft, { target: { value: initialDraft } })
 
@@ -2737,7 +2734,7 @@ describe('小迪 digital-human conversation', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '开启语音' }))
     fireEvent.click(screen.getByRole('button', { name: '一键同意并启用语音' }))
-    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     const sendBtn = screen.getByRole('button', { name: '发送 ↑' })
 
     fireEvent.change(draft, { target: { value: '首轮失败问题' } })
@@ -2878,7 +2875,7 @@ describe('小迪 digital-human conversation', () => {
     const startRealtime = await screen.findByRole('button', { name: english ? 'Start realtime input' : '开始实时转写' })
     expect(startRealtime.disabled).toBe(false)
 
-    const draft = screen.getByRole('textbox', { name: english ? 'Message to Xiaodi' : '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: english ? 'Message to Ling’er' : '发给灵儿的消息' })
     fireEvent.change(draft, { target: { value: english ? 'Ask something' : '提个问题' } })
     fireEvent.click(screen.getByRole('button', { name: english ? 'Send ↑' : '发送 ↑' }))
     const article = (await screen.findByText(reply)).closest('article')
@@ -3002,7 +2999,7 @@ describe('小迪 digital-human conversation', () => {
     fireEvent.click(screen.getByRole('button', { name: english ? /Enable voice/ : /开启语音/ }))
     fireEvent.click(screen.getByRole('button', { name: english ? 'Agree & enable voice' : '一键同意并启用语音' }))
 
-    const draft = screen.getByRole('textbox', { name: english ? 'Message to Xiaodi' : '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: english ? 'Message to Ling’er' : '发给灵儿的消息' })
     fireEvent.change(draft, { target: { value: english ? 'Read with bounded input release' : '测试播报前输入释放上界' } })
     fireEvent.click(screen.getByRole('button', { name: english ? 'Send ↑' : '发送 ↑' }))
     const reply = (await screen.findByText(replyText)).closest('article')
@@ -3088,7 +3085,7 @@ describe('小迪 digital-human conversation', () => {
     fireEvent.click(screen.getByRole('button', { name: /开启语音/ }))
     fireEvent.click(screen.getByRole('button', { name: '一键同意并启用语音' }))
 
-    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     const sendBtn = screen.getByRole('button', { name: '发送 ↑' })
     fireEvent.change(draft, { target: { value: '先拿一条回答' } })
     fireEvent.click(sendBtn)

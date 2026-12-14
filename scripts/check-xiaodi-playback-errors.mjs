@@ -38,7 +38,7 @@ const options = {
       server.middlewares.use(fixturePath, async (_request, response, next) => {
         try {
           const html = await server.transformIndexHtml(fixturePath,
-            `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Xiaodi playback regression</title>
+            `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Ling’er playback regression</title>
             <main id="root"></main><script type="module" src="/@id/__x00__${moduleId}"></script></html>`)
           response.setHeader('Content-Type', 'text/html; charset=utf-8')
           response.end(html)
@@ -64,11 +64,11 @@ const options = {
 
 const scenarios = [
   {lang:'zh', consent:'我同意将本次对话发送给 AI 服务，并知晓上述边界。', configure:'设置语音、记忆与工具',
-    panel:'语音、记忆与工具', prepare:'为新回答准备朗读（逐条核对确认）', input:'发给小迪的消息', send:'发送 ↑',
+    panel:'语音、记忆与工具', prepare:'为新回答准备朗读（逐条核对确认）', input:'发给灵儿的消息', send:'发送 ↑',
     approve:'我已核对本条回答，同意发送给语音服务私下朗读。', read:'朗读本条回答', cancel:'取消语音', retry:'重试这条消息',
     mic:'同意麦克风录音并上传转写，识别后核对文字再发送。', start:'开始录音／监听打断', finish:'结束录音', locale:'zh-CN'},
   {lang:'en', consent:'I agree to send this conversation to the AI service and understand these boundaries.', configure:'Configure voice, memory and tools',
-    panel:'Voice, memory and tools', prepare:'Prepare new answers for private playback (review each answer)', input:'Message to Xiaodi', send:'Send ↑',
+    panel:'Voice, memory and tools', prepare:'Prepare new answers for private playback (review each answer)', input:'Message to Ling’er', send:'Send ↑',
     approve:'I reviewed this answer; send it to the voice provider for private playback.', read:'Read this answer', cancel:'Cancel voice', retry:'Retry this message',
     mic:'Allow microphone recording and upload for transcription; review the text before sending.',
     start:'Start recording / listen to interrupt', finish:'Finish recording', locale:'en-US'},

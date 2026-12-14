@@ -95,14 +95,14 @@ it('shows actual service failure and keeps search disabled without consent', asy
 
 it('shows configured voice metadata without inventing preset, cloning or exclusivity claims', async () => {
   vi.stubGlobal('fetch',vi.fn(async (url)=>({ok:true,json:async()=>url.endsWith('/runtime')
-    ? {voice:{configured:true,profile:{voiceKind:'CONFIGURED_VOICE',name:'小迪原创候选'},timingKind:'PROVIDER_CHARACTER_ALIGNMENT'}}
+    ? {voice:{configured:true,profile:{voiceKind:'CONFIGURED_VOICE',name:'灵儿原创候选'},timingKind:'PROVIDER_CHARACTER_ALIGNMENT'}}
     : {enabled:false,items:[]}})))
   render(<JdtCapabilitiesPanel />)
   fireEvent.click(screen.getByText('语音、记忆与工具'))
-  await screen.findByText('当前音色：小迪原创候选')
+  await screen.findByText('当前音色：灵儿原创候选')
   expect(screen.getByText(/来源、克隆属性及独占授权尚未自动核实/)).toBeTruthy()
   expect(screen.getByText(/尚不是精确音素口型/)).toBeTruthy()
-  expect(screen.queryByText(/小迪标准音色采用服务商预设音色/)).toBeNull()
+  expect(screen.queryByText(/灵儿标准音色采用服务商预设音色/)).toBeNull()
 })
 
 it('keeps voice and avatar runtime usable when memory fails, then independently reloads memory', async () => {

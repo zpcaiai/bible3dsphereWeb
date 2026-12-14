@@ -1,0 +1,12 @@
+{
+  "id": "jdt-linger-portrait-preview-v1",
+  "asset": "linger-preview.glb",
+  "bytes": 1673340,
+  "sha256": "4991001f0faec0418ee40bddd15fe296d7ed7fe1d30d46bbfb47a95501bb6227",
+  "sourcePortrait": "linger.webp",
+  "sourcePortraitSha256": "af8766578542b2930743392da70b780fd3c3f7fb5f98ef090076e5e8aec87b5f",
+  "sourcePortraitBytes": 36256,
+  "reviewState": "PREVIEW_ONLY",
+  "productionApproved": false,
+  "origin": "Portrait relief and facial preview morphs fitted to the user-provided Ling’er avatar."
+}

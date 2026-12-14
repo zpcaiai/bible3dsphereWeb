@@ -99,11 +99,11 @@ it('animates 5-viseme 3D lip shapes, dual-eye blinking, gaze highlights, eyebrow
 })
 
 it('binds the source portrait and ten deformable mesh targets, and releases the mouth at rest', async () => {
-  const manifest = JSON.parse(readFileSync('public/assets/digital-human/xiaodi/provenance-v2.json', 'utf8'))
+  const manifest = JSON.parse(readFileSync('public/assets/digital-human/xiaodi/linger-preview.json', 'utf8'))
   expect(() => validatePortraitManifest(manifest)).not.toThrow()
   expect(() => validatePortraitManifest({ ...manifest, sourcePortrait: 'alternate.webp' })).toThrow()
   expect(() => validatePortraitManifest({ ...manifest, sourcePortraitSha256: 'b'.repeat(64) })).toThrow()
-  const raw = readFileSync('public/assets/digital-human/xiaodi/portrait-v2.glb')
+  const raw = readFileSync('public/assets/digital-human/xiaodi/linger-preview.glb')
   const { scene } = await new GLTFLoader().parseAsync(Uint8Array.from(raw).buffer, '')
   const rig = bindPortraitExpression(scene)
   let front
@@ -140,7 +140,7 @@ it('binds the source portrait and ten deformable mesh targets, and releases the 
 })
 
 it('hashes cross-realm mesh and portrait bytes via Uint8Array before decoding', async () => {
-  const manifest = JSON.parse(readFileSync('public/assets/digital-human/xiaodi/provenance-v2.json', 'utf8'))
+  const manifest = JSON.parse(readFileSync('public/assets/digital-human/xiaodi/linger-preview.json', 'utf8'))
   function foreignBuffer(path) {
     const raw = readFileSync(path)
     const view = runInNewContext('new Uint8Array(length)', { length: raw.byteLength })
@@ -148,8 +148,8 @@ it('hashes cross-realm mesh and portrait bytes via Uint8Array before decoding', 
     expect(view.buffer instanceof ArrayBuffer).toBe(false)
     return view.buffer
   }
-  const mesh = foreignBuffer('public/assets/digital-human/xiaodi/portrait-v2.glb')
-  const photo = foreignBuffer('public/assets/digital-human/portraits-v1/david.webp')
+  const mesh = foreignBuffer('public/assets/digital-human/xiaodi/linger-preview.glb')
+  const photo = foreignBuffer('public/assets/digital-human/xiaodi/linger.webp')
 
   const digestCalls = []
   const strictCrypto = {
@@ -164,7 +164,7 @@ it('hashes cross-realm mesh and portrait bytes via Uint8Array before decoding', 
   const beforeCrypto = globalThis.crypto
   Object.defineProperty(globalThis, 'crypto', { value: strictCrypto, configurable: true })
   vi.stubGlobal('fetch', vi.fn(async (url) => {
-    if (String(url).endsWith('provenance-v2.json')) return { ok: true, json: async () => manifest }
+    if (String(url).endsWith('linger-preview.json')) return { ok: true, json: async () => manifest }
     return { ok: true, arrayBuffer: async () => String(url).endsWith('.glb') ? mesh : photo }
   }))
   try {
@@ -178,21 +178,21 @@ it('hashes cross-realm mesh and portrait bytes via Uint8Array before decoding', 
 })
 
 it.each([
-  ['provenance-v2.json', 'en'],
-  ['portrait-v2.glb', 'zh'],
-  ['david.webp', 'zh'],
+  ['linger-preview.json', 'en'],
+  ['linger-preview.glb', 'zh'],
+  ['linger.webp', 'zh'],
 ])('bounds a stalled 3D preview asset and retries on demand (%s)', async (asset, lang) => {
-  const manifest = JSON.parse(readFileSync('public/assets/digital-human/xiaodi/provenance-v2.json', 'utf8'))
-  const mesh = Uint8Array.from(readFileSync('public/assets/digital-human/xiaodi/portrait-v2.glb')).buffer
-  const portrait = Uint8Array.from(readFileSync('public/assets/digital-human/portraits-v1/david.webp')).buffer
+  const manifest = JSON.parse(readFileSync('public/assets/digital-human/xiaodi/linger-preview.json', 'utf8'))
+  const mesh = Uint8Array.from(readFileSync('public/assets/digital-human/xiaodi/linger-preview.glb')).buffer
+  const portrait = Uint8Array.from(readFileSync('public/assets/digital-human/xiaodi/linger.webp')).buffer
   const manifestResponse = { ok: true, json: async () => manifest }
-  const assetResponse = (path) => path.endsWith('provenance-v2.json') ? manifestResponse : {
+  const assetResponse = (path) => path.endsWith('linger-preview.json') ? manifestResponse : {
     ok: true, arrayBuffer: async () => path.endsWith('.glb') ? mesh : portrait,
   }
   let finishOld
   let attempts = 0
   const request = vi.fn((path) => {
-    if (String(path).endsWith('provenance-v2.json')) attempts++
+    if (String(path).endsWith('linger-preview.json')) attempts++
     if (attempts > 1) return new Promise(() => {})
     if (String(path).endsWith(asset)) {
       return new Promise((resolve) => { finishOld = () => resolve(assetResponse(path)) })
