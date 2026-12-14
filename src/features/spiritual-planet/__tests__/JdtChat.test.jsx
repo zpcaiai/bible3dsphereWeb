@@ -45,6 +45,51 @@ async function send(text) {
 }
 
 describe('灵儿 digital-human conversation', () => {
+  it('shows voice by default with a pinned photo and separate send row, and preserves text when switching', async () => {
+    await start()
+    const photo = screen.getByAltText('灵儿照片')
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
+    const send = screen.getByRole('button', { name: '发送 ↑' })
+    expect(photo.compareDocumentPosition(draft) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(send.parentElement.classList.contains('jdt-send-row')).toBe(true)
+    expect(screen.getByRole('button', { name: '按住说话' }).disabled).toBe(true)
+    fireEvent.change(draft, { target: { value: '保留这段草稿' } })
+    fireEvent.click(screen.getByRole('button', { name: '切换文字' }))
+    expect(screen.queryByRole('button', { name: '按住说话' })).toBeNull()
+    expect(draft.value).toBe('保留这段草稿')
+    fireEvent.click(screen.getByRole('button', { name: '切换语音' }))
+    expect(screen.getByRole('button', { name: '按住说话' })).toBeTruthy()
+    expect(screen.getByAltText('灵儿照片')).toBe(photo)
+  })
+
+  it.each(['release', 'cancel', 'permission pending'])(
+    'holds recording only for the active gesture (%s)', async (scenario) => {
+      const { JdtVoiceSession } = await import('../digital-human/JdtVoiceSession')
+      const capture = vi.spyOn(JdtVoiceSession.prototype, 'startCapture').mockImplementation(async function () {
+        this.reportCaptureState(scenario === 'permission pending' ? 'MIC_REQUESTED' : 'LISTENING')
+      })
+      const finish = vi.spyOn(JdtVoiceSession.prototype, 'stopCapture').mockImplementation(function () {
+        this.reportCaptureState('IDLE')
+        this.onTranscript('核对后的语音草稿')
+      })
+      const cancel = vi.spyOn(JdtVoiceSession.prototype, 'cancelCapture')
+      await start()
+      fireEvent.click(screen.getByRole('button', { name: '同意录音转写' }))
+      const hold = screen.getByRole('button', { name: '按住说话' })
+      const pointer = (name) => fireEvent(hold, Object.assign(new Event(name, { bubbles: true, cancelable: true }),
+        { pointerId: 7, button: 0, isPrimary: true }))
+      pointer('pointerdown')
+      expect(capture).toHaveBeenCalledWith(expect.objectContaining({ consent: true, autoStop: false }))
+      expect(finish).not.toHaveBeenCalled()
+      pointer(scenario === 'cancel' ? 'pointercancel' : 'pointerup')
+      expect(finish).toHaveBeenCalledTimes(scenario === 'release' ? 1 : 0)
+      expect(cancel).toHaveBeenCalledTimes(scenario === 'release' ? 0 : 1)
+      expect(screen.getByRole('textbox', { name: '发给灵儿的消息' }).value)
+        .toBe(scenario === 'release' ? '核对后的语音草稿' : '')
+      expect(turns).toHaveLength(0)
+    },
+  )
+
   it('allows only the direct-entry guest mode to send without account credentials', async () => {
     setToken('existing-in-memory-session')
     const defaultRequest = fetchMock.getMockImplementation()
@@ -66,7 +111,7 @@ describe('灵儿 digital-human conversation', () => {
       headers: { 'Content-Type': 'application/json' },
     }))
     expect(turns).toEqual([{ consent: true, messages: [{ role: 'user', content: '每周只有两小时，怎么安排学习？' }] }])
-    fireEvent.click(screen.getByRole('button', { name: '开启语音' }))
+    fireEvent.click(screen.getByRole('button', { name: '开启语音设置' }))
     expect(screen.getByRole('button', { name: '开始录音／监听打断' }).disabled).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: '一键同意并启用语音' }))
     expect(screen.getByRole('button', { name: '开始录音／监听打断' }).disabled).toBe(false)
@@ -1759,7 +1804,7 @@ describe('灵儿 digital-human conversation', () => {
       stop() { this.state = 'inactive'; this.onstop?.() }
     })
     await start()
-    fireEvent.click(screen.getByRole('button', { name: '开启语音' }))
+    fireEvent.click(screen.getByRole('button', { name: '开启语音设置' }))
     fireEvent.click(screen.getByRole('button', { name: '一键同意并启用语音' }))
     const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     fireEvent.change(draft, { target: { value: '保留文字草稿' } })
@@ -1805,7 +1850,7 @@ describe('灵儿 digital-human conversation', () => {
       if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
       return json(answer())
     })
-    fireEvent.click(screen.getByRole('button', { name: '开启语音' }))
+    fireEvent.click(screen.getByRole('button', { name: '开启语音设置' }))
     fireEvent.click(screen.getByRole('button', { name: '一键同意并启用语音' }))
     const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     fireEvent.change(draft, { target: { value: '原来的文字草稿' } })
@@ -2821,7 +2866,7 @@ describe('灵儿 digital-human conversation', () => {
       return json({ jdtConfigured: true })
     })
 
-    fireEvent.click(screen.getByRole('button', { name: '开启语音' }))
+    fireEvent.click(screen.getByRole('button', { name: '开启语音设置' }))
     fireEvent.click(screen.getByRole('button', { name: '一键同意并启用语音' }))
     const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     const sendBtn = screen.getByRole('button', { name: '发送 ↑' })
