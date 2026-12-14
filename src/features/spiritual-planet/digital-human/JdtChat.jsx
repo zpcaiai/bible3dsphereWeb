@@ -317,6 +317,9 @@ function JdtConversation({ user, onOpenSafety }) {
     : captureListening
       ? (lang === 'en' ? 'Finish recording' : '结束录音')
       : (lang === 'en' ? 'Start recording / listen to interrupt' : '开始录音／监听打断')
+  const waitingForSpeechLabel = bubbleReadingIndex === null
+    ? (lang === 'en' ? 'Listening. Go ahead with your question.' : '正在监听，请继续提问。')
+    : (lang === 'en' ? 'Listening. Speak to stop playback, then continue your question.' : '正在监听。说话打断朗读后，请继续提问。')
   const displayedVoiceState = captureBusy
     ? captureState
     : (bubbleReadingIndex !== null && voiceState === 'IDLE' ? 'SPEAKING' : (voiceState === 'IDLE' ? captureState : voiceState))
@@ -990,7 +993,7 @@ function JdtConversation({ user, onOpenSafety }) {
           <button type="button" onClick={() => { stopBubbleTts(); voice.current?.interrupt(); interruptTurn(); setVoiceRevision((value) => value + 1) }}>{lang === 'en' ? 'Interrupt' : '打断'}</button>
           <button type="button" onClick={() => { stopBubbleTts(); voice.current?.reset(); setCaptureError(''); setPlaybackError(''); interruptTurn(); setVoiceRevision((value) => value + 1) }}>{lang === 'en' ? 'Cancel voice' : '取消语音'}</button>
           {voiceState === 'WAITING_FOR_TOUCH' && <p role="status">{lang === 'en' ? 'Tap the avatar to allow audio playback, or cancel.' : '请轻点人物播放声音，或取消本次朗读。'}</p>}
-          <span role="status">{({ IDLE:lang === 'en' ? 'Voice idle' : '语音空闲', MIC_REQUESTED:lang === 'en' ? 'Requesting microphone' : '正在申请麦克风', LISTENING:lang === 'en' ? 'Listening; sustained speech interrupts playback' : '正在录音；持续说话可打断朗读', WAITING_FOR_SPEECH:lang === 'en' ? 'Listening. Speak to stop playback, then continue your question.' : '正在监听。说话打断朗读后，请继续提问。', TRANSCRIBING:lang === 'en' ? 'Transcribing' : '正在转写', PREPARING_AUDIO:lang === 'en' ? 'Preparing audio' : '正在生成语音', SPEAKING:lang === 'en' ? 'Speaking' : '正在朗读', ERROR:lang === 'en' ? 'Voice unavailable; use text' : '语音未完成，可使用文字' })[displayedVoiceState]}</span>
+          <span role="status">{({ IDLE:lang === 'en' ? 'Voice idle' : '语音空闲', MIC_REQUESTED:lang === 'en' ? 'Requesting microphone' : '正在申请麦克风', LISTENING:lang === 'en' ? 'Listening; sustained speech interrupts playback' : '正在录音；持续说话可打断朗读', WAITING_FOR_SPEECH:waitingForSpeechLabel, TRANSCRIBING:lang === 'en' ? 'Transcribing' : '正在转写', PREPARING_AUDIO:lang === 'en' ? 'Preparing audio' : '正在生成语音', SPEAKING:lang === 'en' ? 'Speaking' : '正在朗读', ERROR:lang === 'en' ? 'Voice unavailable; use text' : '语音未完成，可使用文字' })[displayedVoiceState]}</span>
         </div>}
         <form className="jdt-compose-form" onSubmit={(e) => { e.preventDefault(); void send() }}>
           {signedIn && <button type="button" className={`jdt-voice-entry ${features ? 'is-open' : ''}`} aria-expanded={features} onClick={() => toggleVoicePanel(true)}><span aria-hidden="true">🎙 </span>{lang === 'en' ? (features ? 'Hide voice' : 'Enable voice') : (features ? '收起语音' : '开启语音')}</button>}

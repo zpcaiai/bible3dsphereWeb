@@ -40,13 +40,19 @@ async function send(text) {
 }
 
 describe('小迪 digital-human conversation', () => {
-  it.each(['speech', 'manual stop', 'silent finish', 'pending playback', 'media error', 'recorder error'])('handles ordinary playback interruption with %s', async (action) => {
+  it.each([
+    'speech', 'manual stop', 'silent finish', 'pending playback', 'media error', 'recorder error',
+    'echo disabled', 'echo unknown', 'remote-only echo', 'full echo cancellation',
+  ])('handles ordinary playback interruption with %s', async (action) => {
     let audio, level = 0
     let frameId = 0
     const frames = new Map()
     const startRecorder = vi.fn()
     const stopTrack = vi.fn()
-    const track = { readyState: 'live', stop: stopTrack }
+    const echoCancellation = action === 'echo disabled' ? false
+      : action === 'echo unknown' ? undefined
+        : action === 'remote-only echo' ? 'remote-only' : action === 'full echo cancellation' ? 'all' : true
+    const track = { readyState: 'live', stop: stopTrack, getSettings: () => ({ echoCancellation }) }
     const mic = vi.fn(async () => ({ getTracks: () => [track] }))
     const upload = vi.fn(async () => Response.json({ transcript: '新问题' }))
     const synthSpeak = vi.fn()
@@ -109,6 +115,17 @@ describe('小迪 digital-human conversation', () => {
     if (action === 'pending playback') {
       expect(audio.pause).toHaveBeenCalledOnce()
       expect(startRecorder).toHaveBeenCalledOnce()
+      return
+    }
+
+    if (echoCancellation !== true && echoCancellation !== 'all') {
+      expect(audio.pause).toHaveBeenCalledOnce()
+      expect(startRecorder).not.toHaveBeenCalled()
+      expect(screen.getByText('正在监听，请继续提问。', { exact: true })).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: '结束监听' }))
+      expect(stopTrack).toHaveBeenCalledOnce()
+      expect(upload).not.toHaveBeenCalled()
+      expect(draft.value).toBe('保留草稿')
       return
     }
 

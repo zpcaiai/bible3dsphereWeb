@@ -147,6 +147,12 @@ export class JdtVoiceSession {
         handleMicEnd()
         return
       }
+      if (waitForSpeech && !tracks.every((track) => {
+        const echoCancellation = track.getSettings?.()?.echoCancellation
+        return echoCancellation === true || echoCancellation === 'all'
+      })) {
+        this.interrupt()
+      }
       const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find((t) => MediaRecorder.isTypeSupported(t))
       const recorder = new MediaRecorder(stream, type ? { mimeType: type } : {})
       this.recorder = recorder
