@@ -40,6 +40,90 @@ async function send(text) {
 }
 
 describe('小迪 digital-human conversation', () => {
+  it.each(['sustained speech', 'incomplete echo cancellation', 'track changes'])(
+    'keeps a qualified microphone during ordinary LiveKit duplex playback (%s)', async (scenario) => {
+      const { LiveKitRealtimeSession } = await import('../digital-human/LiveKitRealtimeSession')
+      let connection, audio, volume = 0, frame = 0
+      let qualified = scenario !== 'incomplete echo cancellation'
+      const track = { readyState: 'live', enabled: true, muted: false, getSettings: () => ({ echoCancellation: 'all' }) }
+      const frames = new Map()
+      const play = vi.fn(async () => {})
+      const pause = vi.fn()
+      vi.spyOn(LiveKitRealtimeSession.prototype, 'connect').mockResolvedValue(undefined)
+      vi.spyOn(LiveKitRealtimeSession.prototype, 'waitForTranscriptionAgent').mockResolvedValue(undefined)
+      vi.spyOn(LiveKitRealtimeSession.prototype, 'getDuplexMicrophone').mockImplementation(() => qualified ? track : null)
+      vi.spyOn(LiveKitRealtimeSession.prototype, 'setMicrophoneEnabled').mockImplementation(async function () {
+        connection = this
+        this.setState('LISTENING')
+      })
+      const closeRoom = vi.spyOn(LiveKitRealtimeSession.prototype, 'disconnect').mockResolvedValue(undefined)
+      vi.stubGlobal('MediaStream', class {})
+      vi.stubGlobal('AudioContext', class {
+        state = 'running'
+        resume() { return Promise.resolve() }
+        close() { return Promise.resolve() }
+        createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+        createAnalyser() { return { disconnect() {}, getFloatTimeDomainData: (samples) => samples.fill(volume) } }
+      })
+      vi.stubGlobal('requestAnimationFrame', (callback) => { frames.set(++frame, callback); return frame })
+      vi.stubGlobal('cancelAnimationFrame', (id) => frames.delete(id))
+      vi.stubGlobal('Audio', class {
+        constructor() { audio = this }
+        play = play
+        pause = pause
+      })
+      vi.stubGlobal('URL', class extends URL {
+        static createObjectURL() { return 'blob:duplex' }
+        static revokeObjectURL() {}
+      })
+      await start()
+      fetchMock.mockImplementation((url) => {
+        if (url.endsWith('/livekit/token')) return json({ token: 'test-room', url: 'wss://example.test' })
+        if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+        if (url.endsWith('/tts')) return Promise.resolve({ ok: true, blob: async () => new Blob(['duplex reply']) })
+        return json({ ...answer(), speechCandidate: { available: true, reviewState: 'OWNER_REVIEW_ALLOWED' } })
+      })
+      fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+      fireEvent.click(screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。'))
+      fireEvent.change(screen.getByLabelText('语音输入方式'), { target: { value: 'livekit-duplex' } })
+      fireEvent.click(await screen.findByRole('button', { name: '开始实时转写' }))
+      await screen.findByText('LISTENING')
+      const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+      fireEvent.change(draft, { target: { value: '帮我安排学习计划' } })
+      fireEvent.click(screen.getByRole('button', { name: '发出并听回复', exact: true }))
+      await screen.findByText('正在朗读')
+      expect(play).toHaveBeenCalledOnce()
+      expect(closeRoom).toHaveBeenCalledTimes(qualified ? 0 : 1)
+      if (!qualified) {
+        act(() => audio.onended())
+        expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/livekit/token'))).toHaveLength(1)
+        return
+      }
+      const advance = (time, level) => act(() => {
+        volume = level
+        const pending = [...frames.values()]
+        frames.clear()
+        pending.forEach((callback) => callback(time))
+      })
+      advance(100, 0)
+      expect(pause).not.toHaveBeenCalled()
+      if (scenario === 'track changes') {
+        qualified = false
+        advance(120, 0)
+      } else {
+        advance(120, 0.15)
+        advance(299, 0.15)
+        expect(pause).not.toHaveBeenCalled()
+        advance(300, 0.15)
+      }
+      expect(pause).toHaveBeenCalledOnce()
+      expect(closeRoom).not.toHaveBeenCalled()
+      act(() => connection.onFinalTranscript('这是我的追问'))
+      expect(draft.value).toBe('这是我的追问')
+      expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/agent/chat'))).toHaveLength(1)
+    },
+  )
+
   it.each(['media ends', 'system speech ends', 'system speech never starts', 'normal read', 'stop reading',
     'disconnect', 'switch input mode', 'revoke permission', 'hidden page', 'protected reply', 'earlier room close failed'])(
     'only continues a requested LiveKit turn after natural playback (%s)', async (scenario) => {
