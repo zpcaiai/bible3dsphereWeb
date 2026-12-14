@@ -6,4 +6,84 @@
 @keyframes jdt-idle-gaze{0%,100%{transform:translate(0,0)}35%{transform:translate(1.2px,-.4px)}70%{transform:translate(-1.1px,.5px)}}
 @media(max-width:760px){.jdt-workspace{grid-template-columns:1fr;gap:16px;padding:14px;border-radius:18px}.jdt-persona{padding:8px 4px}.jdt-avatar{width:140px;margin:10px 0 0}.jdt-persona h2{font-size:24px;margin:10px 0 2px}.jdt-persona p{margin:8px 0;max-width:100%}.jdt-persona .jdt-disclosure{margin:8px 0}.jdt-conversation{height:auto;max-height:none;min-height:600px}.jdt-messages{min-height:250px;max-height:60dvh;padding:14px}.jdt-chat-header{padding:14px}.jdt-controls{padding:12px}.jdt-workspace textarea{font-size:16px}.jdt-suggestions{gap:7px;margin-top:18px}.jdt-welcome h3{font-size:17px}}
 @media(prefers-reduced-motion:reduce){.jdt-workspace *{animation:none!important;scroll-behavior:auto!important}}
+
+.jdt-controls .jdt-compose-form {
+  display: grid;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.jdt-compose-avatar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.jdt-compose-avatar img {
+  display: block;
+  flex: none;
+  border: 1px solid #83c8ba66;
+  border-radius: 12px;
+  object-fit: cover;
+}
+
+.jdt-compose-toolbar,
+.jdt-compose-voice-help {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.jdt-compose-voice-help {
+  color: #c3d0db;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.jdt-compose-voice-help:empty {
+  display: none;
+}
+
+.jdt-controls form .jdt-hold-to-talk {
+  flex: 1 1 9rem;
+  border: 1px solid #83c8ba;
+  background: #193e45;
+  color: #e1faf4;
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.jdt-controls form .jdt-hold-to-talk.is-listening {
+  background: #236957;
+  border-color: var(--jdt-mint);
+}
+
+.jdt-controls form .jdt-compose-secondary,
+.jdt-controls form .jdt-voice-entry {
+  padding: 0 10px;
+  min-height: 44px;
+  color: #d6e6ed;
+  background: #122333;
+  border: 1px solid #9fbad050;
+  box-shadow: none;
+}
+
+.jdt-send-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+@media (max-width: 760px) {
+  .jdt-controls form .jdt-hold-to-talk {
+    flex-basis: 100%;
+  }
+
+  .jdt-send-row button {
+    width: 100%;
+  }
+}
 .jdt-3d-stage{width:100%;margin:12px 0}.jdt-3d-stage figcaption{font-size:10px;color:#bdd0da;line-height:1.6}.jdt-3d-canvas canvas{display:block;max-width:100%}.jdt-capabilities{width:100%;text-align:left;margin-top:14px;font-size:12px;color:#d3dfe8}.jdt-capabilities summary{cursor:pointer;padding:12px;border:1px solid #9fbad03b;border-radius:10px}.jdt-capabilities fieldset{min-width:0;border:1px solid #9fbad03b;border-radius:10px;margin:12px 0;padding:10px}.jdt-capabilities p{font-size:11px;line-height:1.7}.jdt-capabilities label,.jdt-voice-controls label,.jdt-playback label{display:block;line-height:1.7;margin:8px 0;font-size:11px}.jdt-capabilities input:not([type=checkbox]),.jdt-capabilities select{max-width:100%;width:100%;margin:5px 0;background:#122333;color:#edf5fa;border:1px solid #9fbad050;border-radius:7px;padding:8px}.jdt-capabilities button,.jdt-voice-controls button,.jdt-playback button{background:#203f4c;border:1px solid #9fbad050;color:#e4f5f1;border-radius:8px;min-height:40px;margin:4px;padding:8px 10px;cursor:pointer;font:inherit;font-size:11px}.jdt-capabilities pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:10px}.jdt-capabilities output{display:block;padding:8px;overflow-wrap:anywhere}.jdt-voice-controls{margin-bottom:10px;border:1px solid #7be2ce44;background:#0f2130b8;border-radius:12px;padding:10px}.jdt-voice-controls span{display:block;font-size:11px;color:#a5edda}.jdt-wechat-auth-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;margin-bottom:8px;border-radius:10px;background:#1a47454d;border:1px solid #7be2ce55}.jdt-wechat-auth-bar span{font-size:11px;color:#d9f8ef}.jdt-voice-controls .jdt-wechat-consent{background:linear-gradient(135deg,#2bb89a,#1f8f82);border-color:#a5edda;color:#082221;font-weight:600;border-radius:999px;padding:6px 14px;min-height:34px;margin:0}.jdt-voice-controls .jdt-wechat-talk{display:inline-flex;align-items:center;justify-content:center;min-width:190px;min-height:42px;padding:8px 18px;border-radius:999px;background:linear-gradient(135deg,#1f6e5c,#184f5c);border:1px solid #82ebd488;color:#f0fffb;font-weight:600;font-size:12px}.jdt-voice-controls .jdt-wechat-talk.is-listening{background:linear-gradient(135deg,#299c77,#1e6f68);border-color:#b8ffe9;color:#fff;animation:jdt-pulse-mic 1.5s ease-in-out infinite}.jdt-sources{padding-left:20px;font-size:11px;line-height:1.8}.jdt-sources a{color:#a5edda;overflow-wrap:anywhere}.jdt-playback{border-top:1px solid #9fbad03b;margin-top:10px}.jdt-conversation:has(.jdt-voice-controls){max-height:none;height:auto;min-height:750px}.jdt-conversation:has(.jdt-voice-controls) .jdt-messages{max-height:65dvh}

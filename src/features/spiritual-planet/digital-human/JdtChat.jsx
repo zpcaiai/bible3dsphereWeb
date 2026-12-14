@@ -318,6 +318,8 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const [playbackError, setPlaybackError] = useState('')
   const [failedTurn, setFailedTurn] = useState(null)
   const [features, setFeatures] = useState(false), [threeD, setThreeD] = useState(false)
+  const [voiceComposer, setVoiceComposer] = useState(true)
+  const heldRecording = useRef(null)
   const [quickVoiceOpen, setQuickVoiceOpen] = useState(false)
   const [audioConsent, setAudioConsent] = useState(false), [voiceState, setVoiceState] = useState('IDLE')
   const [captureState, setCaptureState] = useState('IDLE')
@@ -451,6 +453,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
       const hidden = event.type === 'pagehide' || document.visibilityState === 'hidden'
       setPageHidden(hidden)
       if (!hidden) return
+      heldRecording.current = null
       stopBubbleTts()
       voice.current?.reset()
       setCaptureState('IDLE')
@@ -468,6 +471,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   }, [stopBubbleTts])
 
   function clearConversation() {
+    heldRecording.current = null
     abortPendingReply(requestRef)
     stopBubbleTts()
     setMessages([]); setInput(''); setBusy(false); setChatError(''); setFailedTurn(null)
@@ -488,6 +492,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   }
 
   function closeVoicePanel() {
+    heldRecording.current = null
     options.current = null
     stopBubbleTts()
     voice.current?.reset()
@@ -528,6 +533,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
 
   function voiceSession() {
     if (!voice.current) voice.current = new JdtVoiceSession({ onState: setVoiceState, onCaptureState: (next) => {
+      if (next === 'LISTENING' && heldRecording.current) heldRecording.current.started = true
       if ((next === 'IDLE' || next === 'ERROR') && bubbleTtsRef.current) {
         bubbleTtsRef.current.listeningForInterrupt = false
       }
@@ -562,6 +568,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   }
 
   function changeInputMode(mode) {
+    heldRecording.current = null
     cancelRealtimeResume()
     if (duplexTurn) stopBubbleTts()
     if (requestRef.current) requestRef.current.readReply = false
@@ -581,9 +588,13 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
       voiceSession().stopCapture()
       return
     }
+    startRecording()
+  }
+
+  function startRecording({ hold = false } = {}) {
     const bubble = bubbleTtsRef.current
-    const systemSpeech = Boolean(bubble?.utteranceStarted && globalThis.speechSynthesis?.paused === false)
-    const waitForSpeech = systemSpeech || Boolean(bubble?.mediaStarted && bubble.audio && !bubble.audio.paused)
+    const systemSpeech = !hold && Boolean(bubble?.utteranceStarted && globalThis.speechSynthesis?.paused === false)
+    const waitForSpeech = !hold && (systemSpeech || Boolean(bubble?.mediaStarted && bubble.audio && !bubble.audio.paused))
     if (waitForSpeech) bubble.listeningForInterrupt = true
     else stopBubbleTts()
     setCaptureError('')
@@ -596,8 +607,28 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
       }
     })
     void voiceSession().startCapture({
-      consent: audioConsent, beforeMicrophone, waitForSpeech, requireFullEchoCancellation: systemSpeech,
+      consent: audioConsent, autoStop: !hold, beforeMicrophone, waitForSpeech, requireFullEchoCancellation: systemSpeech,
     }).catch((caught) => setCaptureError(caught.message))
+  }
+
+  function beginHeldRecording(event) {
+    if (!event.isPrimary || event.button !== 0 || captureBusy || heldRecording.current) return
+    event.preventDefault()
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    heldRecording.current = { pointerId: event.pointerId, started: false }
+    startRecording({ hold: true })
+  }
+
+  function finishHeldRecording(event, cancel = false) {
+    const held = heldRecording.current
+    if (!held || held.pointerId !== event.pointerId) return
+    heldRecording.current = null
+    if (cancel || !held.started) {
+      voice.current?.cancelCapture()
+      setCaptureState('IDLE')
+    } else {
+      voice.current?.stopCapture()
+    }
   }
 
   function initiateInputRelease() {
@@ -1179,7 +1210,6 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
           {inputMode !== 'recording' && <Suspense fallback={null}><JdtRealtimeInput consent={consent && audioConsent} duplex={duplexMode} blocked={pageHidden || Boolean(pendingRecordingMic) || (!duplexTurn && (busy || bubbleReadingIndex !== null)) || ['SPEAKING','PREPARING_AUDIO','WAITING_FOR_TOUCH'].includes(voiceState)} lifecycle={realtimeInput.current} revision={voiceRevision} lang={lang} draft={input} onTranscript={(text) => setInput(text)} onStateChange={setRealtimeState} resumeRequest={realtimeResumeRequest} onCancelResume={cancelRealtimeResume} /></Suspense>}
           {pendingRecordingMic && <p role="status">{lang === 'en' ? 'Respond to the browser microphone prompt before starting realtime input.' : '请先处理浏览器的麦克风权限提示，再开始实时转写。'}</p>}
           {inputMode === 'recording' && <button type="button" className={`jdt-wechat-talk ${captureListening ? 'is-listening' : ''} ${captureState === 'TRANSCRIBING' ? 'is-transcribing' : ''}`} disabled={pageHidden || !consent || !audioConsent || !canChat || ['MIC_REQUESTED','TRANSCRIBING'].includes(captureState)} onClick={toggleRecording}>{recordingButtonLabel}</button>}
-          {captureError && <div className="jdt-notice" role="alert">{captureError}</div>}
           <button type="button" disabled={pageHidden || sendDisabled} onClick={() => void send(null, { readReply: true })}>{lang === 'en' ? 'Ask and hear reply' : '发出并听回复'}</button>
           {inputMode === 'livekit' && audioConsent && realtimeState === 'LISTENING' && <button type="button" disabled={pageHidden || sendDisabled} onClick={() => void send(null, { readReply: true, resumeRealtime: true })}>{lang === 'en' ? 'Ask, hear the reply, then resume listening' : '发出并听回复，听完继续转写'}</button>}
           <button type="button" onClick={() => { stopBubbleTts(); voice.current?.interrupt(); interruptTurn(); setVoiceRevision((value) => value + 1) }}>{lang === 'en' ? 'Interrupt' : '打断'}</button>
@@ -1187,13 +1217,56 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
           {voiceState === 'WAITING_FOR_TOUCH' && <p role="status">{lang === 'en' ? 'Tap the avatar to allow audio playback, or cancel.' : '请轻点人物播放声音，或取消本次朗读。'}</p>}
           <span role="status">{({ IDLE:lang === 'en' ? 'Voice idle' : '语音空闲', MIC_REQUESTED:lang === 'en' ? 'Requesting microphone' : '正在申请麦克风', LISTENING:lang === 'en' ? 'Listening; sustained speech interrupts playback' : '正在录音；持续说话可打断朗读', WAITING_FOR_SPEECH:waitingForSpeechLabel, TRANSCRIBING:lang === 'en' ? 'Transcribing' : '正在转写', PREPARING_AUDIO:lang === 'en' ? 'Preparing audio' : '正在生成语音', SPEAKING:lang === 'en' ? 'Speaking' : '正在朗读', ERROR:lang === 'en' ? 'Voice unavailable; use text' : '语音未完成，可使用文字' })[displayedVoiceState]}</span>
         </div>}
+        {captureError && <div className="jdt-notice" role="alert">{captureError}</div>}
         <form className="jdt-compose-form" onSubmit={(e) => { e.preventDefault(); void send() }}>
-          {canChat && <button type="button" className={`jdt-voice-entry ${features ? 'is-open' : ''}`} aria-expanded={features} onClick={() => toggleVoicePanel(true)}><span aria-hidden="true">🎙 </span>{lang === 'en' ? (features ? 'Hide voice' : 'Enable voice') : (features ? '收起语音' : '开启语音')}</button>}
+          {canChat && <div className="jdt-compose-toolbar">
+            {voiceComposer && inputMode === 'recording' && <button
+              type="button"
+              className={`jdt-hold-to-talk ${captureListening ? 'is-listening' : ''}`}
+              disabled={pageHidden || !consent || !audioConsent}
+              aria-label={lang === 'en' ? 'Hold to talk' : '按住说话'}
+              onPointerDown={beginHeldRecording}
+              onPointerUp={(event) => finishHeldRecording(event)}
+              onPointerCancel={(event) => finishHeldRecording(event, true)}
+              onLostPointerCapture={(event) => finishHeldRecording(event, true)}
+              onContextMenu={(event) => event.preventDefault()}
+              onClick={(event) => {
+                if (event.detail === 0 && !heldRecording.current && (!captureBusy || captureListening)) toggleRecording()
+              }}
+            >{captureListening
+                ? (lang === 'en' ? 'Recording…' : '正在录音…')
+                : (lang === 'en' ? 'Hold to talk' : '按住说话')}</button>}
+            <button type="button" className="jdt-compose-secondary" disabled={captureBusy} onClick={() => setVoiceComposer((visible) => !visible)}>
+              {lang === 'en' ? (voiceComposer ? 'Switch to text' : 'Switch to voice') : (voiceComposer ? '切换文字' : '切换语音')}
+            </button>
+            <button type="button" className={`jdt-voice-entry ${features ? 'is-open' : ''}`} aria-expanded={features} onClick={() => toggleVoicePanel(true)}>
+              {lang === 'en' ? (features ? 'Hide voice settings' : 'Enable voice settings') : (features ? '收起语音设置' : '开启语音设置')}
+            </button>
+          </div>}
+          {canChat && voiceComposer && inputMode === 'recording' && <div className="jdt-compose-voice-help">
+            {!audioConsent && <>
+              <span>{lang === 'en' ? 'Allow recording and upload for transcription.' : '录音将上传转写，发送前可核对文字。'}</span>
+              <button type="button" className="jdt-compose-secondary" onClick={() => setAudioConsent(true)}>
+                {lang === 'en' ? 'Allow recording and transcription' : '同意录音转写'}
+              </button>
+            </>}
+            {captureBusy && <span role="status">{captureState === 'TRANSCRIBING'
+              ? (lang === 'en' ? 'Transcribing to draft…' : '正在转写到草稿…')
+              : captureState === 'MIC_REQUESTED'
+                ? (lang === 'en' ? 'Requesting microphone access…' : '正在申请麦克风权限…')
+                : (lang === 'en' ? 'Release to transcribe. Keyboard users can press again.' : '松手后转写。键盘可再次按键结束。')}</span>}
+          </div>}
+          <div className="jdt-compose-avatar">
+            <img src={JDT_PORTRAIT_URL} alt={lang === 'en' ? 'Ling’er photo' : '灵儿照片'} width={48} height={48} />
+            <span>{c.name}</span>
+          </div>
           <textarea aria-label={c.input} aria-describedby={privacyId} maxLength={DRAFT_LIMIT} rows={2} value={input} placeholder={c.placeholder}
             onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); void send() }
             }} />
-          <button type="submit" disabled={sendDisabled}>{c.send} ↑</button>
+          <div className="jdt-send-row">
+            <button type="submit" disabled={sendDisabled}>{c.send} ↑</button>
+          </div>
         </form>
         <div className="jdt-input-help"><span>{c.help}</span><span>{input.length}/{DRAFT_LIMIT}</span></div>
       </div>
