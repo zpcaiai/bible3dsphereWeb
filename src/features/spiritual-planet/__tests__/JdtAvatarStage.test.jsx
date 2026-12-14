@@ -145,9 +145,19 @@ it('binds the source portrait and ten deformable mesh targets, and releases the 
   rig.update({}, 0, { reducedMotion: true })
   const rim = front.getVertexPosition(0, new THREE.Vector3())
   const neutralFace = front.getVertexPosition(faceIndex, new THREE.Vector3())
+  const uv = front.geometry.getAttribute('uv')
+  const blossoms = []
+  for (let index = 0; index < uv.count; index++) {
+    const u = uv.getX(index), v = uv.getY(index)
+    if (v > 0.40 && v < 0.66 && ((u > 0.12 && u < 0.15) || (u > 0.82 && u < 0.87))) {
+      blossoms.push([index, front.getVertexPosition(index, new THREE.Vector3())])
+    }
+  }
+  expect(blossoms.length).toBeGreaterThan(50)
   const turnPeak = Math.PI * 1500
   rig.update({ jawOpen: 0.65 }, turnPeak)
   expect(front.getVertexPosition(0, new THREE.Vector3())).toEqual(rim)
+  expect(blossoms.every(([index, neutral]) => front.getVertexPosition(index, new THREE.Vector3()).equals(neutral))).toBe(true)
   expect(front.getVertexPosition(faceIndex, new THREE.Vector3()).x).toBeGreaterThan(neutralFace.x + 0.008)
   expect(cavity.rotation.y).toBeCloseTo(0.035)
   expect(weight('jawOpen')).toBe(0.65)

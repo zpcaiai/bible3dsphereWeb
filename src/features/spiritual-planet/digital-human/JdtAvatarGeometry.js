@@ -297,7 +297,11 @@ function anchorPortraitMotion(mesh, turnFace) {
     const v = uv.getY(index)
     const distanceFromEdge = Math.min(u, 1 - u, v, 1 - v)
     const edgeBlend = clamp((distanceFromEdge - 0.035) / 0.165, 0, 1)
-    const motion = edgeBlend * edgeBlend * (3 - 2 * edgeBlend)
+    // Fit the head in Ling’er’s square reference crop. Fade movement across
+    // the hairline and neck so the flowers beside the face stay in place.
+    const headDistance = Math.hypot((u - 0.445) / 0.295, (v - 0.65) / 0.425)
+    const blend = Math.min(edgeBlend, clamp((1 - headDistance) / 0.2, 0, 1))
+    const motion = blend * blend * (3 - 2 * blend)
     for (const target of headMotion) {
       target.setXYZ(index, target.getX(index) * motion, target.getY(index) * motion, target.getZ(index) * motion)
     }
