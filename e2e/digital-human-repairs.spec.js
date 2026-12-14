@@ -176,15 +176,15 @@ test.describe('conversation header layout', () => {
     },
   })
 
-  test.describe('Xiaodi 3D preview', () => {
+  test.describe('Ling’er 3D preview', () => {
     webglTest('uses the existing portrait during WebGL loss and resumes rendering on recovery', async ({ page }, info) => {
       await page.setViewportSize({ width: 390, height: 844 })
       await openPublicDemo(page)
       await page.getByRole('button', { name: '心迹', exact: true }).click()
-      await page.getByRole('button', { name: /小迪\s*·\s*AI/ }).first().click()
-      const workspace = page.getByRole('region', { name: '和小迪聊聊', exact: true })
-      const draft = workspace.getByRole('textbox', { name: '发给小迪的消息' })
-      const portrait = workspace.locator('.jdt-avatar[data-visual-source="david"]')
+      await page.getByRole('button', { name: /灵儿\s*·\s*AI/ }).first().click()
+      const workspace = page.getByRole('region', { name: '和灵儿聊聊', exact: true })
+      const draft = workspace.getByRole('textbox', { name: '发给灵儿的消息' })
+      const portrait = workspace.locator('.jdt-avatar[data-visual-source="linger"]')
       const canvas = workspace.locator('.jdt-3d-canvas canvas')
       const draftText = '请保留这一行草稿。'
       await draft.fill(draftText)
@@ -236,15 +236,15 @@ test.describe('conversation header layout', () => {
   })
 
   for (const [width, showVoice] of [[320, true], [390, false]]) {
-    test(`Xiaodi composer at ${width}px clears the bottom navigation`, async ({ page }, info) => {
+    test(`Ling’er composer at ${width}px clears the bottom navigation`, async ({ page }, info) => {
       await page.setViewportSize({ width, height: 844 })
       await openPublicDemo(page)
       await page.getByRole('button', { name: '心迹', exact: true }).tap()
-      await page.getByRole('button', { name: /小迪\s*·\s*AI/ }).first().tap()
-      const workspace = page.getByRole('region', { name: '和小迪聊聊', exact: true })
+      await page.getByRole('button', { name: /灵儿\s*·\s*AI/ }).first().tap()
+      const workspace = page.getByRole('region', { name: '和灵儿聊聊', exact: true })
       await workspace.getByLabel(/我同意将本次对话发送给 AI 服务/).check()
       if (showVoice) await workspace.getByRole('button', { name: /开启语音/ }).tap()
-      await workspace.getByRole('textbox', { name: '发给小迪的消息' }).fill('移动端发送按钮验证')
+      await workspace.getByRole('textbox', { name: '发给灵儿的消息' }).fill('移动端发送按钮验证')
       const send = workspace.getByRole('button', { name: /^发送/ })
       await expect(send).toBeEnabled()
       await send.scrollIntoViewIfNeeded()

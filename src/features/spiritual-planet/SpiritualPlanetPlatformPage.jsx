@@ -22,7 +22,7 @@ const AI_FORMATION_ENABLED = import.meta.env.VITE_AI_FORMATION_ENABLED === 'true
 
 const NAV = [
   ['home', '首页', '◉'], ['today', '今日', '☀'], ['twin', '孪生', '✦'],
-  ['discernment', '洞鉴别', '⌬'], ['jdt', '小迪', '✦'], ['characters', '圣经人物', '◈'], ['practices', '操练', '◇'], ['calling', '呼召', '⌁'], ['collaboration', '同行', '♡'],
+  ['discernment', '洞鉴别', '⌬'], ['jdt', '灵儿', '✦'], ['characters', '圣经人物', '◈'], ['practices', '操练', '◇'], ['calling', '呼召', '⌁'], ['collaboration', '同行', '♡'],
   ...(AI_FORMATION_ENABLED ? [['sunday_school', '主日学', '▦']] : []),
   ['timeline', '时间线', '◷'], ['search', '搜索', '⌕'], ['actions', '行动', '✓'], ['privacy', '隐私', '◎'],
 ]

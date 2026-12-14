@@ -266,10 +266,10 @@ export function applyAvatarExpression(scene, state = {}, timeMs = 0, { reducedMo
 }
 
 export function validatePortraitManifest(manifest) {
-  if (manifest?.id !== 'xiaodi-david-portrait-preview-v2' || manifest.asset !== 'portrait-v2.glb'
-    || manifest.sourcePortrait !== 'david.webp' || !/^[a-f0-9]{64}$/.test(manifest.sha256)
-    || manifest.sourcePortraitBytes !== 22858
-    || manifest.sourcePortraitSha256 !== 'a13f8451d2a1e16d714a9c80f2ad966493acdd53480d9394d07a5d94f40da0d1'
+  if (manifest?.id !== 'jdt-linger-portrait-preview-v1' || manifest.asset !== 'linger-preview.glb'
+    || manifest.sourcePortrait !== 'linger.webp' || !/^[a-f0-9]{64}$/.test(manifest.sha256)
+    || manifest.sourcePortraitBytes !== 36256
+    || manifest.sourcePortraitSha256 !== 'af8766578542b2930743392da70b780fd3c3f7fb5f98ef090076e5e8aec87b5f'
     || manifest.reviewState !== 'PREVIEW_ONLY' || manifest.productionApproved !== false
     || !Number.isInteger(manifest.bytes) || manifest.bytes < 1 || manifest.bytes > 2 * 1024 * 1024) {
     throw new Error('人物肖像资产校验失败')

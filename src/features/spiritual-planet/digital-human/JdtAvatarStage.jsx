@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { bindPortraitExpression, validatePortraitManifest } from './JdtAvatarGeometry'
+import { JDT_PORTRAIT_URL } from './jdtPortrait'
 
 const ASSETS = '/assets/digital-human/xiaodi/'
-const PORTRAITS = '/assets/digital-human/portraits-v1/'
 const PREVIEW_LOAD_TIMEOUT_MS = 15000
 
 async function verifiedAsset(url, { bytes, sha256 }, signal) {
@@ -38,14 +38,14 @@ export default function JdtAvatarStage({ mouthRef, expressionRef, fallback, lang
     async function load() {
       const secure = location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname)
       if (!secure) throw new Error('HTTPS required')
-      const manifestResponse = await fetch(`${ASSETS}provenance-v2.json`, { signal: controller.signal, cache: 'no-store' })
+      const manifestResponse = await fetch(`${ASSETS}linger-preview.json`, { signal: controller.signal, cache: 'no-store' })
       if (!manifestResponse.ok) throw new Error('Manifest unavailable')
       const manifest = await manifestResponse.json()
       if (controller.signal.aborted) return
       validatePortraitManifest(manifest)
       const [meshBytes, imageBytes] = await Promise.all([
         verifiedAsset(`${ASSETS}${manifest.asset}`, manifest, controller.signal),
-        verifiedAsset(`${PORTRAITS}${manifest.sourcePortrait}`, {
+        verifiedAsset(JDT_PORTRAIT_URL, {
           bytes: manifest.sourcePortraitBytes, sha256: manifest.sourcePortraitSha256,
         }, controller.signal),
       ])
@@ -74,7 +74,7 @@ export default function JdtAvatarStage({ mouthRef, expressionRef, fallback, lang
       scene.add(model)
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
       renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5))
-      renderer.domElement.setAttribute('aria-label', english ? 'Xiaodi 3D preview' : '小迪 3D 预览')
+      renderer.domElement.setAttribute('aria-label', english ? 'Ling’er 3D preview' : '灵儿 3D 预览')
       renderer.domElement.setAttribute('role', 'img')
       host.appendChild(renderer.domElement)
       const resize = () => {

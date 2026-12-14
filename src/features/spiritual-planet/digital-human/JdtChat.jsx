@@ -7,7 +7,7 @@ import { pickVoiceFor } from '../../../voice'
 import { JdtVoiceSession, rms, SpeechActivity } from './JdtVoiceSession'
 import { classifyCueViseme } from './JdtAvatarGeometry'
 import JdtCapabilitiesPanel from './JdtCapabilitiesPanel'
-import CharacterPortrait from './CharacterPortrait'
+import { JDT_PORTRAIT_URL } from './jdtPortrait'
 import { NEUTRAL_ANIMATION_FRAME, VISEME_SHAPES, createPreviewAnimationLoop } from './LocalPortraitVisemeAdapter'
 import './jdt.css'
 
@@ -31,37 +31,37 @@ const PORTRAIT_WAVE_WEIGHTS = [0.34, 0.56, 0.8, 0.96, 1, 0.92, 0.75, 0.52, 0.32]
 
 const COPY = {
   zh: {
-    name: '小迪', title: '和小迪聊聊', tagline: '一个话题，开启新的想法。', badge: 'AI 数字人',
+    name: '灵儿', title: '和灵儿聊聊', tagline: '一个话题，开启新的想法。', badge: 'AI 数字人',
     intro: '生活、学习、工作、科技、创作或信仰，都可以从这里聊起。',
-    disclosure: '小迪是 AI，回答可能出错；不能替代真人关系、牧养或专业帮助。信仰与敏感内容均为未经人工审核的草稿。',
+    disclosure: '灵儿是 AI，回答可能出错；不能替代真人关系、牧养或专业帮助。信仰与敏感内容均为未经人工审核的草稿。',
     privacy: '对话仅保留在当前页面；最近最多 16 条消息会发送给 AI 服务处理。请勿输入密码、身份信息或私密叙述。清空或离开后不保留聊天记录。',
     consent: '我同意将本次对话发送给 AI 服务，并知晓上述边界。',
-    login: '请先登录，再与小迪对话。', loading: '正在连接', idle: '文字对话', thinking: '小迪正在思考…',
-    unavailable: '小迪的 AI 服务尚未配置，请稍后再试。', metaError: '暂时无法读取 AI 服务状态。',
-    reload: '重新连接', placeholder: '有什么想和小迪聊的？', input: '发给小迪的消息',
+    login: '请先登录，再与灵儿对话。', loading: '正在连接', idle: '文字对话', thinking: '灵儿正在思考…',
+    unavailable: '灵儿的 AI 服务尚未配置，请稍后再试。', metaError: '暂时无法读取 AI 服务状态。',
+    reload: '重新连接', placeholder: '有什么想和灵儿聊的？', input: '发给灵儿的消息',
     send: '发送', clear: '清空会话', retry: '重试这条消息', failed: '未完成',
     stop: '停止回答', stopped: '已停止本次回答。',
-    timeout: '请求超时，上次是否完成未确认。你可以主动重试。', error: '小迪暂时无法回应，请稍后重试。',
-    invalid: '未收到有效的小迪回答，请稍后重试。', draft: 'AI 草稿 · 待核实',
-    safety: '打开安全帮助', history: '与小迪的对话', you: '你', help: 'Enter 发送 · Shift + Enter 换行',
-    greeting: '你好，我是小迪。今天想聊些什么？',
+    timeout: '请求超时，上次是否完成未确认。你可以主动重试。', error: '灵儿暂时无法回应，请稍后重试。',
+    invalid: '未收到有效的灵儿回答，请稍后重试。', draft: 'AI 草稿 · 待核实',
+    safety: '打开安全帮助', history: '与灵儿的对话', you: '你', help: 'Enter 发送 · Shift + Enter 换行',
+    greeting: '你好，我是灵儿。今天想聊些什么？',
     suggestions: ['帮我安排一周学习计划', '和我聊聊最近的压力', '解释一个有趣的科技概念', '一起讨论一个信仰问题'],
   },
   en: {
-    name: 'Xiaodi', title: 'Talk with Xiaodi', tagline: 'One conversation. A new perspective.', badge: 'AI digital human',
+    name: 'Ling’er', title: 'Talk with Ling’er', tagline: 'One conversation. A new perspective.', badge: 'AI digital human',
     intro: 'Talk about life, learning, work, technology, creativity or faith.',
-    disclosure: 'Xiaodi is AI and can be wrong. It cannot replace real relationships, pastoral care or professional help. Faith and sensitive content remain drafts without human approval.',
+    disclosure: 'Ling’er is AI and can be wrong. It cannot replace real relationships, pastoral care or professional help. Faith and sensitive content remain drafts without human approval.',
     privacy: 'Chat stays on this page only. Up to 16 recent messages are sent to the AI service. Avoid passwords, identifying details and private narratives. Clearing or leaving removes this page’s chat.',
     consent: 'I agree to send this conversation to the AI service and understand these boundaries.',
-    login: 'Please sign in to talk with Xiaodi.', loading: 'Connecting', idle: 'Text conversation', thinking: 'Xiaodi is thinking…',
-    unavailable: 'Xiaodi’s AI service is not configured yet. Please try again later.', metaError: 'Unable to check the AI service.',
-    reload: 'Reconnect', placeholder: 'What would you like to talk about?', input: 'Message to Xiaodi',
+    login: 'Please sign in to talk with Ling’er.', loading: 'Connecting', idle: 'Text conversation', thinking: 'Ling’er is thinking…',
+    unavailable: 'Ling’er’s AI service is not configured yet. Please try again later.', metaError: 'Unable to check the AI service.',
+    reload: 'Reconnect', placeholder: 'What would you like to talk about?', input: 'Message to Ling’er',
     send: 'Send', clear: 'Clear conversation', retry: 'Retry this message', failed: 'Unfinished',
     stop: 'Stop response', stopped: 'Response stopped.',
-    timeout: 'Request timed out; completion is unconfirmed. You can retry explicitly.', error: 'Xiaodi could not respond. Please try again.',
-    invalid: 'No valid Xiaodi reply was received. Please try again.', draft: 'AI draft · verify before use',
-    safety: 'Open safety support', history: 'Conversation with Xiaodi', you: 'You', help: 'Enter to send · Shift + Enter for a new line',
-    greeting: 'Hi, I’m Xiaodi. What’s on your mind today?',
+    timeout: 'Request timed out; completion is unconfirmed. You can retry explicitly.', error: 'Ling’er could not respond. Please try again.',
+    invalid: 'No valid Ling’er reply was received. Please try again.', draft: 'AI draft · verify before use',
+    safety: 'Open safety support', history: 'Conversation with Ling’er', you: 'You', help: 'Enter to send · Shift + Enter for a new line',
+    greeting: 'Hi, I’m Ling’er. What’s on your mind today?',
     suggestions: ['Help me plan a week of learning', 'Let’s talk about everyday stress', 'Explain an interesting technology concept', 'Let’s discuss a question about faith'],
   },
 }
@@ -183,6 +183,7 @@ function renderPortraitMouth(viseme, jawOpen, lipRound, lipPress, speaking, mood
 
 function JdtAvatar({ busy, frame = NEUTRAL_ANIMATION_FRAME, mood = 'IDLE', lang = 'zh' }) {
   const english = lang === 'en'
+  const [imageFailed, setImageFailed] = useState(false)
   const safe = frame || NEUTRAL_ANIMATION_FRAME
   const speaking = Boolean(safe.speaking)
   const viseme = safe.viseme || VISEME_SHAPES.REST
@@ -231,7 +232,7 @@ function JdtAvatar({ busy, frame = NEUTRAL_ANIMATION_FRAME, mood = 'IDLE', lang 
 
   return <div
     className={`jdt-avatar ${busy ? 'is-thinking' : ''} ${speaking ? 'is-speaking' : ''} ${activeMood === 'LISTENING' ? 'is-listening' : ''}`}
-    data-visual-source="david"
+    data-visual-source="linger"
     data-persona="jdt"
     data-speaking={speaking ? 'true' : 'false'}
     data-viseme={viseme}
@@ -240,15 +241,24 @@ function JdtAvatar({ busy, frame = NEUTRAL_ANIMATION_FRAME, mood = 'IDLE', lang 
     style={{ position: 'relative' }}
   >
     <div className="jdt-avatar-3d-card" style={cardStyle}>
-      <CharacterPortrait characterId="david" name={english ? 'Xiaodi' : '小迪'} size={260} compact={false} context="xiaodi" />
+      {imageFailed ? (
+        <div style={{ width: '100%', aspectRatio: '1', display: 'grid', alignContent: 'center', justifyItems: 'center', gap: 10 }}>
+          <span role="img" aria-label={english ? 'Ling’er avatar unavailable' : '灵儿头像暂不可用'}>✦</span>
+          <button type="button" className="jdt-quiet" onClick={() => setImageFailed(false)}>{english ? 'Retry avatar' : '重试头像'}</button>
+        </div>
+      ) : (
+        <img src={JDT_PORTRAIT_URL} alt={english ? 'Ling’er avatar' : '灵儿头像'} width={384} height={384} decoding="async"
+          onError={() => setImageFailed(true)} style={{ display: 'block', width: '100%', height: 'auto' }} />
+      )}
+      {!imageFailed && (
       <svg viewBox="0 0 256 256" focusable="false" aria-hidden="true" style={{ position: 'absolute', top: 0, left: 0, width: '100%', pointerEvents: 'none', aspectRatio: '1 / 1' }}>
         <circle cx="128" cy="128" r="122" fill="none" stroke={speaking ? '#9ff7e3' : '#79d9d5'} strokeWidth={speaking ? '2' : '1.2'} strokeOpacity={speaking ? '.82' : (busy ? '.6' : '.2')} />
         <circle className="jdt-orbit-dot" cx="224" cy="99" r="5" fill="#b1f3df" />
-        <g data-testid="jdt-rig-brows" opacity={speaking || activeMood !== 'IDLE' ? 0.55 : 0.24}>
+        <g data-testid="jdt-rig-brows" transform="translate(-15 12)" opacity={speaking || activeMood !== 'IDLE' ? 0.45 : 0.14}>
           <path d={`M 95 ${Number((86.5 - browLiftLeft).toFixed(2))} Q 104 ${Number((83.4 - browLiftLeft * 1.15).toFixed(2))} 113 ${Number((86.2 - browLiftLeft * 0.7).toFixed(2))}`} fill="none" stroke="rgba(44, 29, 25, 0.68)" strokeWidth="2.1" strokeLinecap="round" />
           <path d={`M 143 ${Number((86.2 - browLiftRight * 0.7).toFixed(2))} Q 152 ${Number((83.4 - browLiftRight * 1.15).toFixed(2))} 161 ${Number((86.5 - browLiftRight).toFixed(2))}`} fill="none" stroke="rgba(44, 29, 25, 0.68)" strokeWidth="2.1" strokeLinecap="round" />
         </g>
-        {[{ cx: 104, cy: 98, id: 'jdt-rig-eye-left' }, { cx: 152, cy: 98, id: 'jdt-rig-eye-right' }].map((eye) => {
+        {[{ cx: 89, cy: 107, id: 'jdt-rig-eye-left' }, { cx: 135, cy: 110, id: 'jdt-rig-eye-right' }].map((eye) => {
           const veilRy = Number((1.2 + blink * 3.9).toFixed(2))
           const glintX = Number((eye.cx + gazeX * 2.2).toFixed(2))
           const glintY = Number((eye.cy + gazeY * 1.3).toFixed(2))
@@ -261,7 +271,7 @@ function JdtAvatar({ busy, frame = NEUTRAL_ANIMATION_FRAME, mood = 'IDLE', lang 
             {blink < 0.65 && <circle className={!speaking && !reduced ? 'jdt-eye-glint-idle' : undefined} cx={glintX} cy={glintY} r="1.05" fill="rgba(255, 249, 238, 0.42)" />}
           </g>
         })}
-        <g data-testid="jdt-rig-mouth" data-viseme={viseme}>
+        <g data-testid="jdt-rig-mouth" data-viseme={viseme} transform="translate(109 157) scale(.85) translate(-128 -154)">
           {renderPortraitMouth(viseme, jawOpen, lipRound, lipPress, speaking, activeMood)}
         </g>
         <g data-testid="jdt-rig-waveform" opacity={speaking || activeMood === 'LISTENING' ? 0.92 : 0.28}>
@@ -275,9 +285,8 @@ function JdtAvatar({ busy, frame = NEUTRAL_ANIMATION_FRAME, mood = 'IDLE', lang 
             return <rect key={idx} x={x - 1.4} y={y} width="2.8" height={barHeight} rx="1.4" fill={speaking ? '#a5edda' : 'rgba(180, 215, 228, 0.52)'} />
           })}
         </g>
-      </svg>
+      </svg>)}
     </div>
-    <p>{english ? 'Reusing David’s artistic portrait · the conversational persona remains Xiaodi' : '复用大卫艺术肖像 · 对话角色仍为小迪'}</p>
   </div>
 }
 

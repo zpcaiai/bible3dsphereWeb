@@ -1,4 +1,5 @@
 import { t as i18nT } from '../i18n/runtime'
+import { JDT_PORTRAIT_URL } from '../features/spiritual-planet/digital-human/jdtPortrait'
 /**
  * SoulDashboard — 今日心镜
  *
@@ -389,8 +390,8 @@ export default function SoulDashboard({ user, onOpenDevotion }) {
       </button>
 
       <button type="button" onClick={() => setOverlay('jdt')} style={{ display: 'flex', alignItems: 'center', gap: 12, width: 'calc(100% - 32px)', textAlign: 'left', cursor: 'pointer', margin: '8px 16px 12px', borderRadius: 16, padding: '14px 16px', background: 'linear-gradient(120deg, rgba(81,178,169,0.18), rgba(93,91,165,0.12))', border: '1px solid rgba(134,217,202,0.28)', color: '#fff' }}>
-        <span aria-hidden="true" style={{ fontSize: 26, color: '#a5edda' }}>✦</span>
-        <span style={{ flex: 1 }}><strong style={{ display: 'block', fontSize: 14.5 }}>{i18nT('小迪')} · AI</strong><span style={{ display: 'block', fontSize: 11, color: 'rgba(255,255,255,0.65)', marginTop: 3 }}>{i18nT('生活')} · {i18nT('学习')} · {i18nT('工作')} · {i18nT('自由对话')}</span></span>
+        <img src={JDT_PORTRAIT_URL} alt="" width={44} height={44} decoding="async" style={{ borderRadius: '50%', flexShrink: 0 }} />
+        <span style={{ flex: 1 }}><strong style={{ display: 'block', fontSize: 14.5 }}>{i18nT('灵儿')} · AI</strong><span style={{ display: 'block', fontSize: 11, color: 'rgba(255,255,255,0.65)', marginTop: 3 }}>{i18nT('生活')} · {i18nT('学习')} · {i18nT('工作')} · {i18nT('自由对话')}</span></span>
         <span aria-hidden="true">↗</span>
       </button>
 

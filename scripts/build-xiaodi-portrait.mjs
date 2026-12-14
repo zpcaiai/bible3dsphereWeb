@@ -16,66 +16,45 @@ globalThis.FileReader ??= class {
 }
 
 const assets = new URL('../public/assets/digital-human/', import.meta.url)
-const reference = new URL('portraits-v1/david.webp', assets)
-const referenceMeta = JSON.parse(await readFile(new URL('portraits-v1/david.json', assets), 'utf8'))
+const reference = await readFile(new URL('xiaodi/linger.webp', assets))
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
-assert.equal(sha256(await readFile(reference)), referenceMeta.sha256)
-assert.equal(referenceMeta.characterId, 'david')
+assert.equal(sha256(reference), 'af8766578542b2930743392da70b780fd3c3f7fb5f98ef090076e5e8aec87b5f')
 
 const size = 384
 const unit = 1.86 / size
 const columns = 96
 const aboveMouth = 43
 const belowMouth = 58
-const mouthCenterX = 186
-const mouthCenterY = 188
-// Row coordinates are measured on portraits-v1/david.webp. The small margin
-// keeps the silhouette continuous around individual curls.
-const outline = [
-  [0, 130, 220], [11, 121, 244], [20, 116, 250], [30, 96, 266],
-  [40, 82, 273], [60, 73, 283], [80, 59, 291], [100, 64, 302],
-  [120, 61, 299], [150, 66, 294], [170, 80, 291], [190, 92, 287],
-  [210, 101, 280], [230, 112, 268], [239, 122, 339], [250, 140, 365],
-  [260, 103, 384], [280, 69, 384], [300, 40, 384], [340, 0, 384],
-  [384, 0, 384],
-]
+const mouthCenterX = 163
+const mouthCenterY = 236
+// Measured against the square crop, including its visible blossom background.
+const mouthHalfWidth = 28
 
 const mix = (a, b, t) => a + (b - a) * t
 const smooth = (a, b, n) => THREE.MathUtils.smoothstep(n, a, b)
 const bump = (x, y, cx, cy, rx, ry) => Math.exp(-(((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2))
-const eyeCenters = [[143, 121], [218, 113]]
-const browCenters = [[142, 103], [216, 91]]
-function bounds(y) {
-  const i = outline.findIndex(([row]) => row >= y)
-  const [y1, left1, right1] = outline[Math.max(0, i - 1)]
-  const [y2, left2, right2] = outline[i]
-  const fraction = y1 === y2 ? 0 : (y - y1) / (y2 - y1)
-  return [mix(left1, left2, fraction), mix(right1, right2, fraction)]
-}
+const eyeCenters = [[135, 160], [202, 165]]
+const browCenters = [[133, 142], [199, 147]]
 
 function relief(x, y) {
-  const [left, right] = bounds(y)
-  const middle = (left + right) * 0.5
-  const alongRow = (x - middle) / ((right - left) * 0.5)
-  const profile = Math.sqrt(Math.max(0, 1 - alongRow ** 2))
-  const headDepth = 41 * profile + 15 * bump(x, y, 187, 113, 65, 86)
-  const torsoDepth = 21 * profile + 13 * bump(x, y, 190, 293, 115, 59)
+  const headDepth = 63 * bump(x, y, 164, 168, 92, 120)
+  const torsoDepth = 30 * bump(x, y, 205, 341, 135, 74)
   const features = (
-    19 * bump(x, y, 186, 153, 17, 12)
-    + 12 * bump(x, y, 187, 133, 10, 24)
-    + 7 * bump(x, y, 142, 148, 24, 18)
-    + 8 * bump(x, y, 232, 141, 24, 19)
-    - 6 * bump(x, y, 142, 122, 22, 11)
-    - 6 * bump(x, y, 218, 113, 22, 11)
-    + 6 * bump(x, y, 183, 188, 29, 18)
-    + 5 * bump(x, y, 188, 228, 29, 20)
+    19 * bump(x, y, 171, 200, 16, 13)
+    + 12 * bump(x, y, 172, 184, 10, 25)
+    + 7 * bump(x, y, 126, 192, 23, 18)
+    + 8 * bump(x, y, 212, 198, 24, 18)
+    - 6 * bump(x, y, 135, 160, 22, 11)
+    - 6 * bump(x, y, 202, 165, 22, 11)
+    + 5 * bump(x, y, 163, 236, 29, 14)
+    + 5 * bump(x, y, 158, 278, 29, 20)
   )
-  return mix(headDepth + features, torsoDepth, smooth(235, 294, y))
+  return mix(headDepth + features, torsoDepth, smooth(276, 327, y))
 }
 
 function mouthLine(x) {
-  const u = THREE.MathUtils.clamp((x - mouthCenterX) / 33, -1, 1)
-  return mouthCenterY - u * 2.6 + (1 - u * u) * 0.7
+  const u = THREE.MathUtils.clamp((x - mouthCenterX) / mouthHalfWidth, -1, 1)
+  return mouthCenterY - u * 2.5 + (1 - u * u) * 3
 }
 
 const morphs = ['jawOpen', 'lipRound', 'lipPress', 'dental', 'blink', 'browLift', 'gazeX', 'gazeY', 'headNod', 'headTilt']
@@ -101,10 +80,10 @@ function addVertex(x, y, z, lower, animated) {
   const side = lower ? -1 : 1
   const dx = x - mouthCenterX
   const dy = y - mouthLine(x)
-  const lipWeight = 1 - smooth(16, 35, Math.abs(dx))
+  const lipWeight = 1 - smooth(14, mouthHalfWidth, Math.abs(dx))
   const lipFalloff = 1 - smooth(0, lower ? 43 : 18, Math.abs(dy))
   const lip = animated ? lipWeight * lipFalloff : 0
-  const chin = animated && lower ? bump(x, y, 185, 227, 50, 26) : 0
+  const chin = animated && lower ? bump(x, y, 159, 274, 44, 22) : 0
   const blink = eyeCenters.reduce((offset, [cx, cy]) => {
     const openness = 1 - smooth(12, 25, Math.abs(x - cx))
     const lid = 1 - smooth(3, 17, Math.abs(y - cy))
@@ -112,7 +91,7 @@ function addVertex(x, y, z, lower, animated) {
   }, 0)
   const brow = browCenters.reduce((offset, [cx, cy]) => offset + 4 * bump(x, y, cx, cy, 23, 6), 0)
   const gaze = animated ? eyeCenters.reduce((weight, [cx, cy]) => weight + bump(x, y, cx, cy, 10, 4.5), 0) : 0
-  const head = 1 - smooth(212, 284, y)
+  const head = 1 - smooth(270, 322, y)
   targets.jawOpen.push(0, (side * lip * (lower ? 9.5 : 2.7) - chin * 2.5) * unit, 0)
   targets.lipRound.push(-dx * 0.32 * lip * unit, side * 1.4 * lip * unit, lip * 4.2 * unit)
   targets.lipPress.push(dx * 0.12 * lip * unit, 0, lip * 0.6 * unit)
@@ -130,10 +109,8 @@ const rowCount = aboveMouth + belowMouth + 2
 for (let row = 0; row < rowCount; row++) {
   const lower = row > aboveMouth
   const normal = lower ? (row - aboveMouth - 1) / belowMouth : row / aboveMouth
-  const yGuide = lower ? mix(mouthCenterY, size, normal) : mix(0, mouthCenterY, normal)
-  const [left, right] = bounds(yGuide)
   for (let column = 0; column <= columns; column++) {
-    const x = mix(left, right, column / columns)
+    const x = size * column / columns
     const y = lower ? mix(mouthLine(x), size, normal) : mix(0, mouthLine(x), normal)
     addVertex(x, y, relief(x, y), lower, true)
   }
@@ -147,8 +124,8 @@ for (let row = 0; row < rowCount - 1; row++) {
     // Both lips share source pixels in repose. An actual opening separates
     // them when the morph moves the lower vertices away from the upper lip.
     if (row === aboveMouth
-      && Math.abs(positions[a * 3] / unit + size / 2 - mouthCenterX) < 35
-      && Math.abs(positions[(a + 1) * 3] / unit + size / 2 - mouthCenterX) < 35) continue
+      && Math.abs(positions[a * 3] / unit + size / 2 - mouthCenterX) < mouthHalfWidth
+      && Math.abs(positions[(a + 1) * 3] / unit + size / 2 - mouthCenterX) < mouthHalfWidth) continue
     faces.push(a, b, a + 1, a + 1, b, b + 1)
   }
 }
@@ -197,7 +174,7 @@ bust.name = 'PortraitBust'
 root.add(bust)
 
 const cavity = new THREE.SphereGeometry(1, 24, 16)
-cavity.scale(30 * unit, 15 * unit, 3 * unit)
+cavity.scale((mouthHalfWidth - 3) * unit, 12 * unit, 3 * unit)
 cavity.translate((mouthCenterX - size / 2) * unit, (size / 2 - mouthCenterY + 4) * unit, (relief(mouthCenterX, mouthCenterY) - 10) * unit)
 cavity.morphTargetsRelative = true
 cavity.morphAttributes.position = [
@@ -237,17 +214,17 @@ for (const target of authored.geometry.morphAttributes.position) {
 assert(loaded.scene.getObjectByName('OralCavity')?.isMesh)
 assert(bytes.length <= 2 * 1024 * 1024)
 const manifest = {
-  id: 'xiaodi-david-portrait-preview-v2',
-  asset: 'portrait-v2.glb',
+  id: 'jdt-linger-portrait-preview-v1',
+  asset: 'linger-preview.glb',
   bytes: bytes.length,
   sha256: sha256(bytes),
-  sourcePortrait: referenceMeta.file,
-  sourcePortraitSha256: referenceMeta.sha256,
-  sourcePortraitBytes: referenceMeta.bytes,
+  sourcePortrait: 'linger.webp',
+  sourcePortraitSha256: sha256(reference),
+  sourcePortraitBytes: reference.length,
   reviewState: 'PREVIEW_ONLY',
   productionApproved: false,
-  origin: 'Original sculpted bust and facial morphs authored against the existing David artistic portrait.',
+  origin: 'Portrait relief and facial preview morphs fitted to the user-provided Ling’er avatar.',
 }
-await writeFile(new URL('xiaodi/portrait-v2.glb', assets), bytes)
-await writeFile(new URL('xiaodi/provenance-v2.json', assets), JSON.stringify(manifest, null, 2) + '\n')
+await writeFile(new URL('xiaodi/linger-preview.glb', assets), bytes)
+await writeFile(new URL('xiaodi/linger-preview.json', assets), JSON.stringify(manifest, null, 2) + '\n')
 process.stdout.write(JSON.stringify({ vertices: shape.count, morphs, ...manifest }) + '\n')
