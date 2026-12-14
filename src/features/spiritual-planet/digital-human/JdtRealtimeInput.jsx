@@ -6,9 +6,12 @@ import { LiveKitRealtimeSession } from './LiveKitRealtimeSession'
 const DRAFT_LIMIT = 4000
 const REALTIME_STARTUP_MS = 10_000
 
-export default function JdtRealtimeInput({ consent, blocked, revision, onTranscript, onStateChange, lang, draft = '', lifecycle }) {
+export default function JdtRealtimeInput({
+  consent, blocked, revision, onTranscript, onStateChange, lang, draft = '', lifecycle, resumeRequest = null, onCancelResume,
+}) {
   const session = useRef(null), request = useRef(null), epoch = useRef(0), transcript = useRef(onTranscript), stateCallback = useRef(onStateChange)
   const localLifecycle = useRef({ disconnect: null, closing: null })
+  const startLatest = useRef(null), consumedResume = useRef(null)
   const connectionLifecycle = lifecycle ?? localLifecycle.current
   transcript.current = onTranscript
   stateCallback.current = onStateChange
@@ -147,9 +150,16 @@ export default function JdtRealtimeInput({ consent, blocked, revision, onTranscr
       }
     } finally { clearTimeout(timer); if (request.current === controller) request.current = null }
   }
+  startLatest.current = start
+  useEffect(() => {
+    if (resumeRequest === null || resumeRequest === consumedResume.current) return
+    consumedResume.current = resumeRequest
+    if (document.visibilityState !== 'hidden') void startLatest.current()
+  }, [resumeRequest])
+
   return <div className="jdt-voice-controls"><p>{en ? 'LiveKit realtime transcription · half duplex · text review before sending' : 'LiveKit 实时转写 · 半双工 · 核对文字后发送'}</p>
     <button type="button" disabled={!canStart} onClick={() => void start()}>{en ? 'Start realtime input' : '开始实时转写'}</button>
-    <button type="button" onClick={disconnect}>{en ? 'Disconnect realtime' : '断开实时语音'}</button>
+    <button type="button" onClick={() => { onCancelResume?.(); disconnect() }}>{en ? 'Disconnect realtime' : '断开实时语音'}</button>
     <span role="status">{state}</span>{error && <p role="alert">{error}</p>}
   </div>
 }
