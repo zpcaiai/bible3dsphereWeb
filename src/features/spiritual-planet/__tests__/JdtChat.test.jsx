@@ -50,7 +50,7 @@ describe('灵儿 digital-human conversation', () => {
     const photo = screen.getByAltText('灵儿照片')
     const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     const send = screen.getByRole('button', { name: '发送 ↑' })
-    expect(photo.compareDocumentPosition(draft) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(photo.closest('.jdt-compose-avatar').nextElementSibling).toBe(draft)
     expect(send.parentElement.classList.contains('jdt-send-row')).toBe(true)
     expect(screen.getByRole('button', { name: '按住说话' }).disabled).toBe(true)
     fireEvent.change(draft, { target: { value: '保留这段草稿' } })

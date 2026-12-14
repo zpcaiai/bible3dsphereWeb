@@ -1219,10 +1219,6 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
         </div>}
         {captureError && <div className="jdt-notice" role="alert">{captureError}</div>}
         <form className="jdt-compose-form" onSubmit={(e) => { e.preventDefault(); void send() }}>
-          <div className="jdt-compose-avatar">
-            <img src={JDT_PORTRAIT_URL} alt={lang === 'en' ? 'Ling’er photo' : '灵儿照片'} width={48} height={48} />
-            <span>{c.name}</span>
-          </div>
           {canChat && <div className="jdt-compose-toolbar">
             {voiceComposer && inputMode === 'recording' && <button
               type="button"
@@ -1260,6 +1256,10 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
                 ? (lang === 'en' ? 'Requesting microphone access…' : '正在申请麦克风权限…')
                 : (lang === 'en' ? 'Release to transcribe. Keyboard users can press again.' : '松手后转写。键盘可再次按键结束。')}</span>}
           </div>}
+          <div className="jdt-compose-avatar">
+            <img src={JDT_PORTRAIT_URL} alt={lang === 'en' ? 'Ling’er photo' : '灵儿照片'} width={48} height={48} />
+            <span>{c.name}</span>
+          </div>
           <textarea aria-label={c.input} aria-describedby={privacyId} maxLength={DRAFT_LIMIT} rows={2} value={input} placeholder={c.placeholder}
             onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); void send() }
