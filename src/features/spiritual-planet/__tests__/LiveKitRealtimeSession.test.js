@@ -117,7 +117,7 @@ describe('pending realtime microphone handoff', () => {
 })
 
 describe('fresh realtime microphone capture', () => {
-  async function unpublishedFixture() {
+  async function unpublishedFixture(options = {}) {
     const { room } = roomFixture()
     const participant = room.localParticipant
     const microphone = microphonePublication()
@@ -125,10 +125,39 @@ describe('fresh realtime microphone capture', () => {
     participant.getTrackPublication = vi.fn()
     participant.createTracks = vi.fn().mockResolvedValue([microphone.track])
     participant.publishTrack = vi.fn().mockResolvedValue(microphone)
-    const session = new LiveKitRealtimeSession({ roomFactory: () => room })
+    const session = new LiveKitRealtimeSession({ roomFactory: () => room, ...options })
     await session.connect('room-token', 'wss://unused.example.test')
     return { room, participant, session, microphone }
   }
+
+  it.each(['all', 'remote-only', true, false, undefined])(
+    'qualifies the current duplex microphone only with full system echo cancellation (%s)',
+    async (echoCancellation) => {
+      const { session, participant, microphone, room } = await unpublishedFixture({
+        continuousTranscription: true, requestFullEchoCancellation: true,
+      })
+      const track = microphone.track.mediaStreamTrack
+      track.enabled = true
+      track.getSettings = () => ({ echoCancellation })
+      participant.publishTrack.mockImplementation(async () => {
+        participant.getTrackPublication.mockReturnValue(microphone)
+        return microphone
+      })
+      expect(session.getDuplexMicrophone()).toBeNull()
+      await session.setMicrophoneEnabled(true)
+      expect(participant.createTracks).toHaveBeenCalledWith({ audio: { echoCancellation: { ideal: 'all' } } })
+      expect(session.getDuplexMicrophone()).toBe(echoCancellation === 'all' ? track : null)
+      track.enabled = false
+      expect(session.getDuplexMicrophone()).toBeNull()
+      track.enabled = true
+      participant.getTrackPublication.mockReturnValue({ ...microphone, trackSid: 'other-track' })
+      expect(session.getDuplexMicrophone()).toBeNull()
+      participant.getTrackPublication.mockReturnValue(microphone)
+      await session.disconnect()
+      expect(room.disconnect).toHaveBeenCalledOnce()
+      expect(session.getDuplexMicrophone()).toBeNull()
+    },
+  )
 
   it('publishes a newly granted track and unmutes its existing publication on the next turn', async () => {
     const { session, participant, microphone } = await unpublishedFixture()

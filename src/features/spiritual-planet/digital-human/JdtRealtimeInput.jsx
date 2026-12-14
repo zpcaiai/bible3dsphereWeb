@@ -8,6 +8,7 @@ const REALTIME_STARTUP_MS = 10_000
 
 export default function JdtRealtimeInput({
   consent, blocked, revision, onTranscript, onStateChange, lang, draft = '', lifecycle, resumeRequest = null, onCancelResume,
+  duplex = false,
 }) {
   const session = useRef(null), request = useRef(null), epoch = useRef(0), transcript = useRef(onTranscript), stateCallback = useRef(onStateChange)
   const localLifecycle = useRef({ disconnect: null, closing: null })
@@ -17,7 +18,7 @@ export default function JdtRealtimeInput({
   stateCallback.current = onStateChange
   const hasDraftCapacity = draft.length < DRAFT_LIMIT
   const controls = useRef({ consent, blocked, revision, hasDraftCapacity })
-  controls.current = { consent, blocked, revision, hasDraftCapacity }
+  controls.current = { consent, blocked, revision, hasDraftCapacity, duplex }
   // Reconcile changed parent drafts, including manual edits. Keep an optimistic
   // projection between batched final callbacks until the parent acknowledges it.
   const currentDraft = useRef({ prop: draft, value: draft, revision })
@@ -45,13 +46,19 @@ export default function JdtRealtimeInput({
     return connectionLifecycle.closing
   }, [connectionLifecycle])
   useLayoutEffect(() => {
+    const duplexMicrophone = () => {
+      if (!controls.current.consent || controls.current.blocked || !controls.current.duplex) return null
+      return session.current?.getDuplexMicrophone() ?? null
+    }
     connectionLifecycle.disconnect = disconnect
+    connectionLifecycle.duplexMicrophone = duplexMicrophone
     return () => {
       disconnect()
       if (connectionLifecycle.disconnect === disconnect) connectionLifecycle.disconnect = null
+      if (connectionLifecycle.duplexMicrophone === duplexMicrophone) connectionLifecycle.duplexMicrophone = null
     }
   }, [connectionLifecycle, disconnect])
-  useEffect(() => { disconnect() }, [consent, revision, disconnect])
+  useEffect(() => { disconnect() }, [consent, revision, duplex, disconnect])
   useEffect(() => {
     if (blocked) { disconnect() }
   }, [blocked, disconnect])
@@ -68,7 +75,8 @@ export default function JdtRealtimeInput({
     const priorClose = disconnect()
     const current = epoch.current
     const allowed = () => epoch.current === current && controls.current.consent === true
-      && !controls.current.blocked && controls.current.revision === revision && controls.current.hasDraftCapacity
+      && !controls.current.blocked && controls.current.revision === revision && controls.current.duplex === duplex
+      && controls.current.hasDraftCapacity
     const controller = new AbortController(); request.current = controller
     const timeoutMessage = en ? 'Realtime timed out; use recorded input.' : '实时语音超时，可使用录音转写。'
     const unavailableMessage = en
@@ -102,6 +110,7 @@ export default function JdtRealtimeInput({
       }
       const connection = new LiveKitRealtimeSession({
         continuousTranscription: true,
+        requestFullEchoCancellation: duplex,
         onStateChange: (next) => {
           if (!allowed()) return
           // The room can be joined before its transcription agent is listening.
@@ -157,7 +166,13 @@ export default function JdtRealtimeInput({
     if (document.visibilityState !== 'hidden') void startLatest.current()
   }, [resumeRequest])
 
-  return <div className="jdt-voice-controls"><p>{en ? 'LiveKit realtime transcription · half duplex · text review before sending' : 'LiveKit 实时转写 · 半双工 · 核对文字后发送'}</p>
+  const duplexAvailable = duplex && state === 'LISTENING' && Boolean(session.current?.getDuplexMicrophone())
+  return <div className="jdt-voice-controls"><p>{duplexAvailable
+    ? (en ? 'LiveKit duplex · microphone stays on during ordinary replies' : 'LiveKit 双工 · 普通回复朗读时继续收音')
+    : (en ? 'LiveKit realtime transcription · half duplex · text review before sending' : 'LiveKit 实时转写 · 半双工 · 核对文字后发送')}</p>
+    {duplex && state === 'LISTENING' && !duplexAvailable && <p>{en
+      ? 'Full system echo cancellation is unavailable. Playback uses half duplex.'
+      : '当前麦克风未启用完整回声消除，朗读时使用半双工。'}</p>}
     <button type="button" disabled={!canStart} onClick={() => void start()}>{en ? 'Start realtime input' : '开始实时转写'}</button>
     <button type="button" onClick={() => { onCancelResume?.(); disconnect() }}>{en ? 'Disconnect realtime' : '断开实时语音'}</button>
     <span role="status">{state}</span>{error && <p role="alert">{error}</p>}
