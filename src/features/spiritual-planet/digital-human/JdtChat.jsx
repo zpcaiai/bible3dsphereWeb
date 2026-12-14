@@ -565,14 +565,15 @@ function JdtConversation({ user, onOpenSafety }) {
     return (pendingRecording || closing) ? { pendingRecording, closing } : null
   }
 
-  function awaitInputRelease(pendingRelease, signal) {
+  function awaitInputRelease(pendingRelease, signal, priorRealtimeReleased = true) {
     if (signal.aborted) return Promise.resolve({ timedOut: false, released: false })
     let timer = null
     let onAbort = null
     const settled = Promise.all([
-      pendingRelease.pendingRecording?.then(() => true, () => true) ?? true,
-      pendingRelease.closing?.then(() => true, () => false) ?? true,
-    ]).then(([, realtimeReleased]) => ({ timedOut: false, released: realtimeReleased }))
+      pendingRelease?.pendingRecording?.then(() => true, () => true) ?? true,
+      pendingRelease?.closing?.then(() => true, () => false) ?? true,
+      priorRealtimeReleased,
+    ]).then(([, realtimeReleased, previousReleased]) => ({ timedOut: false, released: realtimeReleased && previousReleased }))
     const bounded = new Promise((resolve) => {
       onAbort = () => resolve({ timedOut: false, released: false })
       signal.addEventListener('abort', onAbort, { once: true })
@@ -601,7 +602,7 @@ function JdtConversation({ user, onOpenSafety }) {
     void startBubbleTts(message, index)
   }
 
-  async function startBubbleTts(message, index, resumeVersion = null) {
+  async function startBubbleTts(message, index, { resumeVersion = null, priorRealtimeReleased } = {}) {
     const spokenText = String(message?.content || '').trim()
     if (!spokenText) return
     stopBubbleTts()
@@ -637,8 +638,8 @@ function JdtConversation({ user, onOpenSafety }) {
 
     // Retire any pending recording grant and RTC microphone before speaker output.
     const pendingRelease = initiateInputRelease()
-    if (pendingRelease) {
-      const releaseResult = await awaitInputRelease(pendingRelease, controller.signal)
+    if (pendingRelease || priorRealtimeReleased) {
+      const releaseResult = await awaitInputRelease(pendingRelease, controller.signal, priorRealtimeReleased)
       if (bubbleGenRef.current !== gen || controller.signal.aborted) return
       if (!releaseResult.released) {
         stopBubbleTts()
@@ -887,7 +888,8 @@ function JdtConversation({ user, onOpenSafety }) {
       ? ++realtimeResumeVersion.current : null
     stopBubbleTts()
     voice.current?.reset()
-    realtimeInput.current.disconnect?.()
+    const realtime = realtimeInput.current
+    const priorRealtimeReleased = (realtime.disconnect?.() ?? realtime.closing)?.then(() => true, () => false)
     if (!retry) setVoiceRevision((value) => value + 1)
     setCaptureError(''); setPlaybackError('')
     const history = retry?.history || messages.filter((m) => !m.failed).map(({ role, content }) => ({ role, content }))
@@ -935,7 +937,7 @@ function JdtConversation({ user, onOpenSafety }) {
         && document.visibilityState !== 'hidden' && !requiresIndependentSpeechReview(reply)) {
         if (reply.state === 'DRAFT' && reply.speechCandidate?.available === true
           && reply.speechCandidate.reviewState === 'OWNER_REVIEW_ALLOWED') {
-          void startBubbleTts(reply, visible.length, resumeVersion)
+          void startBubbleTts(reply, visible.length, { resumeVersion, priorRealtimeReleased })
         } else {
           setPlaybackError(langRef.current === 'en'
             ? 'Could not read this reply automatically. The text is available.'

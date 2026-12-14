@@ -41,7 +41,7 @@ async function send(text) {
 
 describe('小迪 digital-human conversation', () => {
   it.each(['media ends', 'system speech ends', 'system speech never starts', 'normal read', 'stop reading',
-    'disconnect', 'switch input mode', 'revoke permission', 'hidden page', 'protected reply'])(
+    'disconnect', 'switch input mode', 'revoke permission', 'hidden page', 'protected reply', 'earlier room close failed'])(
     'only continues a requested LiveKit turn after natural playback (%s)', async (scenario) => {
       const { LiveKitRealtimeSession } = await import('../digital-human/LiveKitRealtimeSession')
       vi.spyOn(LiveKitRealtimeSession.prototype, 'connect').mockResolvedValue(undefined)
@@ -49,8 +49,8 @@ describe('小迪 digital-human conversation', () => {
       const mic = vi.spyOn(LiveKitRealtimeSession.prototype, 'setMicrophoneEnabled').mockImplementation(async function () {
         this.setState('LISTENING')
       })
-      let release, audio, utterance
-      const oldRoomClosed = new Promise((resolve) => { release = resolve })
+      let release, failClose, sendReply, audio, utterance
+      const oldRoomClosed = new Promise((resolve, reject) => { release = resolve; failClose = reject })
       const disconnect = vi.spyOn(LiveKitRealtimeSession.prototype, 'disconnect')
         .mockReturnValueOnce(oldRoomClosed).mockResolvedValue(undefined)
       const play = vi.fn(async () => {})
@@ -67,6 +67,10 @@ describe('小迪 digital-human conversation', () => {
       vi.stubGlobal('SpeechSynthesisUtterance', class {})
       const useSystemSpeech = scenario === 'system speech ends' || scenario === 'system speech never starts'
       const protectedReply = scenario === 'protected reply'
+      const closeFailed = scenario === 'earlier room close failed'
+      const reply = { ...answer(), speechCandidate: protectedReply
+        ? { available: false, reviewState: 'INDEPENDENT_REVIEW_REQUIRED' }
+        : { available: true, reviewState: 'OWNER_REVIEW_ALLOWED' } }
       const tts = vi.fn(() => useSystemSpeech ? json({}, 503)
         : Promise.resolve({ ok: true, blob: async () => new Blob(['reply audio']) }))
       const token = vi.fn(() => json({ token: 'test-room', url: 'wss://example.test' }))
@@ -75,9 +79,9 @@ describe('小迪 digital-human conversation', () => {
         if (url.endsWith('/livekit/token')) return token()
         if (url.endsWith('/tts')) return tts()
         if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
-        return json({ ...answer(), speechCandidate: protectedReply
-          ? { available: false, reviewState: 'INDEPENDENT_REVIEW_REQUIRED' }
-          : { available: true, reviewState: 'OWNER_REVIEW_ALLOWED' } })
+        return closeFailed
+          ? new Promise((resolve) => { sendReply = async () => resolve(await json(reply)) })
+          : json(reply)
       })
       fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
       const permission = screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。')
@@ -91,13 +95,20 @@ describe('小迪 digital-human conversation', () => {
       fireEvent.click(screen.getByRole('button', {
         name: scenario === 'normal read' ? '发出并听回复' : '发出并听回复，听完继续转写', exact: true,
       }))
+      if (closeFailed) {
+        await act(async () => failClose(new Error('LiveKit close failed')))
+        await act(sendReply)
+      }
       await screen.findByText('一周可以分三次，每次学习一小时。')
       expect(disconnect).toHaveBeenCalledOnce()
       expect(tts).not.toHaveBeenCalled()
       expect(token).toHaveBeenCalledOnce()
       fireEvent.change(draft, { target: { value: '保留下一轮草稿' } })
-      await act(async () => release())
-      if (protectedReply) {
+      if (!closeFailed) await act(async () => release())
+      if (closeFailed) {
+        expect(await screen.findByText('实时语音未断开，已暂停朗读。')).toBeTruthy()
+        expect(tts).not.toHaveBeenCalled()
+      } else if (protectedReply) {
         expect(screen.getByText('朗读需独立人工内容审核。')).toBeTruthy()
         expect(tts).not.toHaveBeenCalled()
       } else if (useSystemSpeech) {
