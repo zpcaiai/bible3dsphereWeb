@@ -1030,7 +1030,7 @@ function JdtConversation({ user, onOpenSafety }) {
           {pendingRecordingMic && <p role="status">{lang === 'en' ? 'Respond to the browser microphone prompt before starting realtime input.' : '请先处理浏览器的麦克风权限提示，再开始实时转写。'}</p>}
           {inputMode === 'recording' && <button type="button" className={`jdt-wechat-talk ${captureListening ? 'is-listening' : ''} ${captureState === 'TRANSCRIBING' ? 'is-transcribing' : ''}`} disabled={pageHidden || !consent || !audioConsent || !signedIn || ['MIC_REQUESTED','TRANSCRIBING'].includes(captureState)} onClick={toggleRecording}>{recordingButtonLabel}</button>}
           {captureError && <div className="jdt-notice" role="alert">{captureError}</div>}
-          <button type="button" disabled={pageHidden || sendDisabled} onClick={() => void send(null, { readReply: true })}>{lang === 'en' ? 'Send and read reply' : '发送并朗读回复'}</button>
+          <button type="button" disabled={pageHidden || sendDisabled} onClick={() => void send(null, { readReply: true })}>{lang === 'en' ? 'Ask and hear reply' : '发出并听回复'}</button>
           <button type="button" onClick={() => { stopBubbleTts(); voice.current?.interrupt(); interruptTurn(); setVoiceRevision((value) => value + 1) }}>{lang === 'en' ? 'Interrupt' : '打断'}</button>
           <button type="button" onClick={() => { stopBubbleTts(); voice.current?.reset(); setCaptureError(''); setPlaybackError(''); interruptTurn(); setVoiceRevision((value) => value + 1) }}>{lang === 'en' ? 'Cancel voice' : '取消语音'}</button>
           {voiceState === 'WAITING_FOR_TOUCH' && <p role="status">{lang === 'en' ? 'Tap the avatar to allow audio playback, or cancel.' : '请轻点人物播放声音，或取消本次朗读。'}</p>}

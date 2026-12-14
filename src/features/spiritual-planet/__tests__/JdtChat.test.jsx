@@ -64,7 +64,8 @@ describe('小迪 digital-human conversation', () => {
       const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
       fireEvent.change(draft, { target: { value: '帮我安排学习计划' } })
       const plain = scenario === 'plain send'
-      fireEvent.click(screen.getByRole('button', { name: plain ? '发送 ↑' : '发送并朗读回复' }))
+      expect(screen.getAllByRole('button', { name: /^发送/ })).toHaveLength(1)
+      fireEvent.click(screen.getByRole('button', { name: plain ? '发送 ↑' : '发出并听回复' }))
       const chatCall = fetchMock.mock.calls.find(([url]) => url.endsWith('/agent/chat'))
       const request = JSON.parse(chatCall[1].body)
       if (plain) expect(request.prepareSpeech).not.toBe(true)
