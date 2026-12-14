@@ -165,7 +165,9 @@ test.describe('conversation header layout', () => {
     page: async ({ baseURL }, runWithPage) => {
       const browser = await chromium.launch({
         channel: 'chrome',
-        args: ['--enable-webgl', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+        args: ['--enable-webgl', '--no-proxy-server',
+          ...(process.platform === 'linux' ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : []),
+        ],
       })
       try {
         const page = await browser.newPage({ baseURL, isMobile: true, hasTouch: true })
@@ -177,20 +179,51 @@ test.describe('conversation header layout', () => {
   })
 
   test.describe('Ling’er 3D preview', () => {
-    webglTest('uses the existing portrait during WebGL loss and resumes rendering on recovery', async ({ page }, info) => {
+    webglTest('opens 3D by default, falls back to the portrait and resumes on WebGL recovery', async ({ page }, info) => {
       await page.setViewportSize({ width: 390, height: 844 })
-      await openPublicDemo(page)
-      await page.getByRole('button', { name: '心迹', exact: true }).click()
-      await page.getByRole('button', { name: /灵儿\s*·\s*AI/ }).first().click()
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.addInitScript(() => localStorage.setItem('app-lang', 'zh'))
+      await page.addLocatorHandler(page.getByRole('button', { name: '暂时跳过', exact: true }), button => button.click())
+      await page.goto('/linger', { waitUntil: 'domcontentloaded' })
       const workspace = page.getByRole('region', { name: '和灵儿聊聊', exact: true })
       const draft = workspace.getByRole('textbox', { name: '发给灵儿的消息' })
       const portrait = workspace.locator('.jdt-avatar[data-visual-source="linger"]')
       const canvas = workspace.locator('.jdt-3d-canvas canvas')
       const draftText = '请保留这一行草稿。'
       await draft.fill(draftText)
-      await expect(portrait).toBeVisible()
-      await workspace.getByRole('button', { name: '启用 3D 预览' }).tap()
+      await expect(workspace.getByRole('button', { name: '关闭 3D 预览' })).toHaveAttribute('aria-pressed', 'true')
       await expect(canvas).toHaveAttribute('data-speaking', 'false', { timeout: 25000 })
+      await expect(canvas).toBeVisible()
+      await expect(portrait).toBeHidden()
+      const screenshot = await canvas.screenshot({ scale: 'css' })
+      const comparison = await canvas.evaluate(async (element, png) => {
+        const reference = new Image()
+        reference.src = '/assets/digital-human/xiaodi/linger.webp'
+        const rendered = new Image()
+        rendered.src = `data:image/png;base64,${png}`
+        await Promise.all([reference.decode(), rendered.decode()])
+        const size = rendered.naturalWidth
+        const margin = Math.ceil(size * 0.1)
+        const sample = document.createElement('canvas')
+        sample.width = size
+        sample.height = size
+        const context = sample.getContext('2d', { willReadFrequently: true })
+        const pixels = (image) => {
+          context.clearRect(0, 0, size, size)
+          context.drawImage(image, 0, 0, size, size)
+          return context.getImageData(margin, margin, size - 2 * margin, size - 2 * margin).data
+        }
+        const photo = pixels(reference)
+        const frame = pixels(rendered)
+        let total = 0
+        for (let offset = 0; offset < frame.length; offset += 4) {
+          for (let channel = 0; channel < 3; channel++) total += Math.abs(frame[offset + channel] - photo[offset + channel])
+        }
+        return { width: element.clientWidth, meanRgbError: total / (frame.length * 0.75) }
+      }, screenshot.toString('base64'))
+      await evidence(info, 'linger-preview-reference', comparison)
+      expect(comparison.width).toBe(96)
+      expect(comparison.meanRgbError).toBeLessThanOrEqual(7)
 
       await canvas.evaluate(element => {
         const context = element.getContext('webgl2')
@@ -230,7 +263,8 @@ test.describe('conversation header layout', () => {
       await expect(portrait).toBeVisible()
       await expect(canvas).toHaveCount(0)
       await evidence(info, 'xiaodi-webgl-recovery', {
-        droppedAndRestored: true, drewAfterRestore: true, draftPreserved: true, portraitRestoredOnClose: true,
+        openedByDefault: true, droppedAndRestored: true, drewAfterRestore: true,
+        draftPreserved: true, portraitRestoredOnClose: true,
       })
     })
   })
