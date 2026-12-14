@@ -331,6 +331,7 @@ export function classifySpectralVisemeFromBuffers(timeDomainData, frequencyData,
 }
 
 function buildSpeakingFrame(shape, elapsedMs) {
+  if (shape.viseme === VISEME_SHAPES.REST) return { ...NEUTRAL_ANIMATION_FRAME }
   const reduced = prefersReducedMotion()
   if (reduced) {
     return {
