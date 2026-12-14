@@ -36,6 +36,10 @@
   margin: 0;
 }
 
+.jdt-compose-avatar-view :is(.jdt-avatar-3d-card, .jdt-3d-canvas, .jdt-compose-lipsync) {
+  scrollbar-gutter: auto;
+}
+
 .jdt-compose-avatar-view img {
   display: block;
   flex: none;
