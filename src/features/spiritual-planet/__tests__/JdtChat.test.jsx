@@ -45,6 +45,37 @@ async function send(text) {
 }
 
 describe('灵儿 digital-human conversation', () => {
+  it('allows only the direct-entry guest mode to send without account credentials', async () => {
+    setToken('existing-in-memory-session')
+    const defaultRequest = fetchMock.getMockImplementation()
+    fetchMock.mockImplementation((url, config) => url.endsWith('/meta')
+      ? json({ jdtConfigured: true, jdt: { voiceSelection: true, defaultVoiceGender: 'female' } })
+      : defaultRequest(url, config))
+    const view = render(<JdtChat user={null} />)
+    expect(screen.getByRole('button', { name: '发送 ↑' }).disabled).toBe(true)
+    expect(fetchMock).not.toHaveBeenCalled()
+    view.rerender(<JdtChat user={null} allowGuest />)
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/agent/meta', expect.objectContaining({ credentials: 'omit' })))
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
+    fireEvent.change(draft, { target: { value: '给我一个学习计划' } })
+    expect(screen.getByRole('button', { name: '发送 ↑' }).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('checkbox'))
+    await send('每周只有两小时，怎么安排学习？')
+    expect(fetchMock).toHaveBeenCalledWith('/api/agent/jdt/guest/chat', expect.objectContaining({
+      credentials: 'omit',
+      headers: { 'Content-Type': 'application/json' },
+    }))
+    expect(turns).toEqual([{ consent: true, messages: [{ role: 'user', content: '每周只有两小时，怎么安排学习？' }] }])
+    fireEvent.click(screen.getByRole('button', { name: '开启语音' }))
+    expect(screen.getByRole('button', { name: '开始录音／监听打断' }).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: '一键同意并启用语音' }))
+    expect(screen.getByRole('button', { name: '开始录音／监听打断' }).disabled).toBe(false)
+    expect(screen.getByRole('combobox', { name: '回答声线' })).toBeTruthy()
+    expect(screen.queryByLabelText('语音输入方式')).toBeNull()
+    expect(screen.queryByRole('button', { name: '设置语音、记忆与工具' })).toBeNull()
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/agent/meta', '/api/agent/jdt/guest/chat'])
+  })
+
   it.each(['sustained speech', 'incomplete echo cancellation', 'track changes'])(
     'keeps a qualified microphone during ordinary LiveKit duplex playback (%s)', async (scenario) => {
       const { LiveKitRealtimeSession } = await import('../digital-human/LiveKitRealtimeSession')

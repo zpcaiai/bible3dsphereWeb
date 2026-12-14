@@ -1052,7 +1052,7 @@ function AppContent() {
     if (authLoading) return
     try {
       if (isLingerPath(window.location.pathname)) {
-        openRoutedPanel('linger', `${i18nT('灵儿')} · ${i18nT('请先登录后再继续操作')}`)
+        setActivePanel('linger')
         return
       }
       if (isDatingPriorityPath(window.location.pathname)) {
@@ -1499,7 +1499,7 @@ function AppContent() {
       )
     }
 
-    if (authLoading) {
+    if (authLoading && (user || activePanel !== 'linger')) {
       return (
         <div style={{ minHeight: '100dvh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#050507', color: 'rgba(255,255,255,0.7)' }}>
           {i18nT('加载中…')}
@@ -3132,14 +3132,12 @@ function AppContent() {
 
         {activePanel === 'linger' && (
           <div className="page-overlay">
-            {user ? (
-              <Suspense fallback={<p role="status">{i18nT('加载中…')}</p>}>
-                <div style={{ maxWidth: 1200, margin: '0 auto', padding: '16px 12px 32px' }}>
-                  <BackButton onClick={leaveLingerPath} style={{ marginBottom: 12 }} />
-                  <LingerChat user={user} onOpenSafety={() => setShowSOS(true)} />
-                </div>
-              </Suspense>
-            ) : showLogin ? renderInlineLogin() : null}
+            <Suspense fallback={<p role="status">{i18nT('加载中…')}</p>}>
+              <div style={{ maxWidth: 1200, margin: '0 auto', padding: '16px 12px 32px' }}>
+                <BackButton onClick={leaveLingerPath} style={{ marginBottom: 12 }} />
+                <LingerChat user={user} allowGuest onOpenSafety={() => setShowSOS(true)} />
+              </div>
+            </Suspense>
           </div>
         )}
 

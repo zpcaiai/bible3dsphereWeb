@@ -35,6 +35,7 @@ const COPY = {
     intro: '生活、学习、工作、科技、创作或信仰，都可以从这里聊起。',
     disclosure: '灵儿是 AI，回答可能出错；不能替代真人关系、牧养或专业帮助。信仰与敏感内容均为未经人工审核的草稿。',
     privacy: '对话仅保留在当前页面；最近最多 16 条消息会发送给 AI 服务处理。请勿输入密码、身份信息或私密叙述。清空或离开后不保留聊天记录。',
+    guestPrivacy: '访客对话仅保留在当前页面。最近最多 7 条消息会发送给 AI 服务处理。请勿输入密码、身份信息或私密内容。',
     consent: '我同意将本次对话发送给 AI 服务，并知晓上述边界。',
     login: '请先登录，再与灵儿对话。', loading: '正在连接', idle: '文字对话', thinking: '灵儿正在思考…',
     unavailable: '灵儿的 AI 服务尚未配置，请稍后再试。', metaError: '暂时无法读取 AI 服务状态。',
@@ -52,6 +53,7 @@ const COPY = {
     intro: 'Talk about life, learning, work, technology, creativity or faith.',
     disclosure: 'Ling’er is AI and can be wrong. It cannot replace real relationships, pastoral care or professional help. Faith and sensitive content remain drafts without human approval.',
     privacy: 'Chat stays on this page only. Up to 16 recent messages are sent to the AI service. Avoid passwords, identifying details and private narratives. Clearing or leaving removes this page’s chat.',
+    guestPrivacy: 'Guest chat stays on this page. Up to seven recent messages are sent to the AI service. Avoid passwords, identifying details and private information.',
     consent: 'I agree to send this conversation to the AI service and understand these boundaries.',
     login: 'Please sign in to talk with Ling’er.', loading: 'Connecting', idle: 'Text conversation', thinking: 'Ling’er is thinking…',
     unavailable: 'Ling’er’s AI service is not configured yet. Please try again later.', metaError: 'Unable to check the AI service.',
@@ -299,7 +301,7 @@ function abortPendingReply(requestRef) {
   return request
 }
 
-function JdtConversation({ user, onOpenSafety }) {
+function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const { lang } = useLang()
   const c = COPY[lang === 'en' ? 'en' : 'zh']
   const [messages, setMessages] = useState([])
@@ -363,7 +365,9 @@ function JdtConversation({ user, onOpenSafety }) {
   const consentId = useId()
   const privacyId = useId()
   const signedIn = Boolean(user?.id || user?.email)
-  const sendDisabled = !signedIn || !consent || configured !== true || busy || captureBusy || !input.trim()
+  const guest = allowGuest && !signedIn
+  const canChat = signedIn || guest
+  const sendDisabled = !canChat || !consent || configured !== true || busy || captureBusy || !input.trim()
   const selectedVoiceGender = voiceSelection ? voiceGender : ''
   const voiceGenderOptions = selectedVoiceGender ? { voiceGender: selectedVoiceGender } : {}
   const ordinaryVoiceGender = selectedVoiceGender || voiceSelection?.defaultGender
@@ -407,14 +411,16 @@ function JdtConversation({ user, onOpenSafety }) {
   }, [updateAvatarExpression])
 
   useEffect(() => {
-    if (!signedIn) return undefined
+    if (!canChat) return undefined
     let active = true
     const controller = new AbortController()
     const timer = setTimeout(() => { controller.abort(); if (active) setMetaError(true) }, 10000)
     setConfigured(null); setMetaError(false)
-    fetch(`${API_BASE}/agent/meta`, authFetchInit(getToken(), {
-      signal: controller.signal, cache: 'no-store', headers: bearerHeaders(getToken()),
-    })).then(async (response) => {
+    const metadata = { signal: controller.signal, cache: 'no-store' }
+    fetch(`${API_BASE}/agent/meta`, guest
+      ? { ...metadata, credentials: 'omit' }
+      : authFetchInit(getToken(), { ...metadata, headers: bearerHeaders(getToken()) })
+    ).then(async (response) => {
       if (!response.ok) throw new Error('metadata unavailable')
       const data = await response.json()
       if (typeof data.jdtConfigured !== 'boolean') throw new Error('invalid metadata')
@@ -428,7 +434,7 @@ function JdtConversation({ user, onOpenSafety }) {
     }).catch(() => { if (!controller.signal.aborted) setMetaError(true) })
       .finally(() => clearTimeout(timer))
     return () => { active = false; clearTimeout(timer); controller.abort() }
-  }, [signedIn, attempt])
+  }, [canChat, guest, attempt])
 
   useEffect(() => () => {
     abortPendingReply(requestRef)
@@ -527,6 +533,7 @@ function JdtConversation({ user, onOpenSafety }) {
       }
       setCaptureState(next)
     },
+      getAuthToken: guest ? () => null : getToken,
       getUiLang: () => langRef.current,
       onTranscript: (text) => setInput((draft) => {
         const separator = draft && !/\s$/u.test(draft) ? '\n' : ''
@@ -983,7 +990,7 @@ function JdtConversation({ user, onOpenSafety }) {
   }
 
   async function send(retry = null, { readReply = false, resumeRealtime = false } = {}) {
-    if (requestRef.current || captureBusy || !signedIn || !consent || configured !== true) return
+    if (requestRef.current || captureBusy || !canChat || !consent || configured !== true) return
     const text = retry?.text || input.trim()
     if (!text || text.length > DRAFT_LIMIT) return
     const resumeVersion = readReply && resumeRealtime && inputMode === 'livekit' && audioConsent && realtimeState === 'LISTENING'
@@ -999,7 +1006,7 @@ function JdtConversation({ user, onOpenSafety }) {
     setCaptureError(''); setPlaybackError('')
     const history = retry?.history || messages.filter((m) => !m.failed).map(({ role, content }) => ({ role, content }))
     // Keep the preceding assistant/user pair boundaries and append this user turn.
-    const context = [...history.slice(-14), { role: 'user', content: text }]
+    const context = [...history.slice(guest ? -6 : -14), { role: 'user', content: text }]
     const visible = retry ? messages.map((m, index) => index === messages.length - 1 ? { ...m, failed: false } : m) : [...messages, { role: 'user', content: text }]
     const controller = new AbortController()
     let timedOut = false
@@ -1010,12 +1017,17 @@ function JdtConversation({ user, onOpenSafety }) {
     setMessages(visible); setBusy(true); setChatError(''); setFailedTurn(null)
     const turnOptions = options.current || {}
     try {
-      const response = await fetch(`${API_BASE}/agent/chat`, authFetchInit(getToken(), {
-        method: 'POST', signal: controller.signal,
-        headers: bearerHeaders(getToken(), { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ agent: 'jdt', messages: context, consent: true, ...turnOptions, ...voiceGenderOptions,
-          ...(readReply && { prepareSpeech: true }) }),
-      }))
+      const headers = { 'Content-Type': 'application/json' }
+      const requestInit = { method: 'POST', signal: controller.signal, headers }
+      const response = guest
+        ? await fetch(`${API_BASE}/agent/jdt/guest/chat`, {
+          ...requestInit, credentials: 'omit', body: JSON.stringify({ consent: true, messages: context }),
+        })
+        : await fetch(`${API_BASE}/agent/chat`, authFetchInit(getToken(), {
+          ...requestInit, headers: bearerHeaders(getToken(), headers),
+          body: JSON.stringify({ agent: 'jdt', messages: context, consent: true, ...turnOptions, ...voiceGenderOptions,
+            ...(readReply && { prepareSpeech: true }) }),
+        }))
       const data = await response.json().catch((caught) => {
         if (controller.signal.aborted || caught?.name === 'AbortError') throw caught
         return null
@@ -1041,8 +1053,8 @@ function JdtConversation({ user, onOpenSafety }) {
       setMessages([...visible, reply])
       if (request.readReply && request.playbackGeneration === bubbleGenRef.current
         && document.visibilityState !== 'hidden' && !requiresIndependentSpeechReview(reply)) {
-        if (reply.state === 'DRAFT' && reply.speechCandidate?.available === true
-          && reply.speechCandidate.reviewState === 'OWNER_REVIEW_ALLOWED') {
+        if (reply.state === 'DRAFT' && (guest || (reply.speechCandidate?.available === true
+          && reply.speechCandidate.reviewState === 'OWNER_REVIEW_ALLOWED'))) {
           void startBubbleTts(reply, visible.length, { resumeVersion, priorRealtimeReleased, requestedTrack })
         } else {
           setPlaybackError(langRef.current === 'en'
@@ -1088,7 +1100,7 @@ function JdtConversation({ user, onOpenSafety }) {
       {onOpenSafety && <button type="button" className="jdt-quiet" onClick={onOpenSafety}>{c.safety} ↗</button>}
     </aside>
     <div className="jdt-conversation">
-      <header className="jdt-chat-header"><div><h3>{c.title}</h3><span role="status">{busy ? c.thinking : configured === null && signedIn && !metaError ? c.loading : c.idle}</span></div>
+      <header className="jdt-chat-header"><div><h3>{c.title}</h3><span role="status">{busy ? c.thinking : configured === null && canChat && !metaError ? c.loading : c.idle}</span></div>
         <button type="button" className="jdt-quiet" onClick={clearConversation}>{c.clear}</button></header>
       {playbackCue && <div className="jdt-notice" aria-label={lang === 'en' ? 'Provider-aligned audio text' : '音频逐字对齐文本'}>
         <small>{playbackCue.timing.normalization === 'PROVIDER_ORIGINAL'
@@ -1132,11 +1144,11 @@ function JdtConversation({ user, onOpenSafety }) {
         <div ref={endRef} />
       </div>
       <div className="jdt-controls">
-        {!signedIn && <p role="status">{c.login}</p>}
+        {!canChat && <p role="status">{c.login}</p>}
         {(configured === false || metaError) && <div className="jdt-notice" role="alert"><span>{metaError ? c.metaError : c.unavailable}</span><button type="button" onClick={() => setAttempt((v) => v + 1)}>{c.reload}</button></div>}
         {chatError && <div className="jdt-notice" role="alert"><span>{chatError}</span>{failedTurn && <button type="button" disabled={busy || captureBusy || !consent} onClick={() => send(failedTurn)}>{c.retry}</button>}</div>}
         {playbackError && <div className="jdt-notice" role="alert">{playbackError}</div>}
-        <p id={privacyId} className="jdt-privacy">{c.privacy}</p>
+        <p id={privacyId} className="jdt-privacy">{guest ? c.guestPrivacy : c.privacy}</p>
         <label className="jdt-consent" htmlFor={consentId}><input id={consentId} type="checkbox" checked={consent} onChange={(e) => { setConsent(e.target.checked); if (!e.target.checked) clearConversation() }} />{c.consent}</label>
         {features && <div className="jdt-voice-controls">
           {(!consent || !audioConsent) && (
@@ -1151,13 +1163,22 @@ function JdtConversation({ user, onOpenSafety }) {
               </button>
             </div>
           )}
-          <label><input type="checkbox" checked={lipEnabled} disabled={!consent || !lipRuntime?.configured} onChange={(e) => { stopBubbleTts(); voice.current?.reset(); setLipEnabled(e.target.checked) }} />{lang === 'en' ? 'Allow reviewed speech audio to be sent to the third-party avatar provider' : '允许将核对后朗读的语音发送给第三方数字人口型服务'}</label>
-          {!lipRuntime?.configured && <p>{lang === 'en' ? 'Avatar playback awaits provider configuration and reviewed assets. Ordinary voice remains available.' : '口型服务或审核资产尚未配置，仍可使用普通语音。'}</p>}
+          {guest && voiceSelection && <label>{lang === 'en' ? 'Reply voice' : '回答声线'}
+            <select value={selectedVoiceGender} disabled={busy || captureBusy} onChange={(e) => changeVoiceGender(e.target.value)}>
+              <option value="">{lang === 'en' ? 'System default' : '跟随系统'}</option>
+              <option value="male">{lang === 'en' ? 'Male voice' : '男声'}</option>
+              <option value="female">{lang === 'en' ? 'Female voice' : '女声'}</option>
+            </select>
+          </label>}
+          {signedIn && <>
+            <label><input type="checkbox" checked={lipEnabled} disabled={!consent || !lipRuntime?.configured} onChange={(e) => { stopBubbleTts(); voice.current?.reset(); setLipEnabled(e.target.checked) }} />{lang === 'en' ? 'Allow reviewed speech audio to be sent to the third-party avatar provider' : '允许将核对后朗读的语音发送给第三方数字人口型服务'}</label>
+            {!lipRuntime?.configured && <p>{lang === 'en' ? 'Avatar playback awaits provider configuration and reviewed assets. Ordinary voice remains available.' : '口型服务或审核资产尚未配置，仍可使用普通语音。'}</p>}
+          </>}
           <label><input type="checkbox" checked={audioConsent} onChange={(e) => { setAudioConsent(e.target.checked); if (!e.target.checked) { cancelRealtimeResume(); voice.current?.reset(); setCaptureError('') } }} />{lang === 'en' ? 'Allow microphone recording and upload for transcription; review the text before sending.' : '同意麦克风录音并上传转写，识别后核对文字再发送。'}</label>
-          <label>{lang === 'en' ? 'Voice input mode' : '语音输入方式'} <select value={inputMode} onChange={(e) => changeInputMode(e.target.value)}><option value="recording">{lang === 'en' ? 'Recorded input / speech interruption' : '录音转写／说话打断'}</option><option value="livekit">{lang === 'en' ? 'LiveKit realtime (half duplex)' : 'LiveKit 实时（半双工）'}</option><option value="livekit-duplex">{lang === 'en' ? 'LiveKit duplex (microphone stays on during replies)' : 'LiveKit 双工（朗读时继续收音）'}</option></select></label>
+          {signedIn && <label>{lang === 'en' ? 'Voice input mode' : '语音输入方式'} <select value={inputMode} onChange={(e) => changeInputMode(e.target.value)}><option value="recording">{lang === 'en' ? 'Recorded input / speech interruption' : '录音转写／说话打断'}</option><option value="livekit">{lang === 'en' ? 'LiveKit realtime (half duplex)' : 'LiveKit 实时（半双工）'}</option><option value="livekit-duplex">{lang === 'en' ? 'LiveKit duplex (microphone stays on during replies)' : 'LiveKit 双工（朗读时继续收音）'}</option></select></label>}
           {inputMode !== 'recording' && <Suspense fallback={null}><JdtRealtimeInput consent={consent && audioConsent} duplex={duplexMode} blocked={pageHidden || Boolean(pendingRecordingMic) || (!duplexTurn && (busy || bubbleReadingIndex !== null)) || ['SPEAKING','PREPARING_AUDIO','WAITING_FOR_TOUCH'].includes(voiceState)} lifecycle={realtimeInput.current} revision={voiceRevision} lang={lang} draft={input} onTranscript={(text) => setInput(text)} onStateChange={setRealtimeState} resumeRequest={realtimeResumeRequest} onCancelResume={cancelRealtimeResume} /></Suspense>}
           {pendingRecordingMic && <p role="status">{lang === 'en' ? 'Respond to the browser microphone prompt before starting realtime input.' : '请先处理浏览器的麦克风权限提示，再开始实时转写。'}</p>}
-          {inputMode === 'recording' && <button type="button" className={`jdt-wechat-talk ${captureListening ? 'is-listening' : ''} ${captureState === 'TRANSCRIBING' ? 'is-transcribing' : ''}`} disabled={pageHidden || !consent || !audioConsent || !signedIn || ['MIC_REQUESTED','TRANSCRIBING'].includes(captureState)} onClick={toggleRecording}>{recordingButtonLabel}</button>}
+          {inputMode === 'recording' && <button type="button" className={`jdt-wechat-talk ${captureListening ? 'is-listening' : ''} ${captureState === 'TRANSCRIBING' ? 'is-transcribing' : ''}`} disabled={pageHidden || !consent || !audioConsent || !canChat || ['MIC_REQUESTED','TRANSCRIBING'].includes(captureState)} onClick={toggleRecording}>{recordingButtonLabel}</button>}
           {captureError && <div className="jdt-notice" role="alert">{captureError}</div>}
           <button type="button" disabled={pageHidden || sendDisabled} onClick={() => void send(null, { readReply: true })}>{lang === 'en' ? 'Ask and hear reply' : '发出并听回复'}</button>
           {inputMode === 'livekit' && audioConsent && realtimeState === 'LISTENING' && <button type="button" disabled={pageHidden || sendDisabled} onClick={() => void send(null, { readReply: true, resumeRealtime: true })}>{lang === 'en' ? 'Ask, hear the reply, then resume listening' : '发出并听回复，听完继续转写'}</button>}
@@ -1167,7 +1188,7 @@ function JdtConversation({ user, onOpenSafety }) {
           <span role="status">{({ IDLE:lang === 'en' ? 'Voice idle' : '语音空闲', MIC_REQUESTED:lang === 'en' ? 'Requesting microphone' : '正在申请麦克风', LISTENING:lang === 'en' ? 'Listening; sustained speech interrupts playback' : '正在录音；持续说话可打断朗读', WAITING_FOR_SPEECH:waitingForSpeechLabel, TRANSCRIBING:lang === 'en' ? 'Transcribing' : '正在转写', PREPARING_AUDIO:lang === 'en' ? 'Preparing audio' : '正在生成语音', SPEAKING:lang === 'en' ? 'Speaking' : '正在朗读', ERROR:lang === 'en' ? 'Voice unavailable; use text' : '语音未完成，可使用文字' })[displayedVoiceState]}</span>
         </div>}
         <form className="jdt-compose-form" onSubmit={(e) => { e.preventDefault(); void send() }}>
-          {signedIn && <button type="button" className={`jdt-voice-entry ${features ? 'is-open' : ''}`} aria-expanded={features} onClick={() => toggleVoicePanel(true)}><span aria-hidden="true">🎙 </span>{lang === 'en' ? (features ? 'Hide voice' : 'Enable voice') : (features ? '收起语音' : '开启语音')}</button>}
+          {canChat && <button type="button" className={`jdt-voice-entry ${features ? 'is-open' : ''}`} aria-expanded={features} onClick={() => toggleVoicePanel(true)}><span aria-hidden="true">🎙 </span>{lang === 'en' ? (features ? 'Hide voice' : 'Enable voice') : (features ? '收起语音' : '开启语音')}</button>}
           <textarea aria-label={c.input} aria-describedby={privacyId} maxLength={DRAFT_LIMIT} rows={2} value={input} placeholder={c.placeholder}
             onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); void send() }
@@ -1182,6 +1203,6 @@ function JdtConversation({ user, onOpenSafety }) {
 
 export default function JdtChat(props) {
   // Account/tenant changes unmount the entire ephemeral conversation, including pending requests.
-  const identity = JSON.stringify([props.user?.id, props.user?.email, props.user?.tenant_id, props.user?.tenantId])
+  const identity = JSON.stringify([props.user?.id, props.user?.email, props.user?.tenant_id, props.user?.tenantId, props.allowGuest])
   return <JdtConversation key={identity} {...props} />
 }
