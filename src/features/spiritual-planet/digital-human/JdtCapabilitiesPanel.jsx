@@ -7,7 +7,11 @@ function isMemorySnapshot(snapshot) {
     && snapshot.items.every((item) => typeof item?.id === 'string' && typeof item.kind === 'string' && typeof item.value === 'string')
 }
 
-export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatarRuntime, memoryChange, memoryRefresh = 0, lang = 'zh', defaultOpen = false, defaultVoice = false }) {
+export default function JdtCapabilitiesPanel({
+  onOptions, onInvalidate, onAvatarRuntime, memoryChange, memoryRefresh = 0,
+  lang = 'zh', defaultOpen = false, defaultVoice = false,
+  voiceGender = '', onVoiceGenderChange, voiceGenderDisabled = false,
+}) {
   const en = lang === 'en'
   const text = useCallback((zh, english) => en ? english : zh, [en])
   const [memory, setMemory] = useState({ enabled: false, items: [] })
@@ -71,15 +75,15 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
   }, [api, text, memoryRevision, memoryRefresh, pendingMemoryChange]) // Account/tenant changes remount the parent conversation.
   useEffect(() => {
     let current = true
-    setRuntimeError('')
-    api('runtime').then((status) => {
+    setRuntime(null); setRuntimeError('')
+    api(voiceGender ? `runtime?voiceGender=${voiceGender}` : 'runtime').then((status) => {
       if (!current) return
       setRuntime(status); avatarRuntime.current?.(status.avatar?.lipSync || null)
     }).catch((caught) => {
       if (current) { setRuntime(null); avatarRuntime.current?.(null); setRuntimeError(caught.name === 'AbortError' ? text('语音状态读取超时，请重新读取。', 'Voice status timed out; reload to reconcile.') : caught.message) }
     })
     return () => { current = false }
-  }, [api, text, runtimeRevision])
+  }, [api, text, runtimeRevision, voiceGender])
   useEffect(() => {
     options.current?.({ useMemory: !memoryMutationPending && memoryReady && memory.enabled, webSearch: search && searchConsent && query.trim().length >= 2, searchQuery: query, searchConsent, prepareSpeech: voice })
   }, [memoryMutationPending, memoryReady, memory.enabled, search, query, searchConsent, voice])
@@ -141,9 +145,17 @@ export default function JdtCapabilitiesPanel({ onOptions, onInvalidate, onAvatar
     {memoryError && <button type="button" disabled={pending} onClick={() => { onInvalidate?.(); setError(''); setMemoryRevision((revision) => revision + 1) }}>{text('重新读取偏好记忆', 'Reload preferences')}</button>}
     {runtimeError && <button type="button" disabled={pending} onClick={() => setRuntimeRevision((revision) => revision + 1)}>{text('重新读取语音状态', 'Reload voice status')}</button>}
     <fieldset disabled={pending}><legend>{text('语音回答', 'Spoken answers')}</legend>
+      {onVoiceGenderChange && <label>{text('回答声线', 'Reply voice')}
+        <select value={voiceGender} disabled={voiceGenderDisabled} onChange={(e) => onVoiceGenderChange(e.target.value)}>
+          <option value="">{text('跟随系统', 'System default')}</option>
+          <option value="male">{text('男声', 'Male voice')}</option>
+          <option value="female">{text('女声', 'Female voice')}</option>
+        </select>
+      </label>}
       <label><input type="checkbox" checked={voice} onChange={(e) => { onInvalidate?.(); setVoice(e.target.checked) }} />{text('为新回答准备朗读（逐条核对确认）', 'Prepare new answers for private playback (review each answer)')}</label>
       <p>{customVoice ? text('当前使用配置音色。来源、克隆属性及独占授权尚未自动核实，请以账号信息和授权记录为准。', 'A configured voice is selected. Its origin, clone status and exclusive rights are not automatically verified.') : text('灵儿标准音色采用服务商预设音色，并非真人克隆或独占定制音色。信仰与敏感内容须独立审核。', 'Ling’er uses a provider preset, not an exclusive or cloned voice. Faith and sensitive content need independent review.')}</p>
       {runtime?.voice?.profile?.name && <p>{text('当前音色：', 'Selected voice: ')}{runtime.voice.profile.name}</p>}
+      {onVoiceGenderChange && customVoice && <p>{text('逐条核对后的朗读使用专属音色。快捷朗读使用同档默认声线。', 'Reviewed playback uses the configured voice. Quick playback uses the corresponding preset.')}</p>}
       {runtime?.voice?.timingKind === 'PROVIDER_CHARACTER_ALIGNMENT' && <p>{text('已接入服务商逐字时间轴与音频张嘴；尚不是精确音素口型。', 'Provider character timing and audio-driven jaw are supported; exact phoneme visemes are not available.')}</p>}
       <p>{text('本应用不保存录音。AI、转写、检索和音色服务商按各自条款处理与保留数据；请勿提交私密信息。', 'This app does not store recordings. AI, transcription, search and voice providers process and retain data under their own terms; exclude private information.')}</p>
       {runtime && <p>{runtime.voice?.configured ? (customVoice ? text('配置音色已配置', 'Custom voice configured') : text('标准音色已配置', 'Standard voice configured')) : text('音色尚未配置', 'Voice unconfigured')} · {runtime.livekit?.configured ? text('实时语音已配置，待运行验收', 'Realtime configured; validation pending') : text('实时语音未配置；使用录音转写', 'Realtime unconfigured; use recorded transcription')}</p>}

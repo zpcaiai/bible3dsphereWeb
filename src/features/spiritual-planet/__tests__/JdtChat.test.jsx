@@ -1065,6 +1065,59 @@ describe('灵儿 digital-human conversation', () => {
     expect(body).toEqual({ token:'a'.repeat(43), text:'一周可以分三次，每次学习一小时。', privatePlaybackConfirmed:true, withTiming:true })
   })
 
+  it('changes reply voice slots, sends the selected gender and discards old private grants', async () => {
+    fetchMock.mockImplementation((url, init) => {
+      if (url.endsWith('/meta')) return json({ jdtConfigured: true, jdt: { voiceSelection: true } })
+      if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+      if (url.includes('/runtime')) return json({ voice: { configured: true } })
+      if (url.endsWith('/speech')) return json({ detail: '语音服务当前失败' }, 502)
+      if (url.endsWith('/tts')) return json({}, 502)
+      if (url.endsWith('/chat')) {
+        const body = JSON.parse(init.body)
+        turns.push(body)
+        return json({ ...answer(`回答${turns.length}`), speechCandidate: { available: true, token: 'a'.repeat(43) } })
+      }
+      throw new Error('unexpected request')
+    })
+    class Context { resume() { return Promise.resolve() } close() { return Promise.resolve() } }
+    vi.stubGlobal('AudioContext', Context)
+    const availableVoices = [{ name: '婷婷', lang: 'zh-CN' }, { name: 'Microsoft Yunxi', lang: 'zh-CN' }]
+    const speak = vi.fn()
+    vi.stubGlobal('speechSynthesis', { getVoices: () => availableVoices, speak, cancel: vi.fn() })
+    vi.stubGlobal('SpeechSynthesisUtterance', class {})
+
+    await start()
+    fireEvent.click(screen.getByText('设置语音、记忆与工具'))
+    fireEvent.click(screen.getByText('语音、记忆与工具'))
+    const selector = screen.getByRole('combobox', { name: '回答声线' })
+    fireEvent.change(selector, { target: { value: 'male' } })
+    fireEvent.click(screen.getByLabelText('为新回答准备朗读（逐条核对确认）'))
+    fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '学习计划' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    await screen.findByText('回答1')
+    expect(turns[0]).toMatchObject({ voiceGender: 'male', prepareSpeech: true })
+    expect(fetchMock.mock.calls.some(([url]) => url.endsWith('/runtime?voiceGender=male'))).toBe(true)
+
+    fireEvent.click(screen.getAllByRole('button', { name: '🔊 转语音朗读' }).at(-1))
+    await waitFor(() => expect(speak).toHaveBeenCalledOnce())
+    expect(speak.mock.calls[0][0].voice).toBe(availableVoices[1])
+    fireEvent.click(screen.getByLabelText('我已核对本条回答，同意发送给语音服务私下朗读。'))
+    fireEvent.click(screen.getByRole('button', { name: '朗读本条回答' }))
+    await screen.findByText('语音服务当前失败')
+    expect(JSON.parse(fetchMock.mock.calls.find(([url]) => url.endsWith('/speech'))[1].body)).toMatchObject({ voiceGender: 'male', privatePlaybackConfirmed: true })
+
+    fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '再介绍一下' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    await screen.findByText('回答2')
+    expect(screen.getByRole('button', { name: '朗读本条回答' })).toBeTruthy()
+    fireEvent.change(selector, { target: { value: 'female' } })
+    expect(screen.queryByRole('button', { name: '朗读本条回答' })).toBeNull()
+    fireEvent.click(screen.getAllByRole('button', { name: '🔊 转语音朗读' }).at(-1))
+    await waitFor(() => expect(speak).toHaveBeenCalledTimes(2))
+    expect(speak.mock.calls[1][0].voice).toBe(availableVoices[0])
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/tts')).map(([, init]) => JSON.parse(init.body).voice_gender)).toEqual(['male', 'female'])
+  })
+
   it.each(['recording first', 'playback first'])('keeps recording controls usable with %s', async (order) => {
     class Context {
       async resume() {}
