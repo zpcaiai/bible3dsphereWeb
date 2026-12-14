@@ -59,14 +59,17 @@ export default function JdtAvatarStage({ mouthRef, expressionRef, fallback, lang
       portrait = new THREE.Texture(portraitBitmap)
       portrait.colorSpace = THREE.SRGBColorSpace
       portrait.needsUpdate = true
-      rig.material.map = portrait
+      // The photograph already contains the face and scene lighting. Preserve
+      // those colors on the moving mesh and light only the surrounding geometry.
+      rig.material.color.set(0x000000)
+      rig.material.emissive.set(0xffffff)
+      rig.material.emissiveMap = portrait
+      rig.material.toneMapped = false
       rig.update()
       scene = new THREE.Scene()
       scene.background = new THREE.Color('#222121')
       const camera = new THREE.OrthographicCamera(-0.93, 0.93, 0.93, -0.93, 0.1, 10)
       camera.position.set(0, 0, 3)
-      // The reference contains studio lighting. Add only a soft directional fill
-      // so its original skin and fabric tones retain their contrast.
       scene.add(new THREE.AmbientLight('#ffffff', 2.72))
       const light = new THREE.DirectionalLight('#fff3e6', 0.34)
       light.position.set(-2, 3, 4)
@@ -91,7 +94,7 @@ export default function JdtAvatarStage({ mouthRef, expressionRef, fallback, lang
           ? { ...currentExpr, jawOpen: Math.max(currentExpr.jawOpen || 0, energy) }
           : { jawOpen: energy, speaking: energy > 0.04 }
         const applied = rig.update(merged, time, { reducedMotion: reduced })
-        model.rotation.y = reduced ? 0 : Math.sin(time / 3000) * 0.085
+        model.rotation.y = reduced ? 0 : Math.sin(time / 3000) * 0.035
         renderer.render(scene, camera)
         renderer.domElement.dataset.mouth = String(Math.round(applied.jawOpen * 100))
         renderer.domElement.dataset.viseme = applied.viseme
@@ -144,6 +147,6 @@ export default function JdtAvatarStage({ mouthRef, expressionRef, fallback, lang
     {state === 'ERROR' && <button type="button" className="jdt-quiet" onClick={() => setAttempt((value) => value + 1)}>
       {english ? 'Retry 3D preview' : '重新加载 3D'}
     </button>}
-    <figcaption>{english ? '3D preview based on David’s portrait · pending asset review' : '基于大卫肖像的 3D 预览 · 资产待审核'}</figcaption>
+    <figcaption>{english ? 'Photo-based preview · pending review' : '照片建模预览 · 待审核'}</figcaption>
   </figure>
 }
