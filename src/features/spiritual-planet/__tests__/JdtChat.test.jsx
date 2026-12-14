@@ -40,6 +40,64 @@ async function send(text) {
 }
 
 describe('小迪 digital-human conversation', () => {
+  it.each(['deadline', 'start', 'cancel'])('waits for browser speech to start before announcing playback (%s)', async (scenario) => {
+    let utterance
+    const cancel = vi.fn()
+    const speak = vi.fn((next) => { utterance = next })
+    vi.stubGlobal('SpeechSynthesisUtterance', class {
+      constructor(text) { this.text = text }
+    })
+    vi.stubGlobal('speechSynthesis', { speak, cancel, getVoices: () => [] })
+    await start()
+    fetchMock.mockImplementation((url) => url.endsWith('/tts') ? json({}, 503) : json(answer('不把读书计划说得太复杂。')))
+    const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+    fireEvent.change(draft, { target: { value: '先问学习计划' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    const article = (await screen.findByText('不把读书计划说得太复杂。')).closest('article')
+    const read = article.querySelector('.jdt-bubble-tts')
+    const avatar = document.querySelector('.jdt-avatar')
+    fireEvent.change(draft, { target: { value: '保留草稿' } })
+    fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+
+    vi.useFakeTimers()
+    try {
+      await act(async () => { fireEvent.click(read) })
+      expect(speak).toHaveBeenCalledOnce()
+      expect.soft(avatar.dataset.speaking).toBe('false')
+      expect.soft(avatar.dataset.viseme).toBe('REST')
+      expect(screen.getByText('正在生成语音')).toBeTruthy()
+      expect(read.getAttribute('aria-pressed')).toBe('true')
+      cancel.mockClear()
+
+      await act(() => vi.advanceTimersByTimeAsync(14999))
+      expect(read.getAttribute('aria-pressed')).toBe('true')
+      const lateStart = utterance.onstart
+      if (scenario === 'start') {
+        act(() => utterance.onstart?.())
+        await act(() => vi.advanceTimersByTimeAsync(1))
+        expect(avatar.dataset.speaking).toBe('true')
+        expect(cancel).not.toHaveBeenCalled()
+        expect(read.getAttribute('aria-pressed')).toBe('true')
+        act(() => utterance.onend())
+      } else if (scenario === 'cancel') {
+        fireEvent.click(read)
+        await act(() => vi.advanceTimersByTimeAsync(15000))
+        expect(screen.queryByText('语音朗读未能完成，已保留文字内容。', { exact: true })).toBeNull()
+        expect(cancel).toHaveBeenCalledOnce()
+      } else {
+        await act(() => vi.advanceTimersByTimeAsync(1))
+        expect(screen.getByText('语音朗读未能完成，已保留文字内容。', { exact: true })).toBeTruthy()
+        expect(cancel).toHaveBeenCalledOnce()
+      }
+      act(() => lateStart?.())
+      expect(read.getAttribute('aria-pressed')).toBe('false')
+      expect(avatar.dataset.speaking).toBe('false')
+      expect(draft.value).toBe('保留草稿')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each([
     'speech', 'manual stop', 'silent finish', 'pending playback', 'media error', 'recorder error',
     'echo disabled', 'echo unknown', 'remote-only echo', 'full echo cancellation',
@@ -1505,7 +1563,7 @@ describe('小迪 digital-human conversation', () => {
         }
         return json(answer(reply))
       })
-      const speak = vi.fn()
+      const speak = vi.fn((utterance) => utterance.onstart?.())
       const cancel = vi.fn()
       const revoke = vi.fn()
       let audio
@@ -1571,7 +1629,7 @@ describe('小迪 digital-human conversation', () => {
         this.pause = pause
       })
       const revoke = vi.fn()
-      const speak = vi.fn()
+      const speak = vi.fn((utterance) => utterance.onstart?.())
       vi.stubGlobal('Audio', media)
       vi.stubGlobal('URL', class extends URL {
         static createObjectURL = () => 'blob:bubble-startup'
@@ -1645,7 +1703,7 @@ describe('小迪 digital-human conversation', () => {
         this.lang = 'zh-CN'
       }
     }
-    const speakSpy = vi.fn((u) => { activeUtterance = u })
+    const speakSpy = vi.fn((u) => { activeUtterance = u; u.onstart?.() })
     const cancelSpy = vi.fn()
     vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance)
     vi.stubGlobal('speechSynthesis', {
@@ -1907,7 +1965,7 @@ describe('小迪 digital-human conversation', () => {
     })
 
     let activeUtterance = null
-    const synthSpeak = vi.fn((u) => { activeUtterance = u })
+    const synthSpeak = vi.fn((u) => { activeUtterance = u; u.onstart?.() })
     const synthCancel = vi.fn()
     vi.stubGlobal('SpeechSynthesisUtterance', class {
       constructor(text) { this.text = text }
@@ -2530,6 +2588,7 @@ describe('小迪 digital-human conversation', () => {
         }
         throw new DOMException('Speech engine unavailable', 'NotAllowedError')
       }
+      utterance.onstart?.()
     })
     vi.stubGlobal('SpeechSynthesisUtterance', class {
       constructor(text) { this.text = text }

@@ -128,6 +128,7 @@ function releaseBubbleAudio(session) {
 function cleanupBubbleSession(active, { cancelSynth = true } = {}) {
   if (!active) return
   clearTimeout(active.startupTimer)
+  clearTimeout(active.synthStartupTimer)
   clearTimeout(active.completionTimer)
   clearInterval(active.keepaliveTimer)
   active.controller?.abort()
@@ -309,6 +310,7 @@ function JdtConversation({ user, onOpenSafety }) {
   const [realtimeState, setRealtimeState] = useState('DISCONNECTED')
   const [pageHidden, setPageHidden] = useState(() => globalThis.document?.visibilityState === 'hidden')
   const [bubbleReadingIndex, setBubbleReadingIndex] = useState(null)
+  const [bubblePlaybackStarted, setBubblePlaybackStarted] = useState(false)
   const [avatarFrame, setAvatarFrame] = useState(NEUTRAL_ANIMATION_FRAME)
   const captureListening = captureState === 'LISTENING' || captureState === 'WAITING_FOR_SPEECH'
   const captureBusy = captureListening || captureState === 'MIC_REQUESTED' || captureState === 'TRANSCRIBING'
@@ -322,7 +324,9 @@ function JdtConversation({ user, onOpenSafety }) {
     : (lang === 'en' ? 'Listening. Speak to stop playback, then continue your question.' : '正在监听。说话打断朗读后，请继续提问。')
   const displayedVoiceState = captureBusy
     ? captureState
-    : (bubbleReadingIndex !== null && voiceState === 'IDLE' ? 'SPEAKING' : (voiceState === 'IDLE' ? captureState : voiceState))
+    : (bubbleReadingIndex !== null && voiceState === 'IDLE'
+      ? (bubblePlaybackStarted ? 'SPEAKING' : 'PREPARING_AUDIO')
+      : (voiceState === 'IDLE' ? captureState : voiceState))
   const avatarMood = avatarFrame.speaking || displayedVoiceState === 'SPEAKING'
     ? 'SPEAKING'
     : ((captureListening || realtimeState === 'LISTENING') ? 'LISTENING' : (busy ? 'THINKING' : 'IDLE'))
@@ -377,6 +381,7 @@ function JdtConversation({ user, onOpenSafety }) {
     cleanupBubbleSession(active, { cancelSynth })
     updateAvatarExpression(NEUTRAL_ANIMATION_FRAME)
     setBubbleReadingIndex(null)
+    setBubblePlaybackStarted(false)
   }, [updateAvatarExpression])
 
   useEffect(() => {
@@ -601,9 +606,11 @@ function JdtConversation({ user, onOpenSafety }) {
       objectUrl: '',
       revoke: false,
       utteranceActive: false,
+      utteranceStarted: false,
       mediaStarted: false,
       listeningForInterrupt: false,
       startupTimer: null,
+      synthStartupTimer: null,
       completionTimer: null,
       keepaliveTimer: null,
     }
@@ -657,6 +664,7 @@ function JdtConversation({ user, onOpenSafety }) {
       }
       releaseBubbleAudio(session)
       loop.stop()
+      setBubblePlaybackStarted(false)
       synth.cancel?.()
       const utterance = new Utterance(spokenText)
       const matchedVoice = pickVoiceFor(spokenText)
@@ -664,8 +672,26 @@ function JdtConversation({ user, onOpenSafety }) {
       utterance.lang = matchedVoice?.lang || langCode
       utterance.rate = 0.95
       utterance.pitch = 1.02
+      utterance.onstart = () => {
+        if (bubbleGenRef.current !== gen || session.utteranceStarted) return
+        session.utteranceStarted = true
+        clearTimeout(session.synthStartupTimer)
+        setBubblePlaybackStarted(true)
+        loop.start()
+        session.keepaliveTimer = setInterval(() => {
+          if (bubbleGenRef.current === gen && synth.speaking && !synth.paused) {
+            try {
+              synth.pause?.()
+              synth.resume?.()
+            } catch (caught) {
+              void caught
+            }
+          }
+        }, BUBBLE_SYNTH_KEEPALIVE_MS)
+        armCompletionTimeout(Number.NaN)
+      }
       utterance.onboundary = (event) => {
-        if (bubbleGenRef.current === gen && typeof event?.charIndex === 'number') {
+        if (bubbleGenRef.current === gen && session.utteranceStarted && typeof event?.charIndex === 'number') {
           loop.onBoundary(event.charIndex)
         }
       }
@@ -681,7 +707,11 @@ function JdtConversation({ user, onOpenSafety }) {
         }
       }
       session.utteranceActive = true
-      loop.start()
+      session.synthStartupTimer = setTimeout(() => {
+        if (bubbleGenRef.current !== gen || session.utteranceStarted) return
+        stopBubbleTts()
+        setPlaybackError(incompletePlaybackMessage())
+      }, BUBBLE_STARTUP_TIMEOUT_MS)
       try {
         synth.speak(utterance)
       } catch {
@@ -689,18 +719,6 @@ function JdtConversation({ user, onOpenSafety }) {
         setPlaybackError(incompletePlaybackMessage())
         return
       }
-      if (bubbleGenRef.current !== gen) return
-      session.keepaliveTimer = setInterval(() => {
-        if (bubbleGenRef.current === gen && session.utteranceActive && synth.speaking && !synth.paused) {
-          try {
-            synth.pause?.()
-            synth.resume?.()
-          } catch (caught) {
-            void caught
-          }
-        }
-      }, BUBBLE_SYNTH_KEEPALIVE_MS)
-      armCompletionTimeout(Number.NaN)
     }
 
     if (typeof globalThis.Audio === 'function') {
@@ -742,6 +760,7 @@ function JdtConversation({ user, onOpenSafety }) {
             }
             if (bubbleGenRef.current !== gen || controller.signal.aborted || session.audio !== audio) return
             session.mediaStarted = true
+            setBubblePlaybackStarted(true)
             loop.start({ mediaElement: audio })
             armCompletionTimeout(audio.duration)
             return
