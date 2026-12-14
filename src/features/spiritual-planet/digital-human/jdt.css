@@ -47,6 +47,22 @@
   display: none;
 }
 
+.jdt-quick-voice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.jdt-quick-voice select {
+  min-height: 44px;
+  border: 1px solid #9fbad050;
+  border-radius: 8px;
+  padding: 0 8px;
+  color: #e4f5f1;
+  background: #122333;
+  font: inherit;
+}
+
 .jdt-controls form .jdt-hold-to-talk {
   flex: 1 1 9rem;
   border: 1px solid #83c8ba;
