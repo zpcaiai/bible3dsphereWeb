@@ -249,7 +249,7 @@ function JdtAvatar({ busy, frame = NEUTRAL_ANIMATION_FRAME, mood = 'IDLE', lang 
           <button type="button" className="jdt-quiet" onClick={() => setImageFailed(false)}>{english ? 'Retry avatar' : '重试头像'}</button>
         </div>
       ) : (
-        <img src={JDT_PORTRAIT_URL} alt={english ? 'Ling’er avatar' : '灵儿头像'} width={384} height={384} decoding="async"
+        <img src={JDT_PORTRAIT_URL} alt={english ? 'Ling’er avatar' : '灵儿头像'} width={96} height={96} decoding="async"
           onError={() => setImageFailed(true)} style={{ display: 'block', width: '100%', height: 'auto' }} />
       )}
       {!imageFailed && (
@@ -1126,9 +1126,6 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   return <section className="jdt-workspace" aria-label={c.title}>
     <aside className="jdt-persona">
       <span className="jdt-eyebrow">SPIRITUAL PLANET / XIAODI</span>
-      {lipEnabled ? <figure><div ref={lipHost} aria-label={lang === 'en' ? 'Same-audio avatar playback' : '同音频口型播放区域'} /><figcaption>{lang === 'en' ? 'The avatar loads when a reviewed answer is played. Its audio is sent to the avatar provider.' : '核对回答并朗读时加载人物；该段语音将发送给口型服务。'}</figcaption></figure>
-        : threeD ? <Suspense fallback={portrait}><JdtAvatarStage mouthRef={mouth} expressionRef={expressionRef} fallback={portrait} lang={lang} /></Suspense> : portrait}
-      <button type="button" className={`jdt-quiet jdt-3d-toggle ${threeD ? 'is-active' : ''}`} onClick={() => { stopBubbleTts(); voice.current?.reset(); setLipEnabled(false); setThreeD((value) => !value) }}>{lang === 'en' ? (threeD ? 'Close 3D preview' : 'Enable 3D preview') : (threeD ? '关闭 3D 预览' : '启用 3D 预览')}</button>
       <span className="jdt-ai-badge">✦ {c.badge}</span>
       <h2>{c.name}<span> {c.tagline}</span></h2>
       <p>{c.intro}</p>
@@ -1282,8 +1279,37 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
               : (lang === 'en' ? 'Send a voice draft to hear the reply.' : '确认发送转写稿后，自动朗读回复。')}</span>}
           </div>}
           <div className="jdt-compose-avatar">
-            <img src={JDT_PORTRAIT_URL} alt={lang === 'en' ? 'Ling’er photo' : '灵儿照片'} width={48} height={48} />
-            <span>{c.name}</span>
+            <div className="jdt-compose-avatar-view">
+              {threeD && !lipEnabled ? (
+                <Suspense fallback={portrait}>
+                  <JdtAvatarStage mouthRef={mouth} expressionRef={expressionRef} fallback={portrait} lang={lang} />
+                </Suspense>
+              ) : portrait}
+              {lipEnabled && <div
+                className="jdt-compose-lipsync"
+                ref={lipHost}
+                aria-label={lang === 'en' ? 'Same-audio avatar playback' : '同音频口型播放区域'}
+              />}
+            </div>
+            <div className="jdt-compose-avatar-actions">
+              <span>{c.name}</span>
+              <button
+                type="button"
+                className={`jdt-quiet jdt-3d-toggle ${threeD && !lipEnabled ? 'is-active' : ''}`}
+                aria-pressed={threeD && !lipEnabled}
+                onClick={() => {
+                  stopBubbleTts()
+                  voice.current?.reset()
+                  setThreeD(lipEnabled || !threeD)
+                  setLipEnabled(false)
+                }}
+              >{lang === 'en'
+                  ? (threeD && !lipEnabled ? 'Close 3D preview' : 'Enable 3D preview')
+                  : (threeD && !lipEnabled ? '关闭 3D 预览' : '启用 3D 预览')}</button>
+              {lipEnabled && <small>{lang === 'en'
+                ? 'The avatar loads when a reviewed answer is played. Its audio is sent to the avatar provider.'
+                : '核对回答并朗读时加载人物；该段语音将发送给口型服务。'}</small>}
+            </div>
           </div>
           <textarea aria-label={c.input} aria-describedby={privacyId} maxLength={DRAFT_LIMIT} rows={2} value={input} placeholder={c.placeholder}
             onChange={(e) => {
