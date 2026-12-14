@@ -45,6 +45,78 @@ async function send(text) {
 }
 
 describe('灵儿 digital-human conversation', () => {
+  it.each(['guest male playing', 'guest female preparing', 'signed-in female', 'text mode', 'review required'])(
+    'reads confirmed voice turns and respects interruption or text mode (%s)', async (scenario) => {
+      const { JdtVoiceSession } = await import('../digital-human/JdtVoiceSession')
+      const capture = vi.spyOn(JdtVoiceSession.prototype, 'startCapture').mockImplementation(async function () {
+        this.reportCaptureState('LISTENING')
+      })
+      vi.spyOn(JdtVoiceSession.prototype, 'stopCapture').mockImplementation(function () {
+        this.reportCaptureState('IDLE')
+        this.onTranscript('我想听听你的看法')
+      })
+      const play = vi.fn(async () => {})
+      const pause = vi.fn()
+      vi.stubGlobal('Audio', class { play = play; pause = pause })
+      vi.stubGlobal('URL', class extends URL {
+        static createObjectURL() { return 'blob:confirmed-voice-reply' }
+        static revokeObjectURL() {}
+      })
+      const guest = scenario !== 'signed-in female'
+      const gender = scenario === 'guest male playing' ? 'male' : 'female'
+      const preparing = scenario === 'guest female preparing'
+      const read = scenario !== 'text mode' && scenario !== 'review required'
+      const content = scenario === 'review required' ? '这段回答谈到经文。' : '春天有浅绿的叶子和淡粉的花。'
+      let finishAudio
+      const asset = { ok: true, blob: async () => new Blob(['reply audio']) }
+      fetchMock.mockImplementation((url, init) => {
+        if (url.endsWith('/meta')) return json({ jdtConfigured: true, jdt: { voiceSelection: true } })
+        if (url.endsWith('/tts')) return preparing ? new Promise(resolve => { finishAudio = resolve }) : Promise.resolve(asset)
+        turns.push({ url, init, body: JSON.parse(init.body) })
+        return json(answer(content))
+      })
+      await start(guest ? { user: null, allowGuest: true } : {})
+      fireEvent.change(screen.getByRole('combobox', { name: '回答声线' }), { target: { value: gender } })
+      fireEvent.click(screen.getByRole('button', { name: '同意录音转写' }))
+      const pointer = (name) => fireEvent(screen.getByRole('button', { name: '按住说话' }),
+        Object.assign(new Event(name, { bubbles: true, cancelable: true }), { pointerId: 7, button: 0, isPrimary: true }))
+      pointer('pointerdown')
+      pointer('pointerup')
+      const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
+      expect(draft.value).toBe('我想听听你的看法')
+      expect(turns).toHaveLength(0)
+      if (scenario === 'text mode') fireEvent.click(screen.getByRole('button', { name: '切换文字' }))
+      fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+      await screen.findByText(content)
+      expect(turns).toHaveLength(1)
+      expect(turns[0].url).toBe(guest ? '/api/agent/jdt/guest/chat' : '/api/agent/chat')
+      expect(turns[0].body.messages.at(-1).content).toBe('我想听听你的看法')
+      expect(turns[0].body.prepareSpeech).toBeUndefined()
+      if (guest) expect(turns[0].init.credentials).toBe('omit')
+      const tts = fetchMock.mock.calls.filter(([url]) => url.endsWith('/tts'))
+      expect(tts).toHaveLength(read ? 1 : 0)
+      if (!read) {
+        expect(play).not.toHaveBeenCalled()
+        return
+      }
+      expect(JSON.parse(tts[0][1].body)).toMatchObject({ text: content, voice_gender: gender })
+      if (!preparing) await waitFor(() => expect(play).toHaveBeenCalledOnce())
+      pointer('pointerdown')
+      expect(tts[0][1].signal.aborted).toBe(true)
+      expect(capture).toHaveBeenCalledTimes(2)
+      if (preparing) {
+        await act(async () => { finishAudio(asset) })
+        expect(play).not.toHaveBeenCalled()
+      } else {
+        expect(pause).toHaveBeenCalledOnce()
+        expect(pause.mock.invocationCallOrder[0]).toBeLessThan(capture.mock.invocationCallOrder[1])
+      }
+      pointer('pointerup')
+      expect(draft.value).toBe('我想听听你的看法')
+      expect(turns).toHaveLength(1)
+    },
+  )
+
   it('shows voice by default with a pinned photo and separate send row, and preserves text when switching', async () => {
     await start()
     const photo = screen.getByAltText('灵儿照片')
