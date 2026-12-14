@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import JdtChat from '../digital-human/JdtChat'
 import { setToken } from '../../../auth'
 import { setRuntimeLang, t } from '../../../i18n/runtime'
@@ -13,6 +13,11 @@ const answer = (reply = '一周可以分三次，每次学习一小时。') => (
 })
 let turns
 let fetchMock
+
+beforeAll(async () => {
+  // Compile the lazy module before interaction assertions on cold Vitest workers.
+  await import('../digital-human/JdtRealtimeInput')
+})
 
 beforeEach(() => {
   setRuntimeLang('zh'); setToken(null)
