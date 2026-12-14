@@ -83,7 +83,7 @@ export class JdtVoiceSession {
     this.onState(state === 'IDLE' && !this.onCaptureState && this.stream ? 'LISTENING' : state)
   }
 
-  async startCapture({ consent = false, autoStop = true, beforeMicrophone } = {}) {
+  async startCapture({ consent = false, autoStop = true, beforeMicrophone, waitForSpeech = false } = {}) {
     if (!consent) {
       throw new Error(this.isEnglish()
         ? 'Please consent to recording and transcription upload first.'
@@ -213,17 +213,33 @@ export class JdtVoiceSession {
       this.micAnalyser = context.createAnalyser(); this.micAnalyser.fftSize = 1024
       this.micSource.connect(this.micAnalyser)
       const samples = new Float32Array(1024)
+      this.waitingForSpeech = waitForSpeech
+      const startRecorder = () => {
+        recorder.start(250)
+        this.waitingForSpeech = false
+        this.reportCaptureState('LISTENING')
+      }
       const analyse = (now) => {
         if (revision !== this.captureRevision || !this.stream) return
         this.micAnalyser.getFloatTimeDomainData(samples)
         const event = this.activity.update(rms(samples), now)
-        if (event === 'START') this.interrupt()
+        if (event === 'START') {
+          this.interrupt()
+          if (this.waitingForSpeech) {
+            try {
+              startRecorder()
+            } catch (error) {
+              this.failCapture(error)
+              return
+            }
+          }
+        }
         if (event === 'END' && autoStop) { this.stopCapture(); return }
         this.micFrame = requestAnimationFrame(analyse)
       }
-      recorder.start(250)
+      if (this.waitingForSpeech) this.reportCaptureState('WAITING_FOR_SPEECH')
+      else startRecorder()
       clearTimeout(this.captureStartupTimer); this.captureStartupTimer = null
-      this.reportCaptureState('LISTENING')
       this.micFrame = requestAnimationFrame(analyse)
       this.captureTimer = setTimeout(() => this.stopCapture(), 30000)
     } catch (error) {
@@ -242,6 +258,11 @@ export class JdtVoiceSession {
 
   stopCapture() {
     clearTimeout(this.captureTimer)
+    if (this.waitingForSpeech) {
+      this.cancelCapture()
+      this.reportCaptureState('IDLE')
+      return
+    }
     const recorder = this.recorder
     if (recorder?.state !== 'recording') return
     if (this.stream?.getTracks().some((track) => track.readyState === 'ended')) {
@@ -263,6 +284,7 @@ export class JdtVoiceSession {
   }
 
   cancelCapture() {
+    this.waitingForSpeech = false
     clearTimeout(this.captureStartupTimer); this.captureStartupTimer = null
     clearTimeout(this.recordingFlushTimer); this.recordingFlushTimer = null
     ++this.captureRevision; this.transcription?.abort(); this.transcription = null
