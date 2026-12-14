@@ -326,12 +326,21 @@ export function bindPortraitExpression(scene) {
     for (const node of parts) anchorPortraitMotion(node, node === surface)
   }
 
+  let headNod = 0
+  let lastPoseTime
   function update(state = {}, timeMs = 0, { reducedMotion = false } = {}) {
     const expression = resolveExpression(state, timeMs, reducedMotion)
     const { viseme, lipRound, lipPress, blink, gazeX, gazeY, speaking, mood, t } = expression
     const yaw = reducedMotion ? 0 : Math.sin(t / 3000) * 0.035
     const jawOpen = viseme === VISEME_SHAPES.BILABIAL ? Math.min(0.04, expression.jawOpen * 0.15) : expression.jawOpen
     const browLift = speaking ? 0.1 + jawOpen * 0.34 : (mood === 'LISTENING' || mood === 'THINKING' ? 0.24 : 0)
+    // The jaw follows every sound. Ease the head toward the broader speech
+    // rhythm, and cap elapsed time so a background tab cannot cause a jump.
+    const elapsed = lastPoseTime === undefined ? 1000 / 60 : clamp(t - lastPoseTime, 0, 64)
+    lastPoseTime = t
+    const targetNod = speaking ? jawOpen * 0.58 : Math.sin(t / 1700) * 0.12
+    const easeTime = targetNod > headNod ? 220 : 320
+    headNod = reducedMotion ? 0 : headNod + (targetNod - headNod) * -Math.expm1(-elapsed / easeTime)
     const weights = {
       jawOpen,
       lipRound: viseme === VISEME_SHAPES.ROUNDED ? Math.max(0.42, lipRound) : 0,
@@ -342,7 +351,7 @@ export function bindPortraitExpression(scene) {
       gazeX: gazeX * (1 - blink),
       gazeY: gazeY * (1 - blink),
       headTurn: Math.sin(yaw),
-      headNod: reducedMotion ? 0 : (speaking ? jawOpen * 0.72 : Math.sin(t / 1700) * 0.12),
+      headNod,
       headTilt: reducedMotion ? 0 : (mood === 'THINKING' ? 0.6 : Math.sin(t / 3000) * 0.19),
     }
     for (const node of parts) {
@@ -354,7 +363,7 @@ export function bindPortraitExpression(scene) {
     // interior silhouette from overlapping the face at an oblique angle.
     cavity.rotation.y = yaw
     cavity.visible = jawOpen > 0.08 && viseme !== VISEME_SHAPES.BILABIAL
-    return { ...expression, jawOpen }
+    return { ...expression, jawOpen, headNod }
   }
 
   return { material, update }
