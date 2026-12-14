@@ -528,7 +528,8 @@ function JdtConversation({ user, onOpenSafety }) {
       return
     }
     const bubble = bubbleTtsRef.current
-    const waitForSpeech = Boolean(bubble?.mediaStarted && bubble.audio && !bubble.audio.paused)
+    const systemSpeech = Boolean(bubble?.utteranceStarted && globalThis.speechSynthesis?.paused === false)
+    const waitForSpeech = systemSpeech || Boolean(bubble?.mediaStarted && bubble.audio && !bubble.audio.paused)
     if (waitForSpeech) bubble.listeningForInterrupt = true
     else stopBubbleTts()
     setCaptureError('')
@@ -540,7 +541,9 @@ function JdtConversation({ user, onOpenSafety }) {
         throw new Error(lang === 'en' ? 'Realtime input could not disconnect. Recording did not start.' : '实时语音未断开，未开始录音。')
       }
     })
-    void voiceSession().startCapture({ consent: audioConsent, beforeMicrophone, waitForSpeech }).catch((caught) => setCaptureError(caught.message))
+    void voiceSession().startCapture({
+      consent: audioConsent, beforeMicrophone, waitForSpeech, requireFullEchoCancellation: systemSpeech,
+    }).catch((caught) => setCaptureError(caught.message))
   }
 
   function initiateInputRelease() {

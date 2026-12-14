@@ -101,20 +101,26 @@ describe('小迪 digital-human conversation', () => {
   it.each([
     'speech', 'manual stop', 'silent finish', 'pending playback', 'media error', 'recorder error',
     'echo disabled', 'echo unknown', 'remote-only echo', 'full echo cancellation',
+    'browser full echo', 'browser generic echo', 'browser disabled echo', 'browser queued',
   ])('handles ordinary playback interruption with %s', async (action) => {
     let audio, level = 0
     let frameId = 0
     const frames = new Map()
     const startRecorder = vi.fn()
     const stopTrack = vi.fn()
-    const echoCancellation = action === 'echo disabled' ? false
+    const browserFallback = action.startsWith('browser ')
+    const browserQueued = action === 'browser queued'
+    const systemSpeech = browserFallback && !browserQueued
+    const echoCancellation = action === 'echo disabled' || action === 'browser disabled echo' ? false
       : action === 'echo unknown' ? undefined
-        : action === 'remote-only echo' ? 'remote-only' : action === 'full echo cancellation' ? 'all' : true
+        : action === 'remote-only echo' ? 'remote-only'
+          : action === 'full echo cancellation' || action === 'browser full echo' ? 'all' : true
     const track = { readyState: 'live', stop: stopTrack, getSettings: () => ({ echoCancellation }) }
     const mic = vi.fn(async () => ({ getTracks: () => [track] }))
     const upload = vi.fn(async () => Response.json({ transcript: '新问题' }))
-    const synthSpeak = vi.fn()
-    vi.stubGlobal('speechSynthesis', { speak: synthSpeak, cancel: vi.fn(), getVoices: () => [] })
+    const synthSpeak = vi.fn((utterance) => { if (systemSpeech) utterance.onstart?.() })
+    const synthCancel = vi.fn()
+    vi.stubGlobal('speechSynthesis', { speak: synthSpeak, cancel: synthCancel, paused: false, getVoices: () => [] })
     vi.stubGlobal('SpeechSynthesisUtterance', class {})
     vi.stubGlobal('isSecureContext', true)
     vi.stubGlobal('requestAnimationFrame', (callback) => { frames.set(++frameId, callback); return frameId })
@@ -153,6 +159,7 @@ describe('小迪 digital-human conversation', () => {
     })
     await start()
     fetchMock.mockImplementation((url) => {
+      if (url.endsWith('/tts') && browserFallback) return Promise.resolve(new Response(null, { status: 503 }))
       if (url.endsWith('/tts')) return Promise.resolve({ ok: true, blob: async () => new Blob(['audio']) })
       if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
       if (url.endsWith('/speech/transcribe')) return upload()
@@ -165,19 +172,24 @@ describe('小迪 digital-human conversation', () => {
     fireEvent.change(draft, { target: { value: '保留草稿' } })
     const reply = screen.getByText('一周可以分三次，每次学习一小时。').closest('article')
     fireEvent.click(reply.querySelector('.jdt-bubble-tts'))
-    await waitFor(() => expect(audio?.play).toHaveBeenCalledOnce())
+    await waitFor(() => expect(browserFallback ? synthSpeak : audio?.play).toHaveBeenCalledOnce())
+    const stopPlayback = browserFallback ? synthCancel : audio.pause
+    stopPlayback.mockClear()
     fireEvent.click(screen.getByRole('button', { name: '开始录音／监听打断' }))
     await waitFor(() => expect(mic).toHaveBeenCalledOnce())
     await act(async () => {})
 
-    if (action === 'pending playback') {
-      expect(audio.pause).toHaveBeenCalledOnce()
+    expect.soft(mic).toHaveBeenCalledWith({
+      audio: { echoCancellation: systemSpeech ? { ideal: 'all' } : true, noiseSuppression: true, autoGainControl: true },
+    })
+    if (action === 'pending playback' || browserQueued) {
+      expect(stopPlayback).toHaveBeenCalledOnce()
       expect(startRecorder).toHaveBeenCalledOnce()
       return
     }
 
-    if (echoCancellation !== true && echoCancellation !== 'all') {
-      expect(audio.pause).toHaveBeenCalledOnce()
+    if (echoCancellation !== 'all' && (systemSpeech || echoCancellation !== true)) {
+      expect(stopPlayback).toHaveBeenCalledOnce()
       expect(startRecorder).not.toHaveBeenCalled()
       expect(screen.getByText('正在监听，请继续提问。', { exact: true })).toBeTruthy()
       fireEvent.click(screen.getByRole('button', { name: '结束监听' }))
@@ -194,7 +206,7 @@ describe('小迪 digital-human conversation', () => {
       scheduled.forEach((callback) => callback(time))
     })
     await advance(100, 0)
-    expect.soft(audio.pause).not.toHaveBeenCalled()
+    expect.soft(stopPlayback).not.toHaveBeenCalled()
     expect.soft(startRecorder).not.toHaveBeenCalled()
     expect(upload).not.toHaveBeenCalled()
 
@@ -226,10 +238,10 @@ describe('小迪 digital-human conversation', () => {
 
     await advance(200, 0.15)
     await advance(379, 0.15)
-    expect(audio.pause).not.toHaveBeenCalled()
+    expect(stopPlayback).not.toHaveBeenCalled()
     expect(startRecorder).not.toHaveBeenCalled()
     await advance(380, 0.15)
-    expect(audio.pause).toHaveBeenCalledOnce()
+    expect(stopPlayback).toHaveBeenCalledOnce()
     if (action === 'recorder error') {
       expect(screen.getByRole('alert').textContent).toContain('录音设备忙')
       expect(stopTrack).toHaveBeenCalledOnce()
@@ -237,7 +249,7 @@ describe('小迪 digital-human conversation', () => {
       return
     }
     expect(startRecorder).toHaveBeenCalledOnce()
-    expect(audio.pause.mock.invocationCallOrder[0]).toBeLessThan(startRecorder.mock.invocationCallOrder[0])
+    expect(stopPlayback.mock.invocationCallOrder[0]).toBeLessThan(startRecorder.mock.invocationCallOrder[0])
     fireEvent.click(screen.getByRole('button', { name: '结束录音' }))
     await waitFor(() => expect(draft.value).toBe('保留草稿\n新问题'))
     expect(upload).toHaveBeenCalledOnce()
