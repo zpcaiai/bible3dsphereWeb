@@ -137,6 +137,23 @@ it('binds the source portrait and ten deformable mesh targets, and releases the 
   expect(weight('blink')).toBe(0)
   expect(weight('headNod')).toBe(0)
   expect(weight('jawOpen')).toBe(0.65)
+
+  // A face vertex turns while the photo rim stays at its original location.
+  const position = front.geometry.getAttribute('position')
+  const faceIndex = (position.array.findIndex((value, index) => index % 3 === 2 && value > 0.37) - 2) / 3
+  expect(faceIndex).toBeGreaterThan(0)
+  rig.update({}, 0, { reducedMotion: true })
+  const rim = front.getVertexPosition(0, new THREE.Vector3())
+  const neutralFace = front.getVertexPosition(faceIndex, new THREE.Vector3())
+  const turnPeak = Math.PI * 1500
+  rig.update({ jawOpen: 0.65 }, turnPeak)
+  expect(front.getVertexPosition(0, new THREE.Vector3())).toEqual(rim)
+  expect(front.getVertexPosition(faceIndex, new THREE.Vector3()).x).toBeGreaterThan(neutralFace.x + 0.008)
+  expect(cavity.rotation.y).toBeCloseTo(0.035)
+  expect(weight('jawOpen')).toBe(0.65)
+  rig.update({}, turnPeak, { reducedMotion: true })
+  expect(front.getVertexPosition(faceIndex, new THREE.Vector3())).toEqual(neutralFace)
+  expect(cavity.rotation.y).toBe(0)
 })
 
 it('hashes cross-realm mesh and portrait bytes via Uint8Array before decoding', async () => {

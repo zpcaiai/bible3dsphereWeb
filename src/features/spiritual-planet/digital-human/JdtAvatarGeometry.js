@@ -276,6 +276,41 @@ export function validatePortraitManifest(manifest) {
   }
 }
 
+function anchorPortraitMotion(mesh, turnFace) {
+  const { geometry, morphTargetDictionary, morphTargetInfluences } = mesh
+  const position = geometry.getAttribute('position')
+  const uv = geometry.getAttribute('uv')
+  const morphs = geometry.morphAttributes.position.slice()
+  geometry.morphAttributes.position = morphs
+  const headMotion = ['headNod', 'headTilt']
+    .map((name) => morphTargetDictionary[name])
+    .filter((index) => index !== undefined)
+    .map((index) => {
+      // glTF primitives can share accessors. Give each mesh its own deltas.
+      const target = morphs[index].clone()
+      morphs[index] = target
+      return target
+    })
+  const turn = turnFace ? position.clone() : null
+  for (let index = 0; index < position.count; index++) {
+    const u = uv.getX(index)
+    const v = uv.getY(index)
+    const distanceFromEdge = Math.min(u, 1 - u, v, 1 - v)
+    const edgeBlend = clamp((distanceFromEdge - 0.035) / 0.165, 0, 1)
+    const motion = edgeBlend * edgeBlend * (3 - 2 * edgeBlend)
+    for (const target of headMotion) {
+      target.setXYZ(index, target.getX(index) * motion, target.getY(index) * motion, target.getZ(index) * motion)
+    }
+    // First-order yaw displacement at the portrait's small turn angles.
+    turn?.setXYZ(index, position.getZ(index) * motion, 0, -position.getX(index) * motion)
+  }
+  if (turn) {
+    morphTargetDictionary.headTurn = morphs.length
+    morphs.push(turn)
+    morphTargetInfluences.push(0)
+  }
+}
+
 export function bindPortraitExpression(scene) {
   const parts = []
   let material
@@ -291,10 +326,14 @@ export function bindPortraitExpression(scene) {
   if (!material || !cavity || required.some((name) => surface?.morphTargetDictionary[name] === undefined)) {
     throw new Error('人物肖像缺少表情变形')
   }
+  if (surface.morphTargetDictionary.headTurn === undefined) {
+    for (const node of parts) anchorPortraitMotion(node, node === surface)
+  }
 
   function update(state = {}, timeMs = 0, { reducedMotion = false } = {}) {
     const expression = resolveExpression(state, timeMs, reducedMotion)
     const { viseme, lipRound, lipPress, blink, gazeX, gazeY, speaking, mood, t } = expression
+    const yaw = reducedMotion ? 0 : Math.sin(t / 3000) * 0.035
     const jawOpen = viseme === VISEME_SHAPES.BILABIAL ? Math.min(0.04, expression.jawOpen * 0.15) : expression.jawOpen
     const browLift = speaking ? 0.1 + jawOpen * 0.34 : (mood === 'LISTENING' || mood === 'THINKING' ? 0.24 : 0)
     const weights = {
@@ -306,6 +345,7 @@ export function bindPortraitExpression(scene) {
       browLift: reducedMotion ? browLift * 0.35 : browLift,
       gazeX: gazeX * (1 - blink),
       gazeY: gazeY * (1 - blink),
+      headTurn: Math.sin(yaw),
       headNod: reducedMotion ? 0 : (speaking ? jawOpen * 0.72 : Math.sin(t / 1700) * 0.12),
       headTilt: reducedMotion ? 0 : (mood === 'THINKING' ? 0.6 : Math.sin(t / 3000) * 0.19),
     }
@@ -316,6 +356,7 @@ export function bindPortraitExpression(scene) {
     }
     // The closed lips occlude the interior. Hide it in repose to prevent the
     // interior silhouette from overlapping the face at an oblique angle.
+    cavity.rotation.y = yaw
     cavity.visible = jawOpen > 0.08 && viseme !== VISEME_SHAPES.BILABIAL
     return { ...expression, jawOpen }
   }

@@ -94,7 +94,6 @@ export default function JdtAvatarStage({ mouthRef, expressionRef, fallback, lang
           ? { ...currentExpr, jawOpen: Math.max(currentExpr.jawOpen || 0, energy) }
           : { jawOpen: energy, speaking: energy > 0.04 }
         const applied = rig.update(merged, time, { reducedMotion: reduced })
-        model.rotation.y = reduced ? 0 : Math.sin(time / 3000) * 0.035
         renderer.render(scene, camera)
         renderer.domElement.dataset.mouth = String(Math.round(applied.jawOpen * 100))
         renderer.domElement.dataset.viseme = applied.viseme
