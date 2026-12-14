@@ -40,6 +40,59 @@ async function send(text) {
 }
 
 describe('小迪 digital-human conversation', () => {
+  it.each(['ordinary', 'plain send', 'independent review', 'no review state', 'voice closed', 'input mode changed', 'answer stopped'])(
+    'plays only the requested ordinary reply (%s)', async (scenario) => {
+      const content = '一周可以分三次，每次学习一小时。'
+      const play = vi.fn(async () => {})
+      vi.stubGlobal('Audio', class {
+        play = play
+        pause() {}
+      })
+      vi.stubGlobal('URL', class extends URL {
+        static createObjectURL() { return 'blob:voice-reply' }
+        static revokeObjectURL() {}
+      })
+      await start()
+      let resolveReply
+      fetchMock.mockImplementation((url) => {
+        if (url.endsWith('/agent/chat')) return new Promise((resolve) => { resolveReply = resolve })
+        if (url.endsWith('/tts')) return Promise.resolve({ ok: true, blob: async () => new Blob(['voice reply']) })
+        if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+        return json({})
+      })
+      fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+      const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+      fireEvent.change(draft, { target: { value: '帮我安排学习计划' } })
+      const plain = scenario === 'plain send'
+      expect(screen.getAllByRole('button', { name: /^发送/ })).toHaveLength(1)
+      fireEvent.click(screen.getByRole('button', { name: plain ? '发送 ↑' : '发出并听回复' }))
+      const chatCall = fetchMock.mock.calls.find(([url]) => url.endsWith('/agent/chat'))
+      const request = JSON.parse(chatCall[1].body)
+      if (plain) expect(request.prepareSpeech).not.toBe(true)
+      else expect(request.prepareSpeech).toBe(true)
+      fireEvent.change(draft, { target: { value: '保留新草稿' } })
+      if (scenario === 'voice closed') fireEvent.click(screen.getByRole('button', { name: /收起语音/ }))
+      if (scenario === 'input mode changed') fireEvent.change(screen.getByRole('combobox', { name: '语音输入方式' }), { target: { value: 'livekit' } })
+      if (scenario === 'answer stopped') fireEvent.click(screen.getByRole('button', { name: '停止回答' }))
+      const speechCandidate = scenario === 'no review state' ? { available: false }
+        : scenario === 'independent review' ? { available: false, reviewState: 'INDEPENDENT_REVIEW_REQUIRED' }
+          : { available: true, reviewState: 'OWNER_REVIEW_ALLOWED' }
+      await act(async () => {
+        resolveReply(await json({ ...answer(content), speechCandidate }))
+      })
+      if (scenario === 'answer stopped') expect(screen.queryByText(content)).toBeNull()
+      else expect(await screen.findByText(content)).toBeTruthy()
+      const ttsCalls = fetchMock.mock.calls.filter(([url]) => url.endsWith('/tts'))
+      expect(ttsCalls).toHaveLength(scenario === 'ordinary' ? 1 : 0)
+      expect(play).toHaveBeenCalledTimes(scenario === 'ordinary' ? 1 : 0)
+      if (scenario === 'ordinary') expect(JSON.parse(ttsCalls[0][1].body).text).toBe(content)
+      if (scenario === 'independent review') expect(screen.getByText('朗读需独立人工内容审核。')).toBeTruthy()
+      if (scenario === 'no review state') expect(screen.getByRole('alert').textContent).toContain('未能自动朗读')
+      expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/agent/jdt/speech'))).toHaveLength(0)
+      expect(draft.value).toBe('保留新草稿')
+    },
+  )
+
   it.each(['deadline', 'start', 'cancel'])('waits for browser speech to start before announcing playback (%s)', async (scenario) => {
     let utterance
     const cancel = vi.fn()
