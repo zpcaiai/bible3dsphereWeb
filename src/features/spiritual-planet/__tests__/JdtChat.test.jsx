@@ -1961,7 +1961,7 @@ describe('灵儿 digital-human conversation', () => {
 
   it('uses the actual bubble audio position and rests while playback is paused or stalled', async () => {
     await start()
-    const spoken = '不我啊理'
+    const spoken = '不我啊，理'
     fetchMock.mockImplementation((url) => {
       if (String(url).endsWith('/tts')) {
         return Promise.resolve({ ok: true, blob: async () => new Blob(['audio'], { type: 'audio/mpeg' }) })
@@ -1998,6 +1998,11 @@ describe('灵儿 digital-human conversation', () => {
 
       act(() => { audio.currentTime = 4.4; vi.advanceTimersByTime(50) })
       expect(rig.dataset.viseme).toBe('OPEN')
+
+      act(() => { audio.currentTime = 5.3; vi.advanceTimersByTime(50) })
+      expect(rig.dataset.speaking).toBe('false')
+      expect(rig.dataset.viseme).toBe('REST')
+      expect(message.querySelector('.jdt-bubble-tts').textContent).toContain('停止朗读')
 
       act(() => { audio.paused = true; vi.advanceTimersByTime(50) })
       expect(rig.dataset.speaking).toBe('false')

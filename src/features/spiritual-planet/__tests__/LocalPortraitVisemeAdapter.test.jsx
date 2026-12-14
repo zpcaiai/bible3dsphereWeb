@@ -4,6 +4,7 @@ import { DIGITAL_HUMAN_STATES } from '../digital-human/DigitalHumanAdapter'
 import AnimatedCharacterStage from '../digital-human/AnimatedCharacterStage'
 import {
   classifySpectralVisemeFromBuffers,
+  createPreviewAnimationLoop,
   extractVisemeTimeline,
   findTimelineEntry,
   isLocalSpeechSynthesisSupported,
@@ -115,6 +116,29 @@ describe('LocalPortraitVisemeAdapter & AnimatedCharacterStage', () => {
     expect(new Set(general.map((item) => item.viseme)).size).toBeGreaterThanOrEqual(3)
   })
 
+  it('emits a neutral face during punctuation and after the estimated speech tail', () => {
+    const frame = vi.fn()
+    const loop = createPreviewAnimationLoop('大，母', { onAnimationFrame: frame, intervalMs: 50, charDurationMs: 100 })
+    try {
+      loop.start()
+      expect(frame).toHaveBeenLastCalledWith(expect.objectContaining({ viseme: 'OPEN', speaking: true }))
+      vi.advanceTimersByTime(100)
+      expect(frame).toHaveBeenLastCalledWith(NEUTRAL_ANIMATION_FRAME)
+      vi.advanceTimersByTime(200)
+      expect(frame).toHaveBeenLastCalledWith(expect.objectContaining({ viseme: 'BILABIAL', speaking: true }))
+      vi.advanceTimersByTime(100)
+      expect(frame).toHaveBeenLastCalledWith(NEUTRAL_ANIMATION_FRAME)
+      loop.onBoundary(2)
+      expect(frame).toHaveBeenLastCalledWith(expect.objectContaining({ viseme: 'BILABIAL', speaking: true }))
+    } finally {
+      loop.stop()
+    }
+    const afterStop = frame.mock.calls.length
+    vi.advanceTimersByTime(300)
+    expect(frame).toHaveBeenCalledTimes(afterStop)
+    expect(frame).toHaveBeenLastCalledWith(NEUTRAL_ANIMATION_FRAME)
+  })
+
   it('strictly blocks unapproved THEOLOGY_REVIEW responses at the speakApproved gate', async () => {
     expect(isLocalSpeechSynthesisSupported()).toBe(true)
     const adapter = new LocalPortraitVisemeAdapter()
@@ -215,6 +239,11 @@ describe('LocalPortraitVisemeAdapter & AnimatedCharacterStage', () => {
     roundedFreq[2] = 235
     roundedFreq[4] = 150
     expect(classifySpectralVisemeFromBuffers(roundedTime, roundedFreq, 48000, 256).viseme).toBe(VISEME_SHAPES.ROUNDED)
+
+    currentTimeSample = new Uint8Array(256).fill(128)
+    currentFreqSample = new Uint8Array(128)
+    vi.advanceTimersByTime(40)
+    expect(frames.at(-1)).toEqual(NEUTRAL_ANIMATION_FRAME)
 
     activeAudio.onended?.()
     expect(adapter.getState()).toBe(DIGITAL_HUMAN_STATES.READY)
