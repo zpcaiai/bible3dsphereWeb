@@ -352,7 +352,7 @@ export class JdtVoiceSession {
       if (controller.signal.aborted || revision !== this.playRevision || this.disposed) return
       clearTimeout(this.playbackStartupTimer); this.playbackStartupTimer = null
       this.timing = timing ? validateSpeechTiming(timing, buffer.duration) : null
-      if (presenter) {
+      if (presenter && loaded?.skipPresenter !== true) {
         this.presenter = presenter; this.timing = null
         await presenter.play(buffer, controller.signal, { onState: (next) => {
           if (!controller.signal.aborted && revision === this.playRevision && !this.disposed) this.reportPlaybackState(next)

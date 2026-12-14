@@ -969,8 +969,15 @@ function JdtConversation({ user, onOpenSafety }) {
       if (decoded.length < 64 || decoded.length > 8 * 1024 * 1024) throw new Error(c.invalid)
       const bytes = Uint8Array.from(decoded, (char) => char.charCodeAt(0)).buffer
       const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes))), (byte) => byte.toString(16).padStart(2, '0')).join('')
+      if (digest !== bundle.audioSha256) throw new Error(c.invalid)
+      if (bundle.renderMode === 'SAME_GENDER_PRESET_FALLBACK'
+        && bundle.timing === null && bundle.originalTiming === null
+        && candidate.voiceProfile?.voiceKind === 'PROVIDER_PRESET') {
+        setLipEnabled(false)
+        return { bytes, skipPresenter: true }
+      }
       const timing = bundle.originalTiming ?? bundle.timing
-      if (digest !== bundle.audioSha256 || !timing) throw new Error(c.invalid)
+      if (!timing) throw new Error(c.invalid)
       return { bytes, timing }
     }, { presenter })
   }
