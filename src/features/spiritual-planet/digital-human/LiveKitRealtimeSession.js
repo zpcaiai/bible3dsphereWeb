@@ -21,7 +21,10 @@ export const REALTIME_STATES = Object.freeze({
 })
 
 export class LiveKitRealtimeSession {
-  constructor({ onStateChange = () => {}, onFinalTranscript = () => {}, roomFactory = (options) => new Room(options), continuousTranscription = false } = {}) {
+  constructor({
+    onStateChange = () => {}, onFinalTranscript = () => {}, roomFactory = (options) => new Room(options),
+    continuousTranscription = false, requestFullEchoCancellation = false,
+  } = {}) {
     this.onStateChange = onStateChange
     this.onFinalTranscript = onFinalTranscript
     this.state = REALTIME_STATES.DISCONNECTED
@@ -38,6 +41,7 @@ export class LiveKitRealtimeSession {
     this.creatingMicrophone = false
     this.reconnectMute = null
     this.continuousTranscription = continuousTranscription === true
+    this.requestFullEchoCancellation = this.continuousTranscription && requestFullEchoCancellation === true
     this.resetTranscriptCapture()
   }
 
@@ -234,7 +238,9 @@ export class LiveKitRealtimeSession {
     this.creatingMicrophone = true
     let track
     try {
-      [track] = await participant.createTracks({ audio: true })
+      [track] = await participant.createTracks({
+        audio: this.requestFullEchoCancellation ? { echoCancellation: { ideal: 'all' } } : true,
+      })
       if (!isCurrent()) throw new Error('Half-duplex policy cancelled microphone activation')
       if (!track) throw new Error('LiveKit microphone track was not created')
       return await participant.publishTrack(track)
@@ -345,6 +351,15 @@ export class LiveKitRealtimeSession {
   }
 
   getState() { return this.state }
+
+  getDuplexMicrophone() {
+    if (!this.requestFullEchoCancellation || this.state !== REALTIME_STATES.LISTENING || !this.microphoneTrackSid) return null
+    const publication = this.room?.localParticipant.getTrackPublication(Track.Source.Microphone)
+    const track = publication?.track?.mediaStreamTrack
+    return publication?.trackSid === this.microphoneTrackSid && !publication.isMuted
+      && track?.readyState === 'live' && track.enabled && !track.muted
+      && track.getSettings?.()?.echoCancellation === 'all' ? track : null
+  }
 
   resetTranscriptCapture() {
     const previous = this.transcriptCapture
