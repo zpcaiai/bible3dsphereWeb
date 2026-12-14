@@ -280,29 +280,21 @@ function anchorPortraitMotion(mesh, turnFace) {
   const { geometry, morphTargetDictionary, morphTargetInfluences } = mesh
   const position = geometry.getAttribute('position')
   const uv = geometry.getAttribute('uv')
-  const morphs = geometry.morphAttributes.position.slice()
+  // glTF primitives can share accessors. Give each mesh its own deltas.
+  const morphs = geometry.morphAttributes.position.map((target) => target.clone())
   geometry.morphAttributes.position = morphs
-  const headMotion = ['headNod', 'headTilt']
-    .map((name) => morphTargetDictionary[name])
-    .filter((index) => index !== undefined)
-    .map((index) => {
-      // glTF primitives can share accessors. Give each mesh its own deltas.
-      const target = morphs[index].clone()
-      morphs[index] = target
-      return target
-    })
   const turn = turnFace ? position.clone() : null
   for (let index = 0; index < position.count; index++) {
     const u = uv.getX(index)
     const v = uv.getY(index)
     const distanceFromEdge = Math.min(u, 1 - u, v, 1 - v)
     const edgeBlend = clamp((distanceFromEdge - 0.035) / 0.165, 0, 1)
-    // Fit the head in Ling’er’s square reference crop. Fade movement across
-    // the hairline and neck so the flowers beside the face stay in place.
+    // Fit the head in Ling’er’s square reference crop. Feather the pose and
+    // facial morphs so their displacement stays inside the portrait silhouette.
     const headDistance = Math.hypot((u - 0.445) / 0.295, (v - 0.65) / 0.425)
     const blend = Math.min(edgeBlend, clamp((1 - headDistance) / 0.2, 0, 1))
     const motion = blend * blend * (3 - 2 * blend)
-    for (const target of headMotion) {
+    for (const target of morphs) {
       target.setXYZ(index, target.getX(index) * motion, target.getY(index) * motion, target.getZ(index) * motion)
     }
     // First-order yaw displacement at the portrait's small turn angles.
