@@ -40,6 +40,98 @@ async function send(text) {
 }
 
 describe('小迪 digital-human conversation', () => {
+  it.each(['media ends', 'system speech ends', 'system speech never starts', 'normal read', 'stop reading',
+    'disconnect', 'switch input mode', 'revoke permission', 'hidden page', 'protected reply'])(
+    'only continues a requested LiveKit turn after natural playback (%s)', async (scenario) => {
+      const { LiveKitRealtimeSession } = await import('../digital-human/LiveKitRealtimeSession')
+      vi.spyOn(LiveKitRealtimeSession.prototype, 'connect').mockResolvedValue(undefined)
+      vi.spyOn(LiveKitRealtimeSession.prototype, 'waitForTranscriptionAgent').mockResolvedValue(undefined)
+      const mic = vi.spyOn(LiveKitRealtimeSession.prototype, 'setMicrophoneEnabled').mockImplementation(async function () {
+        this.setState('LISTENING')
+      })
+      let release, audio, utterance
+      const oldRoomClosed = new Promise((resolve) => { release = resolve })
+      const disconnect = vi.spyOn(LiveKitRealtimeSession.prototype, 'disconnect')
+        .mockReturnValueOnce(oldRoomClosed).mockResolvedValue(undefined)
+      const play = vi.fn(async () => {})
+      vi.stubGlobal('Audio', class {
+        constructor() { audio = this }
+        play = play
+        pause() {}
+      })
+      vi.stubGlobal('URL', class extends URL {
+        static createObjectURL() { return 'blob:follow-up' }
+        static revokeObjectURL() {}
+      })
+      vi.stubGlobal('speechSynthesis', { speak: (current) => { utterance = current }, cancel() {}, getVoices: () => [] })
+      vi.stubGlobal('SpeechSynthesisUtterance', class {})
+      const useSystemSpeech = scenario === 'system speech ends' || scenario === 'system speech never starts'
+      const protectedReply = scenario === 'protected reply'
+      const tts = vi.fn(() => useSystemSpeech ? json({}, 503)
+        : Promise.resolve({ ok: true, blob: async () => new Blob(['reply audio']) }))
+      const token = vi.fn(() => json({ token: 'test-room', url: 'wss://example.test' }))
+      await start()
+      fetchMock.mockImplementation((url) => {
+        if (url.endsWith('/livekit/token')) return token()
+        if (url.endsWith('/tts')) return tts()
+        if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+        return json({ ...answer(), speechCandidate: protectedReply
+          ? { available: false, reviewState: 'INDEPENDENT_REVIEW_REQUIRED' }
+          : { available: true, reviewState: 'OWNER_REVIEW_ALLOWED' } })
+      })
+      fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+      const permission = screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。')
+      fireEvent.click(permission)
+      const mode = screen.getByLabelText('语音输入方式')
+      fireEvent.change(mode, { target: { value: 'livekit' } })
+      fireEvent.click(await screen.findByRole('button', { name: '开始实时转写' }))
+      await screen.findByText('LISTENING')
+      const draft = screen.getByRole('textbox', { name: '发给小迪的消息' })
+      fireEvent.change(draft, { target: { value: '帮我安排学习计划' } })
+      fireEvent.click(screen.getByRole('button', {
+        name: scenario === 'normal read' ? '发出并听回复' : '发出并听回复，听完继续转写', exact: true,
+      }))
+      await screen.findByText('一周可以分三次，每次学习一小时。')
+      expect(disconnect).toHaveBeenCalledOnce()
+      expect(tts).not.toHaveBeenCalled()
+      expect(token).toHaveBeenCalledOnce()
+      fireEvent.change(draft, { target: { value: '保留下一轮草稿' } })
+      await act(async () => release())
+      if (protectedReply) {
+        expect(screen.getByText('朗读需独立人工内容审核。')).toBeTruthy()
+        expect(tts).not.toHaveBeenCalled()
+      } else if (useSystemSpeech) {
+        await waitFor(() => expect(utterance).toBeTruthy())
+        if (scenario === 'system speech ends') act(() => utterance.onstart())
+        expect(mic).toHaveBeenCalledOnce()
+        act(() => utterance.onend())
+      } else {
+        await waitFor(() => expect(play).toHaveBeenCalledOnce())
+        const ended = audio.onended
+        expect(mic).toHaveBeenCalledOnce()
+        if (scenario === 'stop reading') fireEvent.click(screen.getByRole('button', { name: /停止朗读/ }))
+        if (scenario === 'disconnect') fireEvent.click(screen.getByRole('button', { name: '断开实时语音' }))
+        if (scenario === 'switch input mode') {
+          fireEvent.change(mode, { target: { value: 'recording' } })
+          fireEvent.change(mode, { target: { value: 'livekit' } })
+        }
+        if (scenario === 'revoke permission') {
+          fireEvent.click(permission)
+          fireEvent.click(permission)
+        }
+        if (scenario === 'hidden page') fireEvent(window, new Event('pagehide'))
+        act(() => { ended(); ended() })
+      }
+      const restarts = scenario === 'media ends' || scenario === 'system speech ends'
+      if (restarts) await screen.findByText('LISTENING')
+      else await act(async () => {})
+      expect(mic).toHaveBeenCalledTimes(restarts ? 2 : 1)
+      expect(token).toHaveBeenCalledTimes(restarts ? 2 : 1)
+      expect(draft.value).toBe('保留下一轮草稿')
+      expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/agent/chat'))).toHaveLength(1)
+    },
+  )
+
   it.each(['ordinary', 'plain send', 'independent review', 'no review state', 'voice closed', 'input mode changed', 'answer stopped'])(
     'plays only the requested ordinary reply (%s)', async (scenario) => {
       const content = '一周可以分三次，每次学习一小时。'
