@@ -166,6 +166,35 @@ it('binds the source portrait and ten deformable mesh targets, and releases the 
   expect(cavity.rotation.y).toBe(0)
 })
 
+it('eases speech nods independently of the jaw and settles smoothly after playback', async () => {
+  const raw = readFileSync('public/assets/digital-human/xiaodi/linger-preview.glb')
+  const { scene } = await new GLTFLoader().parseAsync(Uint8Array.from(raw).buffer, '')
+  const rig = bindPortraitExpression(scene)
+  let surface
+  scene.traverse((node) => { if (node.material === rig.material) surface = node })
+  const nod = () => surface.morphTargetInfluences[surface.morphTargetDictionary.headNod]
+  rig.update({}, 0, { reducedMotion: true })
+  let previous = nod()
+  for (let frame = 1; frame <= 10; frame++) {
+    const jawOpen = frame % 2 ? 0.9 : 0.05
+    expect(rig.update({ jawOpen, speaking: true }, frame * 40).jawOpen).toBe(jawOpen)
+    expect(Math.abs(nod() - previous)).toBeLessThan(0.12)
+    previous = nod()
+  }
+  for (let frame = 11; frame <= 30; frame++) {
+    rig.update({ jawOpen: 0.9, speaking: true }, frame * 40)
+  }
+  const speakingNod = nod()
+  expect(speakingNod).toBeGreaterThan(0.4)
+  rig.update({}, 1240)
+  expect(nod()).toBeLessThan(speakingNod)
+  expect(nod()).toBeGreaterThan(speakingNod - 0.08)
+  for (let frame = 32; frame <= 65; frame++) rig.update({}, frame * 40)
+  expect(Math.abs(nod())).toBeLessThan(0.15)
+  expect(rig.update({ jawOpen: 0.9 }, 2640, { reducedMotion: true }).jawOpen).toBe(0.9)
+  expect(nod()).toBe(0)
+})
+
 it('hashes cross-realm mesh and portrait bytes via Uint8Array before decoding', async () => {
   const manifest = JSON.parse(readFileSync('public/assets/digital-human/xiaodi/linger-preview.json', 'utf8'))
   function foreignBuffer(path) {
