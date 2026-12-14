@@ -83,7 +83,9 @@ export class JdtVoiceSession {
     this.onState(state === 'IDLE' && !this.onCaptureState && this.stream ? 'LISTENING' : state)
   }
 
-  async startCapture({ consent = false, autoStop = true, beforeMicrophone, waitForSpeech = false } = {}) {
+  async startCapture({
+    consent = false, autoStop = true, beforeMicrophone, waitForSpeech = false, requireFullEchoCancellation = false,
+  } = {}) {
     if (!consent) {
       throw new Error(this.isEnglish()
         ? 'Please consent to recording and transcription upload first.'
@@ -124,7 +126,13 @@ export class JdtVoiceSession {
       let finishMicrophoneRequest
       this.pendingMicrophone = new Promise((resolve) => { finishMicrophoneRequest = resolve })
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: requireFullEchoCancellation ? { ideal: 'all' } : true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        })
         if (this.disposed || revision !== this.captureRevision) {
           stream.getTracks().forEach((track) => track.stop())
           return
@@ -149,7 +157,7 @@ export class JdtVoiceSession {
       }
       if (waitForSpeech && !tracks.every((track) => {
         const echoCancellation = track.getSettings?.()?.echoCancellation
-        return echoCancellation === true || echoCancellation === 'all'
+        return echoCancellation === 'all' || (!requireFullEchoCancellation && echoCancellation === true)
       })) {
         this.interrupt()
       }
