@@ -347,6 +347,7 @@ function JdtConversation({ user, onOpenSafety }) {
   const consentId = useId()
   const privacyId = useId()
   const signedIn = Boolean(user?.id || user?.email)
+  const sendDisabled = !signedIn || !consent || configured !== true || busy || captureBusy || !input.trim()
 
   const langRef = useRef(lang)
   langRef.current = lang
@@ -511,6 +512,7 @@ function JdtConversation({ user, onOpenSafety }) {
   }
 
   function changeInputMode(mode) {
+    if (requestRef.current) requestRef.current.readReply = false
     voice.current?.reset()
     setCaptureError('')
     setVoiceRevision((value) => value + 1)
@@ -580,13 +582,17 @@ function JdtConversation({ user, onOpenSafety }) {
     ? 'Microphone or realtime input is still releasing. Reading was paused; respond to any browser prompt or try again.'
     : '麦克风或实时语音尚未释放，已暂停朗读。请先处理浏览器权限提示或重试。')
 
-  async function toggleBubbleTts(message, index) {
+  function toggleBubbleTts(message, index) {
     if (pageHidden) return
     if (bubbleReadingIndex === index) {
       stopBubbleTts()
       return
     }
     if (busy || captureBusy || message?.failed || requiresIndependentSpeechReview(message)) return
+    void startBubbleTts(message, index)
+  }
+
+  async function startBubbleTts(message, index) {
     const spokenText = String(message?.content || '').trim()
     if (!spokenText) return
     stopBubbleTts()
@@ -857,7 +863,7 @@ function JdtConversation({ user, onOpenSafety }) {
     }, { presenter })
   }
 
-  async function send(retry = null) {
+  async function send(retry = null, { readReply = false } = {}) {
     if (requestRef.current || captureBusy || !signedIn || !consent || configured !== true) return
     const text = retry?.text || input.trim()
     if (!text || text.length > DRAFT_LIMIT) return
@@ -873,7 +879,7 @@ function JdtConversation({ user, onOpenSafety }) {
     const controller = new AbortController()
     let timedOut = false
     const timer = setTimeout(() => { timedOut = true; controller.abort() }, 35000)
-    const request = { controller, timer, retry: { text, history } }
+    const request = { controller, timer, retry: { text, history }, readReply, playbackGeneration: bubbleGenRef.current }
     requestRef.current = request
     if (!retry) setInput('')
     setMessages(visible); setBusy(true); setChatError(''); setFailedTurn(null)
@@ -882,7 +888,7 @@ function JdtConversation({ user, onOpenSafety }) {
       const response = await fetch(`${API_BASE}/agent/chat`, authFetchInit(getToken(), {
         method: 'POST', signal: controller.signal,
         headers: bearerHeaders(getToken(), { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ agent: 'jdt', messages: context, consent: true, ...turnOptions }),
+        body: JSON.stringify({ agent: 'jdt', messages: context, consent: true, ...turnOptions, ...(readReply && { prepareSpeech: true }) }),
       }))
       const data = await response.json().catch((caught) => {
         if (controller.signal.aborted || caught?.name === 'AbortError') throw caught
@@ -903,9 +909,21 @@ function JdtConversation({ user, onOpenSafety }) {
       if (!data || typeof data !== 'object' || Array.isArray(data)
         || data.agent !== 'jdt' || typeof data.reply !== 'string' || !data.reply.trim()
         || data.contentReviewState !== 'UNREVIEWED_AI_DRAFT' || data.speechApproved !== false) throw new Error(c.invalid)
-      setMessages([...visible, { role: 'assistant', content: data.reply, state: data.state,
+      const reply = { role: 'assistant', content: data.reply, state: data.state,
         sources: Array.isArray(data.sources) ? data.sources : [], searchState: data.searchState,
-        speechCandidate: data.speechCandidate, playbackReviewed: false }])
+        speechCandidate: data.speechCandidate, playbackReviewed: false }
+      setMessages([...visible, reply])
+      if (request.readReply && request.playbackGeneration === bubbleGenRef.current
+        && document.visibilityState !== 'hidden' && !requiresIndependentSpeechReview(reply)) {
+        if (reply.state === 'DRAFT' && reply.speechCandidate?.available === true
+          && reply.speechCandidate.reviewState === 'OWNER_REVIEW_ALLOWED') {
+          void startBubbleTts(reply, visible.length)
+        } else {
+          setPlaybackError(langRef.current === 'en'
+            ? 'Could not read this reply automatically. The text is available.'
+            : '未能自动朗读，已保留文字回复。')
+        }
+      }
     } catch (caught) {
       if (requestRef.current !== request) return
       setChatError(timedOut ? c.timeout : (caught.name === 'AbortError' ? c.error : caught.message))
@@ -1012,6 +1030,7 @@ function JdtConversation({ user, onOpenSafety }) {
           {pendingRecordingMic && <p role="status">{lang === 'en' ? 'Respond to the browser microphone prompt before starting realtime input.' : '请先处理浏览器的麦克风权限提示，再开始实时转写。'}</p>}
           {inputMode === 'recording' && <button type="button" className={`jdt-wechat-talk ${captureListening ? 'is-listening' : ''} ${captureState === 'TRANSCRIBING' ? 'is-transcribing' : ''}`} disabled={pageHidden || !consent || !audioConsent || !signedIn || ['MIC_REQUESTED','TRANSCRIBING'].includes(captureState)} onClick={toggleRecording}>{recordingButtonLabel}</button>}
           {captureError && <div className="jdt-notice" role="alert">{captureError}</div>}
+          <button type="button" disabled={pageHidden || sendDisabled} onClick={() => void send(null, { readReply: true })}>{lang === 'en' ? 'Send and read reply' : '发送并朗读回复'}</button>
           <button type="button" onClick={() => { stopBubbleTts(); voice.current?.interrupt(); interruptTurn(); setVoiceRevision((value) => value + 1) }}>{lang === 'en' ? 'Interrupt' : '打断'}</button>
           <button type="button" onClick={() => { stopBubbleTts(); voice.current?.reset(); setCaptureError(''); setPlaybackError(''); interruptTurn(); setVoiceRevision((value) => value + 1) }}>{lang === 'en' ? 'Cancel voice' : '取消语音'}</button>
           {voiceState === 'WAITING_FOR_TOUCH' && <p role="status">{lang === 'en' ? 'Tap the avatar to allow audio playback, or cancel.' : '请轻点人物播放声音，或取消本次朗读。'}</p>}
@@ -1023,7 +1042,7 @@ function JdtConversation({ user, onOpenSafety }) {
             onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); void send() }
             }} />
-          <button type="submit" disabled={!signedIn || !consent || configured !== true || busy || captureBusy || !input.trim()}>{c.send} ↑</button>
+          <button type="submit" disabled={sendDisabled}>{c.send} ↑</button>
         </form>
         <div className="jdt-input-help"><span>{c.help}</span><span>{input.length}/{DRAFT_LIMIT}</span></div>
       </div>
