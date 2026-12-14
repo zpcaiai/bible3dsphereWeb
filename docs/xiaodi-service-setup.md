@@ -88,6 +88,26 @@ LiveKit agent ID / livekit.toml路径 / worker部署位置及运行记录：
 
 ## 一、原创合成音色：复用 ElevenLabs
 
+### 灵儿的男声、女声配置
+
+进入灵儿对话页，打开「设置语音、记忆与工具 → 语音回答 → 回答声线」，选择「跟随系统」「男声」或「女声」。选择仅用于当前对话。快捷朗读使用该档的默认声线。逐条核对后的朗读优先使用该档已配置的专属音色，没配置时使用对应的默认声线。默认声线使用 ElevenLabs 的 Infinity 音色 Caleb 和 Maisie。 [官方音色清单](https://elevenlabs.io/docs/help-center/product/voices/my-voices/what-are-default-voices)
+
+在后端部署环境配置以下字段。继续复用现有 `ELEVENLABS_API_KEY` 和 `JDT_ELEVENLABS_MODEL`。音色完成设计或授权采集后，保存到已有 ElevenLabs 工作区，再填写保存后的 Voice ID。显示名称可留空。
+
+```dotenv
+JDT_VOICE_GENDER=female
+JDT_ELEVENLABS_MALE_VOICE_ID=
+JDT_ELEVENLABS_FEMALE_VOICE_ID=
+JDT_VOICE_MALE_DISPLAY_NAME=
+JDT_VOICE_FEMALE_DISPLAY_NAME=
+```
+
+`JDT_VOICE_GENDER` 可填 `male`、`female`、`男`、`女`。留空时，「跟随系统」沿用原单音色配置。切换声线后，请为新回答准备朗读。现有口型审核清单需要与实际播放的音色 ID 和指纹一致。
+
+默认音色服务故障时，已核对的朗读会使用同档备用语音，并由本地头像随声音活动。逐字时间轴与正式同音频口型使用原已审核音色。
+
+### 创建原创音色
+
 1. 登录现有 [ElevenLabs](https://elevenlabs.io/) 工作区，不需要另注册克隆平台。
 2. 在订阅／权限页确认 **Voice Design API** 可用及目标用途许可。本次 Free 账号 API 设计请求被拒绝，不能仅凭“3个槽位”认定可设计。若网页能设计而API返回403，先核对Key所属工作区、声音设计权限及所选模型的可用性，必要时向官方支持确认；一次403本身不证明升级必然解决。若需升级，先在 [官方套餐页](https://elevenlabs.io/pricing) 确认支持所需 API 和许可的套餐；不要把某个套餐名称当永久权限保证。没有替你升级或购买。
 3. 进入 **Voices → 新增声音／Voice Design**。选择文本描述生成，不选 Instant／Professional Voice Clone，不上传真人样本。官方流程是先生成候选、试听，再保存选择。[Voice Design 官方指南](https://elevenlabs.io/docs/eleven-api/guides/how-to/voices/voice-design/)

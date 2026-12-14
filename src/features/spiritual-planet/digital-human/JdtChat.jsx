@@ -308,6 +308,8 @@ function JdtConversation({ user, onOpenSafety }) {
   const [busy, setBusy] = useState(false)
   const [configured, setConfigured] = useState(null)
   const [metaError, setMetaError] = useState(false)
+  const [voiceSelection, setVoiceSelection] = useState(null)
+  const [voiceGender, setVoiceGender] = useState('')
   const [attempt, setAttempt] = useState(0)
   const [chatError, setChatError] = useState('')
   const [captureError, setCaptureError] = useState('')
@@ -362,6 +364,9 @@ function JdtConversation({ user, onOpenSafety }) {
   const privacyId = useId()
   const signedIn = Boolean(user?.id || user?.email)
   const sendDisabled = !signedIn || !consent || configured !== true || busy || captureBusy || !input.trim()
+  const selectedVoiceGender = voiceSelection ? voiceGender : ''
+  const voiceGenderOptions = selectedVoiceGender ? { voiceGender: selectedVoiceGender } : {}
+  const ordinaryVoiceGender = selectedVoiceGender || voiceSelection?.defaultGender
 
   const langRef = useRef(lang)
   langRef.current = lang
@@ -413,7 +418,13 @@ function JdtConversation({ user, onOpenSafety }) {
       if (!response.ok) throw new Error('metadata unavailable')
       const data = await response.json()
       if (typeof data.jdtConfigured !== 'boolean') throw new Error('invalid metadata')
-      if (!controller.signal.aborted) setConfigured(data.jdtConfigured)
+      if (!controller.signal.aborted) {
+        const gender = data.jdt?.defaultVoiceGender
+        setConfigured(data.jdtConfigured)
+        setVoiceSelection(data.jdt?.voiceSelection === true
+          ? { defaultGender: gender === 'male' || gender === 'female' ? gender : undefined }
+          : null)
+      }
     }).catch(() => { if (!controller.signal.aborted) setMetaError(true) })
       .finally(() => clearTimeout(timer))
     return () => { active = false; clearTimeout(timer); controller.abort() }
@@ -496,6 +507,17 @@ function JdtConversation({ user, onOpenSafety }) {
     setFailedTurn(null); setChatError(''); setPlaybackError('')
     setVoiceRevision((value) => value + 1)
     setMessages((previous) => previous.map((m) => ({ ...m, speechCandidate: null, playbackReviewed: false })))
+  }
+
+  function changeVoiceGender(gender) {
+    if (busy || captureBusy || gender === voiceGender) return
+    stopBubbleTts()
+    voice.current?.reset()
+    setPlaybackError('')
+    setLipEnabled(false)
+    setLipRuntime(null)
+    setMessages((previous) => previous.map((message) => ({ ...message, speechCandidate: null, playbackReviewed: false })))
+    setVoiceGender(gender)
   }
 
   function voiceSession() {
@@ -756,7 +778,16 @@ function JdtConversation({ user, onOpenSafety }) {
       setBubblePlaybackStarted(false)
       synth.cancel?.()
       const utterance = new Utterance(spokenText)
-      const matchedVoice = pickVoiceFor(spokenText)
+      const matchedVoice = ordinaryVoiceGender
+        ? pickVoiceFor(spokenText, { gender: ordinaryVoiceGender, language: langCode })
+        : pickVoiceFor(spokenText)
+      if (ordinaryVoiceGender && !matchedVoice) {
+        stopBubbleTts({ cancelSynth: false })
+        setPlaybackError(langRef.current === 'en'
+          ? 'The selected voice is unavailable. You can still read this reply.'
+          : '所选声线暂不可用，已保留文字内容。')
+        return
+      }
       if (matchedVoice) utterance.voice = matchedVoice
       utterance.lang = matchedVoice?.lang || langCode
       utterance.rate = 0.95
@@ -823,7 +854,8 @@ function JdtConversation({ user, onOpenSafety }) {
           signal: controller.signal,
           cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: spokenText, language_code: langCode, voice_name: voiceName }),
+          body: JSON.stringify({ text: spokenText, language_code: langCode, voice_name: voiceName,
+            ...(ordinaryVoiceGender && { voice_gender: ordinaryVoiceGender }) }),
         })
         if (bubbleGenRef.current !== gen || controller.signal.aborted) return
         if (response?.ok && typeof response.blob === 'function') {
@@ -888,7 +920,7 @@ function JdtConversation({ user, onOpenSafety }) {
         player = new JdtLipSyncPlayer({ host, requestSession: async (tokenSignal) => {
           const result = await fetch(`${API_BASE}/agent/jdt/avatar/token`, authFetchInit(getToken(), {
             method: 'POST', signal: tokenSignal, cache: 'no-store', headers: bearerHeaders(getToken(), { 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ avatarConsent: true, voiceProfileSha256: digest }),
+            body: JSON.stringify({ avatarConsent: true, voiceProfileSha256: digest, ...voiceGenderOptions }),
           }))
           const data = await result.json().catch((caught) => {
             if (tokenSignal?.aborted || caught?.name === 'AbortError') throw caught
@@ -914,7 +946,7 @@ function JdtConversation({ user, onOpenSafety }) {
       setMessages((previous) => previous.map((m, i) => i === index ? { ...m, speechCandidate: null } : m))
       const response = await fetch(`${API_BASE}/agent/jdt/speech`, authFetchInit(getToken(), {
         method:'POST', signal, cache:'no-store', headers:bearerHeaders(getToken(), {'Content-Type':'application/json'}),
-        body:JSON.stringify({ token:candidate.token, text:message.content, privatePlaybackConfirmed:true, withTiming:true }),
+        body:JSON.stringify({ token:candidate.token, text:message.content, privatePlaybackConfirmed:true, withTiming:true, ...voiceGenderOptions }),
       }))
       if (!response.ok) {
         const data = await response.json().catch((caught) => {
@@ -937,8 +969,15 @@ function JdtConversation({ user, onOpenSafety }) {
       if (decoded.length < 64 || decoded.length > 8 * 1024 * 1024) throw new Error(c.invalid)
       const bytes = Uint8Array.from(decoded, (char) => char.charCodeAt(0)).buffer
       const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes))), (byte) => byte.toString(16).padStart(2, '0')).join('')
+      if (digest !== bundle.audioSha256) throw new Error(c.invalid)
+      if (bundle.renderMode === 'SAME_GENDER_PRESET_FALLBACK'
+        && bundle.timing === null && bundle.originalTiming === null
+        && candidate.voiceProfile?.voiceKind === 'PROVIDER_PRESET') {
+        setLipEnabled(false)
+        return { bytes, skipPresenter: true }
+      }
       const timing = bundle.originalTiming ?? bundle.timing
-      if (digest !== bundle.audioSha256 || !timing) throw new Error(c.invalid)
+      if (!timing) throw new Error(c.invalid)
       return { bytes, timing }
     }, { presenter })
   }
@@ -974,7 +1013,8 @@ function JdtConversation({ user, onOpenSafety }) {
       const response = await fetch(`${API_BASE}/agent/chat`, authFetchInit(getToken(), {
         method: 'POST', signal: controller.signal,
         headers: bearerHeaders(getToken(), { 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ agent: 'jdt', messages: context, consent: true, ...turnOptions, ...(readReply && { prepareSpeech: true }) }),
+        body: JSON.stringify({ agent: 'jdt', messages: context, consent: true, ...turnOptions, ...voiceGenderOptions,
+          ...(readReply && { prepareSpeech: true }) }),
       }))
       const data = await response.json().catch((caught) => {
         if (controller.signal.aborted || caught?.name === 'AbortError') throw caught
@@ -1039,6 +1079,8 @@ function JdtConversation({ user, onOpenSafety }) {
       {signedIn && <><button type="button" className="jdt-quiet" aria-expanded={features} onClick={() => toggleVoicePanel(false)}>{lang === 'en' ? 'Configure voice, memory and tools' : '设置语音、记忆与工具'}</button>
         {features && <JdtCapabilitiesPanel
           lang={lang} defaultOpen={quickVoiceOpen} defaultVoice={quickVoiceOpen}
+          voiceGender={selectedVoiceGender} onVoiceGenderChange={voiceSelection ? changeVoiceGender : undefined}
+          voiceGenderDisabled={busy || captureBusy}
           onInvalidate={invalidateCapabilities} onAvatarRuntime={setLipRuntime}
           onOptions={(value) => { options.current = value }}
           memoryChange={memoryChange} memoryRefresh={memoryRefresh}

@@ -512,6 +512,29 @@ it('delegates the same decoded audio once and blocks late presenter states after
   expect(states.at(-1)).toBe('IDLE'); expect(session.presenter).toBeNull(); session.dispose()
 })
 
+it('plays a verified fallback locally without sending it to an avatar bound to another voice', async () => {
+  const source = { connect: vi.fn(), start: vi.fn(), stop: vi.fn(), disconnect: vi.fn() }
+  const analyser = { fftSize: 1024, connect: vi.fn(), disconnect: vi.fn() }
+  class Context {
+    destination = {}
+    currentTime = 0
+    async resume() {}
+    async close() {}
+    async decodeAudioData() { return { duration: 1 } }
+    createBufferSource() { return source }
+    createAnalyser() { return analyser }
+  }
+  const presenter = { play: vi.fn(), stop: vi.fn() }
+  vi.stubGlobal('AudioContext', Context)
+  const session = new JdtVoiceSession({})
+  await session.play(async () => ({ bytes: new ArrayBuffer(100), skipPresenter: true }), { presenter })
+  expect(source.start).toHaveBeenCalledOnce()
+  expect(presenter.play).not.toHaveBeenCalled()
+  expect(session.timing).toBeNull()
+  session.dispose()
+  expect(source.stop).toHaveBeenCalledOnce()
+})
+
 it.each([
   ['bearer', 'fixture-jwt-token', 'en', 'Bearer fixture-jwt-token'],
   ['cookie', 'cookie-session', 'zh', undefined],
