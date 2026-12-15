@@ -168,6 +168,38 @@ describe('灵儿 digital-human conversation', () => {
     },
   )
 
+  it.each(['slide during capture', 'release above the button', 'slide before permission completes'])(
+    'discards an upward recording gesture and keeps the draft (%s)', async (scenario) => {
+      const { JdtVoiceSession } = await import('../digital-human/JdtVoiceSession')
+      const awaitingPermission = scenario === 'slide before permission completes'
+      vi.spyOn(JdtVoiceSession.prototype, 'startCapture').mockImplementation(async function () {
+        this.reportCaptureState(awaitingPermission ? 'MIC_REQUESTED' : 'LISTENING')
+      })
+      const transcribe = vi.spyOn(JdtVoiceSession.prototype, 'stopCapture')
+      const cancel = vi.spyOn(JdtVoiceSession.prototype, 'cancelCapture')
+      await start({ user: null, allowGuest: true })
+      fireEvent.click(screen.getByRole('button', { name: '同意录音转写' }))
+      const hold = screen.getByRole('button', { name: '按住说话' })
+      const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
+      fireEvent.change(draft, { target: { value: '保留原有草稿' } })
+      const pointer = (type, clientY, pointerId = 7) => fireEvent(hold, Object.assign(
+        new Event(type, { bubbles: true, cancelable: true }), { pointerId, button: 0, isPrimary: true, clientY },
+      ))
+      pointer('pointerdown', 160)
+      pointer('pointermove', 70, 11)
+      pointer('pointermove', 130)
+      expect(cancel).not.toHaveBeenCalled()
+      const earlyRelease = scenario === 'release above the button'
+      pointer(earlyRelease ? 'pointerup' : 'pointermove', 90)
+      expect(cancel).toHaveBeenCalledOnce()
+      if (!earlyRelease) pointer('pointerup', 90)
+      expect(transcribe).not.toHaveBeenCalled()
+      expect(screen.getByText('已取消录音').getAttribute('role')).toBe('status')
+      expect(draft.value).toBe('保留原有草稿')
+      expect(turns).toHaveLength(0)
+    },
+  )
+
   it('allows only the direct-entry guest mode to send without account credentials', async () => {
     setToken('existing-in-memory-session')
     const defaultRequest = fetchMock.getMockImplementation()
