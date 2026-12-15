@@ -507,14 +507,16 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   }
 
   function closeVoicePanel() {
-    heldRecording.current = null
     options.current = null
-    stopBubbleTts()
-    voice.current?.reset()
-    setCaptureError('')
-    setPlaybackError('')
-    setLipEnabled(false)
-    setLipRuntime(null)
+    if (!guest) {
+      heldRecording.current = null
+      stopBubbleTts()
+      voice.current?.reset()
+      setCaptureError('')
+      setPlaybackError('')
+      setLipEnabled(false)
+      setLipRuntime(null)
+    }
     setQuickVoiceOpen(false)
     setFeatures(false)
   }
