@@ -476,7 +476,10 @@ export async function transcribeAudioBlob(audioBlob, langOrOptions = {}, maybeOp
     }
   } catch (err) {
     if (timedOut) {
-      throw new Error(timeoutMessage)
+      throw Object.assign(new Error(timeoutMessage), { retryable: true })
+    }
+    if (err instanceof TypeError && !externalSignal?.aborted && !timeoutController?.signal.aborted) {
+      throw Object.assign(err, { retryable: true })
     }
     throw err
   } finally {
@@ -515,9 +518,11 @@ export async function transcribeAudioBlob(audioBlob, langOrOptions = {}, maybeOp
         detail = data.error.trim()
       }
     }
-    throw new Error(detail || (english
+    const error = new Error(detail || (english
       ? 'Speech transcription failed. Please try again or continue in text.'
       : '语音识别失败，请检查网络连接'))
+    error.retryable = [500, 502, 504].includes(response.status)
+    throw error
   }
   if (!plainObject || typeof data.transcript !== 'string') {
     throw new Error(english
