@@ -211,6 +211,30 @@ describe('灵儿 digital-human conversation', () => {
     expect(screen.getByRole('img', { name: '灵儿头像' })).toBe(photo)
   })
 
+  it.each(['allow motion', 'reduce motion'])('selects a safe image while the 3D portrait loads (%s)', async (motion) => {
+    vi.stubGlobal('WebGL2RenderingContext', class {})
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: motion === 'reduce motion' })))
+    const existingFetch = fetchMock.getMockImplementation()
+    fetchMock.mockImplementation((url, options) => {
+      if (url.endsWith('/linger-preview.json')) return new Promise(() => {})
+      return existingFetch(url, options)
+    })
+    await start({ user: null, allowGuest: true })
+    const photo = screen.getByRole('img', { name: '灵儿头像' })
+    const imageSource = () => screen.getByRole('img', { name: '灵儿头像' }).closest('picture')?.querySelector('source')
+    expect(photo.getAttribute('src')).toMatch(/\/linger\.webp$/)
+    expect(screen.getByRole('button', { name: '关闭 3D 预览' })).toBeTruthy()
+    if (motion === 'allow motion') {
+      expect(imageSource().getAttribute('srcset')).toMatch(/\/linger-preview-loop\.webp$/)
+      expect(imageSource().getAttribute('media')).toBe('(prefers-reduced-motion: no-preference)')
+      fireEvent.error(photo)
+      expect(screen.getByRole('img', { name: '灵儿头像' }).getAttribute('src')).toMatch(/\/linger\.webp$/)
+    }
+    expect(imageSource()).toBeUndefined()
+    fireEvent.click(screen.getByRole('button', { name: '关闭 3D 预览' }))
+    expect(imageSource()).toBeUndefined()
+  })
+
   it.each(['release', 'cancel', 'permission pending'])(
     'holds recording only for the active gesture (%s)', async (scenario) => {
       const { JdtVoiceSession } = await import('../digital-human/JdtVoiceSession')

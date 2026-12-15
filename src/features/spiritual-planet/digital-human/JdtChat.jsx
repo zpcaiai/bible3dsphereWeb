@@ -13,6 +13,7 @@ import './jdt.css'
 
 const JdtAvatarStage = lazy(() => import('./JdtAvatarStage'))
 const JdtRealtimeInput = lazy(() => import('./JdtRealtimeInput'))
+const PORTRAIT_LOOP_URL = '/assets/digital-human/xiaodi/linger-preview-loop.webp'
 const DRAFT_LIMIT = 4000
 const HOLD_CANCEL_UPWARD_PX = 56
 const BUBBLE_STARTUP_TIMEOUT_MS = 15000
@@ -184,9 +185,10 @@ function renderPortraitMouth(viseme, jawOpen, lipRound, lipPress, speaking, mood
   </g>
 }
 
-function JdtAvatar({ busy, frame = NEUTRAL_ANIMATION_FRAME, mood = 'IDLE', lang = 'zh' }) {
+function JdtAvatar({ busy, frame = NEUTRAL_ANIMATION_FRAME, mood = 'IDLE', lang = 'zh', animated = false }) {
   const english = lang === 'en'
   const [imageFailed, setImageFailed] = useState(false)
+  const [animationFailed, setAnimationFailed] = useState(false)
   const safe = frame || NEUTRAL_ANIMATION_FRAME
   const speaking = Boolean(safe.speaking)
   const viseme = safe.viseme || VISEME_SHAPES.REST
@@ -197,6 +199,7 @@ function JdtAvatar({ busy, frame = NEUTRAL_ANIMATION_FRAME, mood = 'IDLE', lang 
   const gazeX = Number(safe.gazeX || 0)
   const gazeY = Number(safe.gazeY || 0)
   const reduced = isReducedMotionPreferred()
+  const showLoop = animated && !animationFailed && !reduced && !speaking && mood !== 'SPEAKING'
   const activeMood = speaking ? 'SPEAKING' : (busy ? 'THINKING' : mood)
 
   const pitchDeg = reduced
@@ -233,6 +236,12 @@ function JdtAvatar({ busy, frame = NEUTRAL_ANIMATION_FRAME, mood = 'IDLE', lang 
         transformStyle: 'preserve-3d',
       }
 
+  const portraitImage = <img src={JDT_PORTRAIT_URL} alt={english ? 'Ling’er avatar' : '灵儿头像'}
+    width={96} height={96} decoding="async" style={{ display: 'block', width: '100%', height: 'auto' }}
+    onError={() => {
+      if (showLoop) setAnimationFailed(true)
+      else setImageFailed(true)
+    }} />
   return <div
     className={`jdt-avatar ${busy ? 'is-thinking' : ''} ${speaking ? 'is-speaking' : ''} ${activeMood === 'LISTENING' ? 'is-listening' : ''}`}
     data-visual-source="linger"
@@ -249,11 +258,13 @@ function JdtAvatar({ busy, frame = NEUTRAL_ANIMATION_FRAME, mood = 'IDLE', lang 
           <span role="img" aria-label={english ? 'Ling’er avatar unavailable' : '灵儿头像暂不可用'}>✦</span>
           <button type="button" className="jdt-quiet" onClick={() => setImageFailed(false)}>{english ? 'Retry avatar' : '重试头像'}</button>
         </div>
-      ) : (
-        <img src={JDT_PORTRAIT_URL} alt={english ? 'Ling’er avatar' : '灵儿头像'} width={96} height={96} decoding="async"
-          onError={() => setImageFailed(true)} style={{ display: 'block', width: '100%', height: 'auto' }} />
-      )}
-      {!imageFailed && (
+      ) : showLoop ? (
+        <picture>
+          <source srcSet={PORTRAIT_LOOP_URL} type="image/webp" media="(prefers-reduced-motion: no-preference)" />
+          {portraitImage}
+        </picture>
+      ) : portraitImage}
+      {!imageFailed && !showLoop && (
       <svg viewBox="0 0 256 256" focusable="false" aria-hidden="true" style={{ position: 'absolute', top: 0, left: 0, width: '100%', pointerEvents: 'none', aspectRatio: '1 / 1' }}>
         <circle cx="128" cy="128" r="122" fill="none" stroke={speaking ? '#9ff7e3' : '#79d9d5'} strokeWidth={speaking ? '2' : '1.2'} strokeOpacity={speaking ? '.82' : (busy ? '.6' : '.2')} />
         <circle className="jdt-orbit-dot" cx="224" cy="99" r="5" fill="#b1f3df" />
@@ -1195,7 +1206,9 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     }
   }
 
-  const portrait = <JdtAvatar busy={busy} frame={avatarFrame} mood={avatarMood} lang={lang} />
+  const portraitProps = { busy, frame: avatarFrame, mood: avatarMood, lang }
+  const portrait = <JdtAvatar {...portraitProps} />
+  const animatedPortrait = <JdtAvatar {...portraitProps} animated />
   return <section className="jdt-workspace" aria-label={c.title}>
     <aside className="jdt-persona">
       <span className="jdt-eyebrow">SPIRITUAL PLANET / XIAODI</span>
@@ -1399,8 +1412,8 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
           <div className="jdt-compose-avatar">
             <div className="jdt-compose-avatar-view">
               {threeD && !lipEnabled ? (
-                <Suspense fallback={portrait}>
-                  <JdtAvatarStage mouthRef={mouth} expressionRef={expressionRef} fallback={portrait} lang={lang} />
+                <Suspense fallback={animatedPortrait}>
+                  <JdtAvatarStage mouthRef={mouth} expressionRef={expressionRef} fallback={animatedPortrait} lang={lang} />
                 </Suspense>
               ) : portrait}
               {lipEnabled && <div
