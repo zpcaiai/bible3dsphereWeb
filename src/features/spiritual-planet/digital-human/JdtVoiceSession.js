@@ -9,6 +9,7 @@ const MAX_PLAYBACK_COMPLETION_MS = 210000
 const CAPTURE_STARTUP_TIMEOUT_MS = 15000
 const RECORDING_LIMIT_MS = 30000
 const RECORDING_FLUSH_TIMEOUT_MS = 5000
+const TRANSCRIPTION_RETRY_WINDOW_MS = 30000
 
 function playbackCompletionTimeoutMs(durationSeconds) {
   const durationMs = Number.isFinite(durationSeconds) && durationSeconds > 0
@@ -41,8 +42,9 @@ export class SpeechActivity {
 export class JdtVoiceSession {
   constructor({ onState = () => {}, onCaptureState = null, onTranscript = () => {}, onInterrupt = () => {},
     onError = () => {}, onCaptureError = onError, onMouth = () => {}, onCue = () => {},
-    transcribe = transcribeAudioBlob, getAuthToken = getToken, getUiLang = null } = {}) {
-    Object.assign(this, { onState, onCaptureState, onTranscript, onInterrupt, onError, onCaptureError, onMouth, onCue, transcribe, getAuthToken, getUiLang })
+    transcribe = transcribeAudioBlob, getAuthToken = getToken, getUiLang = null, onTranscriptionRetryAvailable = () => {} } = {}) {
+    Object.assign(this, { onState, onCaptureState, onTranscript, onInterrupt, onError, onCaptureError, onMouth, onCue,
+      transcribe, getAuthToken, getUiLang, onTranscriptionRetryAvailable })
     this.captureRevision = 0; this.playRevision = 0; this.disposed = false
     this.pendingMicrophone = null
     this.activity = new SpeechActivity()
@@ -305,7 +307,7 @@ export class JdtVoiceSession {
     this.reportCaptureState(upload ? 'TRANSCRIBING' : 'AWAITING_RELEASE')
   }
 
-  async transcribeRecording(blob, revision) {
+  async transcribeRecording(blob, revision, { allowRetry = true } = {}) {
     if (revision !== this.captureRevision || this.disposed) return
     const controller = new AbortController(); this.transcription = controller
     this.reportCaptureState('TRANSCRIBING')
@@ -327,11 +329,34 @@ export class JdtVoiceSession {
       }
       this.reportCaptureState('IDLE'); this.onTranscript(text)
     } catch (error) {
-      if (!controller.signal.aborted && revision === this.captureRevision) this.failCapture(error)
+      if (!controller.signal.aborted && revision === this.captureRevision) {
+        this.failCapture(error)
+        if (allowRetry && error?.retryable === true) {
+          this.transcriptionRetry = { blob, expiresAt: Date.now() + TRANSCRIPTION_RETRY_WINDOW_MS }
+          this.transcriptionRetryTimer = setTimeout(() => this.clearTranscriptionRetry(), TRANSCRIPTION_RETRY_WINDOW_MS)
+          this.onTranscriptionRetryAvailable(true)
+        }
+      }
     } finally { if (this.transcription === controller) this.transcription = null }
   }
 
+  clearTranscriptionRetry() {
+    if (!this.transcriptionRetry) return
+    clearTimeout(this.transcriptionRetryTimer)
+    this.transcriptionRetryTimer = null
+    this.transcriptionRetry = null
+    this.onTranscriptionRetryAvailable(false)
+  }
+
+  retryTranscription() {
+    const retry = this.transcriptionRetry
+    this.clearTranscriptionRetry()
+    if (!retry || this.disposed || Date.now() >= retry.expiresAt) return
+    return this.transcribeRecording(retry.blob, this.captureRevision, { allowRetry: false })
+  }
+
   cancelCapture() {
+    this.clearTranscriptionRetry()
     this.waitingForSpeech = false
     clearTimeout(this.captureStartupTimer); this.captureStartupTimer = null
     clearTimeout(this.recordingFlushTimer); this.recordingFlushTimer = null

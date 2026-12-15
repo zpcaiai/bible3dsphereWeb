@@ -217,7 +217,7 @@ describe('Slice w1: SharedPrayerPage (/prayer-share), real GET /api/personal/sea
       await vi.advanceTimersByTimeAsync(scenario === 'timeout' ? 1 : 0)
       expect.soft(requestSignal.aborted).toBe(true)
       expect(failed).toHaveBeenCalledOnce()
-      if (scenario === 'timeout') expect(failed.mock.calls[0][0].message).toBe('语音转写超时，请稍后重试。')
+      if (scenario === 'timeout') expect(failed.mock.calls[0][0]).toMatchObject({ message: '语音转写超时，请稍后重试。', retryable: true })
       else expect(failed.mock.calls[0][0]).toBe(cancellation)
       expect(completed).not.toHaveBeenCalled()
     } finally {
@@ -303,6 +303,7 @@ describe('Slice w1: SharedPrayerPage (/prayer-share), real GET /api/personal/sea
     ['html-502-en', 'en', { ok: false, status: 502, type: 'text/html', body: '502 Bad Gateway' }, 'Speech transcription failed. Please try again or continue in text.'],
     ['json-null-500', 'zh', { ok: false, status: 500, type: 'application/json', body: null }, '语音识别失败，请检查网络连接'],
     ['blank-detail-500', 'zh', { ok: false, status: 500, type: 'application/json', body: { detail: '   ', error: '' } }, '语音识别失败，请检查网络连接'],
+    ['gateway-timeout-504', 'zh', { ok: false, status: 504, type: 'text/html' }, '语音识别失败，请检查网络连接'],
     ['error-field-400', 'zh', { ok: false, status: 400, type: 'application/json', body: { error: '音频采样无效' } }, '音频采样无效'],
     ['fastapi-422-array', 'zh', { ok: false, status: 422, type: 'application/json', body: { detail: [{ loc: ['body', 'file'], msg: 'Field required' }, { msg: '   ' }] } }, 'Field required'],
     ['fastapi-422-empty-array', 'en', { ok: false, status: 422, type: 'application/json', body: { detail: [{}] } }, 'Speech transcription failed. Please try again or continue in text.'],
@@ -322,7 +323,18 @@ describe('Slice w1: SharedPrayerPage (/prayer-share), real GET /api/personal/sea
         return fixture.body
       },
     }))
-    await expect(transcribeAudioBlob(new Blob(['audio'], { type: 'audio/mp4' }), { uiLang: lang })).rejects.toThrow(expectedMessage)
+    const failure = await transcribeAudioBlob(new Blob(['audio'], { type: 'audio/mp4' }), { uiLang: lang })
+      .catch((error) => error)
+    expect(failure).toBeInstanceOf(Error)
+    expect(failure.message).toBe(expectedMessage)
+    expect(failure.retryable === true).toBe([500, 502, 504].includes(fixture.status))
+  })
+
+  it('marks a transcription network failure as retryable', async () => {
+    global.fetch = vi.fn(async () => { throw new TypeError('Failed to fetch') })
+    await expect(transcribeAudioBlob(new Blob(['audio']))).rejects.toMatchObject({
+      name: 'TypeError', message: 'Failed to fetch', retryable: true,
+    })
   })
 
   it('preserves valid empty-speech transcripts, sanitizes non-string metadata, and localizes English timeouts', async () => {
