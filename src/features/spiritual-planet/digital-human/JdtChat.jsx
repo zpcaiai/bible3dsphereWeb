@@ -324,8 +324,8 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const [voiceComposer, setVoiceComposer] = useState(true)
   const heldRecording = useRef(null)
   const holdButton = useRef(null)
-  const cancelRecordingButton = useRef(null)
-  const [holdCanceled, setHoldCanceled] = useState(false)
+  const cancelCaptureButton = useRef(null)
+  const [canceledCapture, setCanceledCapture] = useState(null)
   const [quickVoiceOpen, setQuickVoiceOpen] = useState(false)
   const [audioConsent, setAudioConsent] = useState(false), [voiceState, setVoiceState] = useState('IDLE')
   const [captureState, setCaptureState] = useState('IDLE')
@@ -339,7 +339,8 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const captureListening = captureState === 'LISTENING' || captureState === 'WAITING_FOR_SPEECH'
   const awaitingRelease = captureState === 'AWAITING_RELEASE'
   const canFinishRecording = captureListening || awaitingRelease
-  const captureBusy = canFinishRecording || captureState === 'MIC_REQUESTED' || captureState === 'TRANSCRIBING'
+  const isTranscribing = captureState === 'TRANSCRIBING'
+  const captureBusy = canFinishRecording || captureState === 'MIC_REQUESTED' || isTranscribing
   const releaseRecordingLabel = lang === 'en'
     ? 'Recording limit reached. Release or press again to transcribe. Slide up or press Esc to cancel.'
     : '已达录音上限。松手或再次按键转写，上滑或按 Esc 取消。'
@@ -387,7 +388,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const voiceGenderOptions = selectedVoiceGender ? { voiceGender: selectedVoiceGender } : {}
   const ordinaryVoiceGender = selectedVoiceGender || voiceSelection?.defaultGender
   const quickVoiceActive = canChat && voiceComposer && inputMode === 'recording'
-  const canDiscardRecording = quickVoiceActive && (canFinishRecording || captureState === 'MIC_REQUESTED')
+  const canCancelCapture = quickVoiceActive && captureBusy
 
   const langRef = useRef(lang)
   langRef.current = lang
@@ -487,6 +488,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
 
   function clearConversation() {
     heldRecording.current = null
+    setCanceledCapture(null)
     abortPendingReply(requestRef)
     stopBubbleTts()
     setMessages([]); replaceDraft(''); setBusy(false); setChatError(''); setFailedTurn(null)
@@ -607,7 +609,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   }
 
   function startRecording({ hold = false } = {}) {
-    setHoldCanceled(false)
+    setCanceledCapture(null)
     const bubble = bubbleTtsRef.current
     const systemSpeech = !hold && Boolean(bubble?.utteranceStarted && globalThis.speechSynthesis?.paused === false)
     const waitForSpeech = !hold && (systemSpeech || Boolean(bubble?.mediaStarted && bubble.audio && !bubble.audio.paused))
@@ -642,27 +644,27 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     const canceled = reason === 'cancel' || held.startY - event.clientY >= HOLD_CANCEL_UPWARD_PX
     if (reason === 'move' && !canceled) return
     if (canceled || !held.started) {
-      discardHeldRecording({ announce: canceled })
+      discardCapture({ announce: canceled })
     } else {
       heldRecording.current = null
       voice.current?.stopCapture()
     }
   }
 
-  function discardHeldRecording({ announce = true, restoreFocus = false } = {}) {
+  function discardCapture({ announce = true, restoreFocus = false } = {}) {
     heldRecording.current = null
     voice.current?.cancelCapture()
     setCaptureState('IDLE')
-    if (announce) setHoldCanceled(true)
+    if (announce) setCanceledCapture(isTranscribing ? 'transcription' : 'recording')
     if (restoreFocus) holdButton.current?.focus()
   }
 
   function handleComposeKeyDown(event) {
-    if (event.key !== 'Escape' || !canDiscardRecording || event.defaultPrevented
+    if (event.key !== 'Escape' || !canCancelCapture || event.defaultPrevented
       || event.isComposing || event.nativeEvent.isComposing || event.keyCode === 229) return
     event.preventDefault()
     event.stopPropagation()
-    discardHeldRecording({ restoreFocus: event.target === cancelRecordingButton.current })
+    discardCapture({ restoreFocus: event.target === cancelCaptureButton.current })
   }
 
   function toggleVoiceComposer() {
@@ -1282,10 +1284,12 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
                 ? (lang === 'en' ? 'Recording…' : '正在录音…')
                 : awaitingRelease ? (lang === 'en' ? 'Recording limit reached' : '已达录音上限')
                   : (lang === 'en' ? 'Hold to talk' : '按住说话')}</button>}
-            {canDiscardRecording && <button type="button" ref={cancelRecordingButton}
+            {canCancelCapture && <button type="button" ref={cancelCaptureButton}
               className="jdt-compose-secondary" aria-keyshortcuts="Escape"
-              onClick={() => discardHeldRecording({ restoreFocus: true })}>
-              {lang === 'en' ? 'Cancel recording' : '取消录音'}
+              onClick={() => discardCapture({ restoreFocus: true })}>
+              {isTranscribing
+                ? (lang === 'en' ? 'Cancel transcription' : '取消转写')
+                : (lang === 'en' ? 'Cancel recording' : '取消录音')}
             </button>}
             <button type="button" className="jdt-compose-secondary" disabled={captureBusy} onClick={toggleVoiceComposer}>
               {lang === 'en' ? (voiceComposer ? 'Switch to text' : 'Switch to voice') : (voiceComposer ? '切换文字' : '切换语音')}
@@ -1309,13 +1313,15 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
                 {lang === 'en' ? 'Allow recording and transcription' : '同意录音转写'}
               </button>
             </>}
-            {captureBusy && <span role="status">{captureState === 'TRANSCRIBING'
+            {captureBusy && <span role="status">{isTranscribing
               ? (lang === 'en' ? 'Transcribing to draft…' : '正在转写到草稿…')
               : captureState === 'MIC_REQUESTED'
                 ? (lang === 'en' ? 'Requesting microphone access…' : '正在申请麦克风权限…')
                 : (awaitingRelease ? releaseRecordingLabel : (lang === 'en' ? 'Release to transcribe. Slide up or press Esc to cancel. Keyboard users can press again to finish.' : '松手后转写，上滑或按 Esc 取消。键盘可再次按键结束。'))}</span>}
-            {audioConsent && !captureBusy && holdCanceled && <span role="status">{lang === 'en' ? 'Recording canceled' : '已取消录音'}</span>}
-            {audioConsent && !captureBusy && !holdCanceled && <span role="status">{displayedVoiceState === 'SPEAKING' || displayedVoiceState === 'PREPARING_AUDIO'
+            {audioConsent && !captureBusy && canceledCapture && <span role="status">{canceledCapture === 'transcription'
+              ? (lang === 'en' ? 'Transcription canceled' : '已取消转写')
+              : (lang === 'en' ? 'Recording canceled' : '已取消录音')}</span>}
+            {audioConsent && !captureBusy && !canceledCapture && <span role="status">{displayedVoiceState === 'SPEAKING' || displayedVoiceState === 'PREPARING_AUDIO'
               ? (lang === 'en' ? 'Hold to interrupt the reply.' : '按住说话可打断朗读。')
               : (lang === 'en' ? 'Send a voice draft to hear the reply.' : '确认发送转写稿后，自动朗读回复。')}</span>}
           </div>}
