@@ -1336,10 +1336,14 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
                 className={`jdt-quiet jdt-3d-toggle ${threeD && !lipEnabled ? 'is-active' : ''}`}
                 aria-pressed={threeD && !lipEnabled}
                 onClick={() => {
-                  stopBubbleTts()
-                  voice.current?.reset()
-                  setThreeD(lipEnabled || !threeD)
-                  setLipEnabled(false)
+                  if (lipEnabled) {
+                    stopBubbleTts()
+                    voice.current?.reset()
+                    setLipEnabled(false)
+                    setThreeD(true)
+                  } else {
+                    setThreeD(!threeD)
+                  }
                 }}
               >{lang === 'en'
                   ? (threeD && !lipEnabled ? 'Close 3D preview' : 'Enable 3D preview')
