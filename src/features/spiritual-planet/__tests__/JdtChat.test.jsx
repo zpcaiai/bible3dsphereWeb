@@ -200,6 +200,48 @@ describe('灵儿 digital-human conversation', () => {
     },
   )
 
+  it.each([
+    ['Escape while recording', 'LISTENING', 'escape'],
+    ['Escape at the limit', 'AWAITING_RELEASE', 'escape'],
+    ['button before microphone permission', 'MIC_REQUESTED', 'button'],
+    ['button at the limit', 'AWAITING_RELEASE', 'button'],
+  ])('cancels recording from the composer without uploading (%s)', async (_, state, action) => {
+    const { JdtVoiceSession } = await import('../digital-human/JdtVoiceSession')
+    const startCapture = vi.spyOn(JdtVoiceSession.prototype, 'startCapture').mockImplementation(async function () {
+      this.reportCaptureState(state)
+    })
+    const discard = vi.spyOn(JdtVoiceSession.prototype, 'cancelCapture')
+    const upload = vi.spyOn(JdtVoiceSession.prototype, 'stopCapture')
+    await start({ user: null, allowGuest: true })
+    fireEvent.click(screen.getByRole('button', { name: '同意录音转写' }))
+    const hold = screen.getByRole('button', { name: '按住说话' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
+    fireEvent.change(draft, { target: { value: '键盘取消时保留的草稿' } })
+    expect(fireEvent.keyDown(draft, { key: 'Escape' })).toBe(true)
+    expect(discard).not.toHaveBeenCalled()
+    fireEvent.click(hold, { detail: 0 })
+    if (action === 'escape') {
+      draft.focus()
+      fireEvent.keyDown(draft, { key: 'Escape', isComposing: true })
+      expect(discard).not.toHaveBeenCalled()
+      expect(fireEvent.keyDown(draft, { key: 'Escape' })).toBe(false)
+      expect(document.activeElement).toBe(draft)
+    } else {
+      const cancel = screen.getByRole('button', { name: '取消录音' })
+      cancel.focus()
+      fireEvent.click(cancel)
+      expect(document.activeElement).toBe(hold)
+    }
+    expect(discard).toHaveBeenCalledOnce()
+    expect(upload).not.toHaveBeenCalled()
+    expect(screen.getByText('已取消录音').getAttribute('role')).toBe('status')
+    expect(screen.queryByRole('button', { name: '取消录音' })).toBeNull()
+    expect(draft.value).toBe('键盘取消时保留的草稿')
+    expect(turns).toHaveLength(0)
+    fireEvent.click(hold, { detail: 0 })
+    expect(startCapture).toHaveBeenCalledTimes(2)
+  })
+
   it('allows only the direct-entry guest mode to send without account credentials', async () => {
     setToken('existing-in-memory-session')
     const defaultRequest = fetchMock.getMockImplementation()
