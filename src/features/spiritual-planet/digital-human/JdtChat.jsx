@@ -41,7 +41,7 @@ const COPY = {
     login: '请先登录，再与灵儿对话。', loading: '正在连接', idle: '文字对话', thinking: '灵儿正在思考…',
     unavailable: '灵儿的 AI 服务尚未配置，请稍后再试。', metaError: '暂时无法读取 AI 服务状态。',
     reload: '重新连接', placeholder: '有什么想和灵儿聊的？', input: '发给灵儿的消息',
-    send: '发送', clear: '清空会话', retry: '重试这条消息', failed: '未完成',
+    send: '发送', clear: '清空会话', retry: '重试这条消息', editFailed: '取回修改', failed: '未完成',
     stop: '停止回答', stopped: '已停止本次回答。',
     timeout: '请求超时，上次是否完成未确认。你可以主动重试。', error: '灵儿暂时无法回应，请稍后重试。',
     invalid: '未收到有效的灵儿回答，请稍后重试。', draft: 'AI 草稿 · 待核实',
@@ -59,7 +59,7 @@ const COPY = {
     login: 'Please sign in to talk with Ling’er.', loading: 'Connecting', idle: 'Text conversation', thinking: 'Ling’er is thinking…',
     unavailable: 'Ling’er’s AI service is not configured yet. Please try again later.', metaError: 'Unable to check the AI service.',
     reload: 'Reconnect', placeholder: 'What would you like to talk about?', input: 'Message to Ling’er',
-    send: 'Send', clear: 'Clear conversation', retry: 'Retry this message', failed: 'Unfinished',
+    send: 'Send', clear: 'Clear conversation', retry: 'Retry this message', editFailed: 'Edit in composer', failed: 'Unfinished',
     stop: 'Stop response', stopped: 'Response stopped.',
     timeout: 'Request timed out; completion is unconfirmed. You can retry explicitly.', error: 'Ling’er could not respond. Please try again.',
     invalid: 'No valid Ling’er reply was received. Please try again.', draft: 'AI draft · verify before use',
@@ -387,6 +387,10 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const draftOverLimit = input.length > DRAFT_LIMIT
   const suggestionsDisabled = captureBusy || Boolean(input.trim())
   const sendDisabled = !canChat || !consent || configured !== true || busy || captureBusy || draftOverLimit || !input.trim()
+  const retryDisabled = busy || captureBusy || !consent
+  const lastMessage = messages.at(-1)
+  const canEditFailedTurn = !retryDisabled && !input.trim() && failedTurn && lastMessage?.role === 'user'
+    && lastMessage.failed && lastMessage.content === failedTurn.text
   const selectedVoiceGender = voiceSelection ? voiceGender : ''
   const voiceGenderOptions = selectedVoiceGender ? { voiceGender: selectedVoiceGender } : {}
   const ordinaryVoiceGender = selectedVoiceGender || voiceSelection?.defaultGender
@@ -689,6 +693,15 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
 
   function replaceDraft(text) {
     setDraft({ text, recorded: false })
+  }
+
+  function editFailedTurn() {
+    if (!canEditFailedTurn) return
+    setDraft({ text: failedTurn.text, recorded: failedTurn.recorded })
+    setMessages(messages.slice(0, -1))
+    setFailedTurn(null)
+    setChatError('')
+    draftField.current?.focus()
   }
 
   function initiateInputRelease() {
@@ -1246,7 +1259,13 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
       <div className="jdt-controls">
         {!canChat && <p role="status">{c.login}</p>}
         {(configured === false || metaError) && <div className="jdt-notice" role="alert"><span>{metaError ? c.metaError : c.unavailable}</span><button type="button" onClick={() => setAttempt((v) => v + 1)}>{c.reload}</button></div>}
-        {chatError && <div className="jdt-notice" role="alert"><span>{chatError}</span>{failedTurn && <button type="button" disabled={busy || captureBusy || !consent} onClick={() => send(failedTurn)}>{c.retry}</button>}</div>}
+        {chatError && <div className="jdt-notice" role="alert">
+          <span>{chatError}</span>
+          {failedTurn && <>
+            <button type="button" disabled={retryDisabled} onClick={() => send(failedTurn)}>{c.retry}</button>
+            <button type="button" disabled={!canEditFailedTurn} onClick={editFailedTurn}>{c.editFailed}</button>
+          </>}
+        </div>}
         {playbackError && <div className="jdt-notice" role="alert">{playbackError}</div>}
         <p id={privacyId} className="jdt-privacy">{guest ? c.guestPrivacy : c.privacy}</p>
         <label className="jdt-consent" htmlFor={consentId}><input id={consentId} type="checkbox" checked={consent} onChange={(e) => { setConsent(e.target.checked); if (!e.target.checked) clearConversation() }} />{c.consent}</label>

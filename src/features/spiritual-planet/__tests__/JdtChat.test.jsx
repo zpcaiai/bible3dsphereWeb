@@ -1341,6 +1341,78 @@ describe('灵儿 digital-human conversation', () => {
     expect(turns[0].messages).toEqual([{ role: 'user', content: '重试问题' }])
   })
 
+  it.each(['text', 'recorded'])('recovers a failed %s message for editing without replacing a new draft', async (source) => {
+    const tts = vi.fn(() => Promise.resolve({ ok: true, blob: async () => new Blob(['reply audio']) }))
+    const { JdtVoiceSession } = await import('../digital-human/JdtVoiceSession')
+    vi.spyOn(JdtVoiceSession.prototype, 'startCapture').mockImplementation(async function () {
+      this.reportCaptureState('LISTENING')
+    })
+    vi.spyOn(JdtVoiceSession.prototype, 'stopCapture').mockImplementation(function () {
+      this.reportCaptureState('IDLE')
+      this.onTranscript('原录音问题')
+    })
+    const play = vi.fn(async () => {})
+    vi.stubGlobal('Audio', class { play = play; pause() {} })
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL() { return 'blob:edited-voice-reply' }
+      static revokeObjectURL() {}
+    })
+    fetchMock.mockImplementation((url, init) => {
+      if (url.endsWith('/meta')) return json({ jdtConfigured: true, jdt: { voiceSelection: true } })
+      if (url.endsWith('/tts')) return tts(JSON.parse(init.body))
+      turns.push(JSON.parse(init.body).messages)
+      if (turns.length === 2) return json({ detail: '发送暂时失败' }, 502)
+      return json(turns.length === 1 ? answer() : answer('修订后的问题已收到。'))
+    })
+    await start({ user: null, allowGuest: true })
+    await send('上一条成功的问题')
+    const field = screen.getByRole('textbox', { name: '发给灵儿的消息' })
+    const sendButton = screen.getByRole('button', { name: '发送 ↑' })
+    const original = source === 'recorded' ? '原录音问题' : '原文字问题'
+    if (source === 'recorded') {
+      fireEvent.change(screen.getByRole('combobox', { name: '回答声线' }), { target: { value: 'female' } })
+      fireEvent.click(screen.getByRole('button', { name: '同意录音转写' }))
+      const hold = screen.getByRole('button', { name: '按住说话' })
+      fireEvent.click(hold)
+      fireEvent.click(hold)
+    } else {
+      fireEvent.change(field, { target: { value: original } })
+    }
+    fireEvent.click(sendButton)
+    await screen.findByText('发送暂时失败')
+    const edit = screen.getByRole('button', { name: '取回修改' })
+    fireEvent.change(field, { target: { value: '保留正在编辑的新问题' } })
+    expect(edit.disabled).toBe(true)
+    fireEvent.click(edit)
+    expect(field.value).toBe('保留正在编辑的新问题')
+
+    fireEvent.change(field, { target: { value: '' } })
+    fireEvent.click(edit)
+    expect(field.value).toBe(original)
+    expect(document.activeElement).toBe(field)
+    expect(screen.queryByText(original, { selector: 'article p' })).toBeNull()
+    expect(screen.getByText('上一条成功的问题')).toBeTruthy()
+    expect(turns).toHaveLength(2)
+    expect(tts).not.toHaveBeenCalled()
+
+    const revised = `${original}，补充一个细节`
+    fireEvent.change(field, { target: { value: revised } })
+    fireEvent.click(sendButton)
+    await screen.findByText('修订后的问题已收到。')
+    expect(turns[2]).toEqual([
+      { role: 'user', content: '上一条成功的问题' },
+      { role: 'assistant', content: '一周可以分三次，每次学习一小时。' },
+      { role: 'user', content: revised },
+    ])
+    if (source === 'recorded') {
+      await waitFor(() => expect(play).toHaveBeenCalledOnce())
+      expect(tts).toHaveBeenCalledOnce()
+      expect(tts).toHaveBeenCalledWith(expect.objectContaining({ voice_gender: 'female' }))
+    } else {
+      expect(tts).not.toHaveBeenCalled()
+    }
+  })
+
   it('keeps a new draft through failed and successful retries of the previous text message', async () => {
     await start()
     let finishRetry
