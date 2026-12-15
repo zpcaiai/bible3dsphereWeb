@@ -296,6 +296,65 @@ describe('灵儿 digital-human conversation', () => {
     expect(startCapture).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['button', 'Escape'])('cancels pending transcription from the composer via %s', async (action) => {
+    const { JdtVoiceSession } = await import('../digital-human/JdtVoiceSession')
+    vi.spyOn(JdtVoiceSession.prototype, 'startCapture').mockImplementation(async function () {
+      this.reportCaptureState('LISTENING')
+    })
+    vi.spyOn(JdtVoiceSession.prototype, 'stopCapture').mockImplementation(function () {
+      return this.transcribeRecording(new Blob(['spoken audio'], { type: 'audio/webm' }), this.captureRevision)
+    })
+    await start({ user: null, allowGuest: true })
+    const pending = []
+    const response = (transcript) => ({
+      ok: true, status: 200, headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ transcript }),
+    })
+    fetchMock.mockImplementation((url, init) => {
+      if (!url.endsWith('/speech/transcribe')) return json(answer())
+      return new Promise(resolve => pending.push({ signal: init.signal, resolve }))
+    })
+    fireEvent.click(screen.getByRole('button', { name: '同意录音转写' }))
+    const hold = screen.getByRole('button', { name: '按住说话' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
+    const send = screen.getByRole('button', { name: '发送 ↑' })
+    fireEvent.change(draft, { target: { value: '保留已编辑的草稿' } })
+    const record = () => {
+      fireEvent.click(hold)
+      fireEvent.click(hold)
+    }
+    record()
+    expect(pending).toHaveLength(1)
+    expect(send.disabled).toBe(true)
+    expect(pending[0].signal.aborted).toBe(false)
+    if (action === 'button') {
+      const cancel = screen.getByRole('button', { name: '取消转写' })
+      cancel.focus()
+      fireEvent.click(cancel)
+      expect(document.activeElement).toBe(hold)
+    } else {
+      draft.focus()
+      fireEvent.keyDown(draft, { key: 'Escape', isComposing: true })
+      expect(pending[0].signal.aborted).toBe(false)
+      fireEvent.keyDown(draft, { key: 'Escape' })
+      expect(document.activeElement).toBe(draft)
+    }
+    expect(pending[0].signal.aborted).toBe(true)
+    expect(screen.getByText('已取消转写').getAttribute('role')).toBe('status')
+    expect(send.disabled).toBe(false)
+    expect(draft.value).toBe('保留已编辑的草稿')
+
+    record()
+    expect(pending).toHaveLength(2)
+    await act(async () => pending[0].resolve(response('过期的文字')))
+    expect(draft.value).toBe('保留已编辑的草稿')
+    expect(send.disabled).toBe(true)
+    await act(async () => pending[1].resolve(response('新录音的文字')))
+    expect(draft.value).toBe('保留已编辑的草稿\n新录音的文字')
+    expect(send.disabled).toBe(false)
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/agent/meta', '/api/speech/transcribe', '/api/speech/transcribe'])
+  })
+
   it('allows only the direct-entry guest mode to send without account credentials', async () => {
     setToken('existing-in-memory-session')
     const defaultRequest = fetchMock.getMockImplementation()
