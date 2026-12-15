@@ -101,6 +101,14 @@ describe('灵儿 digital-human conversation', () => {
       }
       expect(JSON.parse(tts[0][1].body)).toMatchObject({ text: content, voice_gender: gender })
       if (!preparing) await waitFor(() => expect(play).toHaveBeenCalledOnce())
+      if (scenario === 'guest male playing') {
+        fireEvent.click(screen.getByRole('button', { name: '开启语音设置' }))
+        fireEvent.click(screen.getByRole('button', { name: '收起语音设置' }))
+        expect(screen.getByRole('button', { name: '开启语音设置' }).getAttribute('aria-expanded')).toBe('false')
+        expect(tts[0][1].signal.aborted).toBe(false)
+        expect(play).toHaveBeenCalledOnce()
+        expect(pause).not.toHaveBeenCalled()
+      }
       pointer('pointerdown')
       expect(tts[0][1].signal.aborted).toBe(true)
       expect(capture).toHaveBeenCalledTimes(2)
@@ -168,7 +176,12 @@ describe('灵儿 digital-human conversation', () => {
     },
   )
 
-  it.each(['LISTENING', 'TRANSCRIBING'])('keeps the voice draft when switching the local avatar during %s', async (phase) => {
+  it.each([
+    ['switching the local avatar', 'LISTENING'],
+    ['switching the local avatar', 'TRANSCRIBING'],
+    ['closing guest settings', 'LISTENING'],
+    ['closing guest settings', 'TRANSCRIBING'],
+  ])('keeps the voice draft when %s during %s', async (action, phase) => {
     const { JdtVoiceSession } = await import('../digital-human/JdtVoiceSession')
     let session
     vi.spyOn(JdtVoiceSession.prototype, 'startCapture').mockImplementation(async function () {
@@ -181,14 +194,21 @@ describe('灵儿 digital-human conversation', () => {
     const reset = vi.spyOn(JdtVoiceSession.prototype, 'reset')
     await start({ user: null, allowGuest: true })
     fireEvent.click(screen.getByRole('button', { name: '同意录音转写' }))
+    const closingSettings = action === 'closing guest settings'
+    if (closingSettings) fireEvent.click(screen.getByRole('button', { name: '开启语音设置' }))
     const hold = screen.getByRole('button', { name: '按住说话' })
     const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
     fireEvent.change(draft, { target: { value: '已有草稿' } })
     fireEvent.click(hold)
     if (phase === 'TRANSCRIBING') fireEvent.click(hold)
 
-    fireEvent.click(screen.getByRole('button', { name: '启用 3D 预览' }))
-    expect(screen.getByRole('button', { name: '关闭 3D 预览' }).getAttribute('aria-pressed')).toBe('true')
+    if (closingSettings) {
+      fireEvent.click(screen.getByRole('button', { name: '收起语音设置' }))
+      expect(screen.getByRole('button', { name: '开启语音设置' }).getAttribute('aria-expanded')).toBe('false')
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: '启用 3D 预览' }))
+      expect(screen.getByRole('button', { name: '关闭 3D 预览' }).getAttribute('aria-pressed')).toBe('true')
+    }
     expect(reset).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: '发送 ↑' }).disabled).toBe(true)
     expect(draft.value).toBe('已有草稿')
