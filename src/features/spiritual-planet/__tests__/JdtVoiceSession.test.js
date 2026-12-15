@@ -166,7 +166,14 @@ it('stops owned tracks and aborts transcription when cleared', () => {
   expect(disconnect).toHaveBeenCalledOnce(); expect(session.stream).toBeNull()
 })
 
-it.each(['flush', 'cancel'])('releases the microphone before the recorder can %s its final chunk', async (action) => {
+it.each([
+  'flush', 'cancel', 'held release before final event', 'held release after final event',
+  'held cancel before final event', 'held cancel after final event',
+])('handles the final chunk without leaving the microphone on (%s)', async (action) => {
+  vi.useFakeTimers()
+  const held = action.startsWith('held')
+  const canceled = action.includes('cancel')
+  const decisionBeforeFlush = !held || action.includes('before')
   const microphoneStop = vi.fn()
   const state = vi.fn()
   const transcript = vi.fn()
@@ -198,17 +205,33 @@ it.each(['flush', 'cancel'])('releases the microphone before the recorder can %s
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: microphoneStop }] }) } })
   const session = new JdtVoiceSession({ onCaptureState: state, onTranscript: transcript, transcribe })
   try {
-    await session.startCapture({ consent: true })
-    session.stopCapture()
+    await session.startCapture({ consent: true, autoStop: !held })
+    if (held) {
+      await vi.advanceTimersByTimeAsync(29999)
+      expect(microphoneStop).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+    } else {
+      session.stopCapture()
+    }
     expect(microphoneStop).toHaveBeenCalledOnce()
-    expect(state).toHaveBeenLastCalledWith('TRANSCRIBING')
+    expect(state).toHaveBeenLastCalledWith(held ? 'AWAITING_RELEASE' : 'TRANSCRIBING')
     expect(transcribe).not.toHaveBeenCalled()
 
-    if (action === 'cancel') session.reset()
+    if (decisionBeforeFlush) {
+      if (canceled) session.reset()
+      else if (held) await session.stopCapture()
+    }
     await finalize()
+    if (!decisionBeforeFlush) {
+      expect(transcribe).not.toHaveBeenCalled()
+      expect(state).toHaveBeenLastCalledWith('AWAITING_RELEASE')
+      if (canceled) session.reset()
+      else await session.stopCapture()
+    }
+    await session.stopCapture()
     expect(microphoneStop).toHaveBeenCalledOnce()
     expect(state).toHaveBeenLastCalledWith('IDLE')
-    if (action === 'cancel') {
+    if (canceled) {
       expect(transcribe).not.toHaveBeenCalled()
       expect(transcript).not.toHaveBeenCalled()
     } else {
@@ -219,6 +242,7 @@ it.each(['flush', 'cancel'])('releases the microphone before the recorder can %s
     }
   } finally {
     session.dispose()
+    vi.useRealTimers()
   }
 })
 
