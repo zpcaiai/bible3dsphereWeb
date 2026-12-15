@@ -7,6 +7,7 @@ const PLAYBACK_PREPARATION_TIMEOUT_MS = 35000
 const PLAYBACK_COMPLETION_SLACK_MS = 30000
 const MAX_PLAYBACK_COMPLETION_MS = 210000
 const CAPTURE_STARTUP_TIMEOUT_MS = 15000
+const RECORDING_LIMIT_MS = 30000
 const RECORDING_FLUSH_TIMEOUT_MS = 5000
 
 function playbackCompletionTimeoutMs(durationSeconds) {
@@ -184,7 +185,8 @@ export class JdtVoiceSession {
         recorder.ondataavailable = null; recorder.onerror = null; recorder.onstop = null
         if (this.recorder !== recorder || revision !== this.captureRevision || this.disposed) return
         // MediaRecorder also emits stop when the input stream ends by itself.
-        if (this.requestedRecorderStop !== recorder) {
+        const requestedStop = this.requestedRecorderStop
+        if (requestedStop?.recorder !== recorder) {
           handleMicEnd()
           return
         }
@@ -199,28 +201,8 @@ export class JdtVoiceSession {
             : '没有采集到有效录音。'))
           return
         }
-        const controller = new AbortController(); this.transcription = controller
-        this.reportCaptureState('TRANSCRIBING')
-        try {
-          const token = this.getAuthToken?.()
-          const english = this.isEnglish()
-          const result = await this.transcribe(blob, {
-            signal: controller.signal,
-            contentType: blob.type,
-            ...(token ? { token } : {}),
-            ...(english ? { uiLang: 'en' } : {}),
-          })
-          if (controller.signal.aborted || revision !== this.captureRevision || this.disposed) return
-          const text = typeof result?.transcript === 'string' ? result.transcript.trim() : ''
-          if (!text) {
-            throw new Error(english
-              ? 'No clear speech was detected. Try again or continue in text.'
-              : '未识别到清晰语音，请重试或使用文字。')
-          }
-          this.reportCaptureState('IDLE'); this.onTranscript(text)
-        } catch (error) {
-          if (!controller.signal.aborted && revision === this.captureRevision) this.failCapture(error)
-        } finally { if (this.transcription === controller) this.transcription = null }
+        if (requestedStop.upload) await this.transcribeRecording(blob, revision)
+        else this.pendingRecording = { blob, revision }
       }
       this.activity.reset()
       this.micSource = context.createMediaStreamSource(stream)
@@ -255,7 +237,7 @@ export class JdtVoiceSession {
       else startRecorder()
       clearTimeout(this.captureStartupTimer); this.captureStartupTimer = null
       this.micFrame = requestAnimationFrame(analyse)
-      this.captureTimer = setTimeout(() => this.stopCapture(), 30000)
+      this.captureTimer = setTimeout(() => this.finishRecording(autoStop), RECORDING_LIMIT_MS)
     } catch (error) {
       if (revision === this.captureRevision && !this.disposed) { this.failCapture(error); throw error }
       stream?.getTracks().forEach((t) => t.stop())
@@ -271,6 +253,15 @@ export class JdtVoiceSession {
   }
 
   stopCapture() {
+    const recording = this.pendingRecording
+    if (recording) {
+      this.pendingRecording = null
+      return this.transcribeRecording(recording.blob, recording.revision)
+    }
+    this.finishRecording(true)
+  }
+
+  finishRecording(upload) {
     clearTimeout(this.captureTimer)
     if (this.waitingForSpeech) {
       this.cancelCapture()
@@ -278,14 +269,31 @@ export class JdtVoiceSession {
       return
     }
     const recorder = this.recorder
+    const pendingStop = this.requestedRecorderStop
+    if (recorder && pendingStop?.recorder === recorder) {
+      // Release can arrive while the browser is still flushing the final chunk.
+      if (upload && !pendingStop.upload) {
+        pendingStop.upload = true
+        this.reportCaptureState('TRANSCRIBING')
+      }
+      return
+    }
     if (recorder?.state !== 'recording') return
     if (this.stream?.getTracks().some((track) => track.readyState === 'ended')) {
       this.failCapture(this.microphoneEndedError())
       return
     }
-    this.requestedRecorderStop = recorder
-    recorder.stop()
-    if (this.recorder !== recorder) return
+    this.requestedRecorderStop = { recorder, upload }
+    try {
+      recorder.stop()
+    } catch (error) {
+      this.failCapture(error)
+      return
+    }
+    if (this.recorder !== recorder) {
+      if (this.pendingRecording) this.reportCaptureState('AWAITING_RELEASE')
+      return
+    }
     this.releaseMic()
     // The browser emits the final chunk and stop event after stop() returns.
     this.recordingFlushTimer = setTimeout(() => {
@@ -294,7 +302,33 @@ export class JdtVoiceSession {
         ? 'Recording did not finish. Record again or continue in text.'
         : '录音未完成，可以重录或使用文字。'))
     }, RECORDING_FLUSH_TIMEOUT_MS)
+    this.reportCaptureState(upload ? 'TRANSCRIBING' : 'AWAITING_RELEASE')
+  }
+
+  async transcribeRecording(blob, revision) {
+    if (revision !== this.captureRevision || this.disposed) return
+    const controller = new AbortController(); this.transcription = controller
     this.reportCaptureState('TRANSCRIBING')
+    try {
+      const token = this.getAuthToken?.()
+      const english = this.isEnglish()
+      const result = await this.transcribe(blob, {
+        signal: controller.signal,
+        contentType: blob.type,
+        ...(token ? { token } : {}),
+        ...(english ? { uiLang: 'en' } : {}),
+      })
+      if (controller.signal.aborted || revision !== this.captureRevision || this.disposed) return
+      const text = typeof result?.transcript === 'string' ? result.transcript.trim() : ''
+      if (!text) {
+        throw new Error(english
+          ? 'No clear speech was detected. Try again or continue in text.'
+          : '未识别到清晰语音，请重试或使用文字。')
+      }
+      this.reportCaptureState('IDLE'); this.onTranscript(text)
+    } catch (error) {
+      if (!controller.signal.aborted && revision === this.captureRevision) this.failCapture(error)
+    } finally { if (this.transcription === controller) this.transcription = null }
   }
 
   cancelCapture() {
@@ -303,6 +337,7 @@ export class JdtVoiceSession {
     clearTimeout(this.recordingFlushTimer); this.recordingFlushTimer = null
     ++this.captureRevision; this.transcription?.abort(); this.transcription = null
     this.requestedRecorderStop = null
+    this.pendingRecording = null
     const recorder = this.recorder; this.recorder = null
     if (recorder) {
       recorder.ondataavailable = null; recorder.onstop = null; recorder.onerror = null
