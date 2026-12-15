@@ -377,10 +377,12 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const endRef = useRef(null)
   const consentId = useId()
   const privacyId = useId()
+  const draftLimitId = useId()
   const signedIn = Boolean(user?.id || user?.email)
   const guest = allowGuest && !signedIn
   const canChat = signedIn || guest
-  const sendDisabled = !canChat || !consent || configured !== true || busy || captureBusy || !input.trim()
+  const draftOverLimit = input.length > DRAFT_LIMIT
+  const sendDisabled = !canChat || !consent || configured !== true || busy || captureBusy || draftOverLimit || !input.trim()
   const selectedVoiceGender = voiceSelection ? voiceGender : ''
   const voiceGenderOptions = selectedVoiceGender ? { voiceGender: selectedVoiceGender } : {}
   const ordinaryVoiceGender = selectedVoiceGender || voiceSelection?.defaultGender
@@ -556,9 +558,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
       getUiLang: () => langRef.current,
       onTranscript: (text) => setDraft((draft) => {
         const separator = draft.text && !/\s$/u.test(draft.text) ? '\n' : ''
-        const remaining = DRAFT_LIMIT - draft.text.length - separator.length
-        const addition = text.slice(0, Math.max(0, remaining)).replace(/[\uD800-\uDBFF]$/u, '')
-        return addition ? { text: draft.text + separator + addition, recorded: true } : draft
+        return { text: draft.text + separator + text, recorded: true }
       }),
       onInterrupt: () => { stopBubbleTts(); setPlaybackError('') },
       onCaptureError: (caught) => setCaptureError(caught.message),
@@ -1063,6 +1063,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
 
   async function send(retry = null, { readReply = false, resumeRealtime = false } = {}) {
     if (requestRef.current || captureBusy || !canChat || !consent || configured !== true) return
+    if (!retry && draftOverLimit) return
     const text = retry?.text || input.trim()
     if (!text || text.length > DRAFT_LIMIT) return
     const recorded = retry?.recorded ?? draft.recorded
@@ -1353,7 +1354,8 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
                 : '核对回答并朗读时加载人物；该段语音将发送给口型服务。'}</small>}
             </div>
           </div>
-          <textarea aria-label={c.input} aria-describedby={privacyId} maxLength={DRAFT_LIMIT} rows={2} value={input} placeholder={c.placeholder}
+          <textarea aria-label={c.input} aria-describedby={draftOverLimit ? `${privacyId} ${draftLimitId}` : privacyId}
+            aria-invalid={draftOverLimit || undefined} maxLength={DRAFT_LIMIT} rows={2} value={input} placeholder={c.placeholder}
             onChange={(e) => {
               const text = e.target.value
               setDraft((draft) => ({ text, recorded: Boolean(text.trim()) && draft.recorded }))
@@ -1364,6 +1366,9 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
             <button type="submit" disabled={sendDisabled}>{c.send} ↑</button>
           </div>
         </form>
+        {draftOverLimit && <p id={draftLimitId} className="jdt-notice" role="status">{lang === 'en'
+          ? `The draft exceeds ${DRAFT_LIMIT} characters. Shorten it to send.`
+          : `草稿超过 ${DRAFT_LIMIT} 字符，删减后即可发送。`}</p>}
         <div className="jdt-input-help"><span>{c.help}</span><span>{input.length}/{DRAFT_LIMIT}</span></div>
       </div>
     </div>
