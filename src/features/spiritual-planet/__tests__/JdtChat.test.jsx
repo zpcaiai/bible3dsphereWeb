@@ -168,6 +168,40 @@ describe('灵儿 digital-human conversation', () => {
     },
   )
 
+  it.each(['LISTENING', 'TRANSCRIBING'])('keeps the voice draft when switching the local avatar during %s', async (phase) => {
+    const { JdtVoiceSession } = await import('../digital-human/JdtVoiceSession')
+    let session
+    vi.spyOn(JdtVoiceSession.prototype, 'startCapture').mockImplementation(async function () {
+      session = this
+      this.reportCaptureState('LISTENING')
+    })
+    const finish = vi.spyOn(JdtVoiceSession.prototype, 'stopCapture').mockImplementation(function () {
+      this.reportCaptureState('TRANSCRIBING')
+    })
+    const reset = vi.spyOn(JdtVoiceSession.prototype, 'reset')
+    await start({ user: null, allowGuest: true })
+    fireEvent.click(screen.getByRole('button', { name: '同意录音转写' }))
+    const hold = screen.getByRole('button', { name: '按住说话' })
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
+    fireEvent.change(draft, { target: { value: '已有草稿' } })
+    fireEvent.click(hold)
+    if (phase === 'TRANSCRIBING') fireEvent.click(hold)
+
+    fireEvent.click(screen.getByRole('button', { name: '启用 3D 预览' }))
+    expect(screen.getByRole('button', { name: '关闭 3D 预览' }).getAttribute('aria-pressed')).toBe('true')
+    expect(reset).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: '发送 ↑' }).disabled).toBe(true)
+    expect(draft.value).toBe('已有草稿')
+    if (phase === 'LISTENING') fireEvent.click(hold)
+    expect(finish).toHaveBeenCalledOnce()
+    act(() => {
+      session.onTranscript('新转写')
+      session.reportCaptureState('IDLE')
+    })
+    expect(draft.value).toBe('已有草稿\n新转写')
+    expect(turns).toHaveLength(0)
+  })
+
   it.each(['slide during capture', 'release above the button', 'slide before permission completes'])(
     'discards an upward recording gesture and keeps the draft (%s)', async (scenario) => {
       const { JdtVoiceSession } = await import('../digital-human/JdtVoiceSession')
@@ -1038,6 +1072,10 @@ describe('灵儿 digital-human conversation', () => {
     expect(host.closest('.jdt-compose-avatar')).not.toBeNull()
     expect(document.querySelector('iframe')).toBeNull()
     expect(fetchMock.mock.calls.some(([url]) => url.endsWith('/avatar/token'))).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: '启用 3D 预览' }))
+    expect(screen.queryByLabelText('同音频口型播放区域')).toBeNull()
+    expect(screen.getByLabelText(label).checked).toBe(false)
+    fireEvent.click(screen.getByLabelText(label))
     fireEvent.click(screen.getByText('清空会话'))
     expect(screen.getByLabelText(label).checked).toBe(false)
     expect(screen.queryByLabelText('同音频口型播放区域')).toBeNull()
@@ -2290,6 +2328,14 @@ describe('灵儿 digital-human conversation', () => {
     act(() => { activeUtterance.onboundary?.({ charIndex: 2 }) })
     expect(document.querySelector('[data-testid="jdt-rig-mouth"]').dataset.viseme).toBe('ROUNDED')
 
+    const cancelsBeforeAvatarSwitch = cancelSpy.mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: '启用 3D 预览' }))
+    expect(screen.getByRole('button', { name: '⏹ 停止朗读' })).toBeTruthy()
+    expect(speakSpy).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: '关闭 3D 预览' }))
+    expect(cancelSpy).toHaveBeenCalledTimes(cancelsBeforeAvatarSwitch)
+    expect(document.querySelector('.jdt-avatar').dataset.viseme).toBe('ROUNDED')
+
     act(() => { activeUtterance.onboundary?.({ charIndex: 4 }) })
     expect(document.querySelector('[data-testid="jdt-rig-mouth"]').dataset.viseme).toBe('OPEN')
 
@@ -2298,8 +2344,8 @@ describe('灵儿 digital-human conversation', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '⏹ 停止朗读' }))
     expect(cancelSpy).toHaveBeenCalled()
-    expect(avatar.dataset.speaking).toBe('false')
-    expect(avatar.dataset.viseme).toBe('REST')
+    expect(document.querySelector('.jdt-avatar').dataset.speaking).toBe('false')
+    expect(document.querySelector('.jdt-avatar').dataset.viseme).toBe('REST')
 
     fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '信仰话题' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
