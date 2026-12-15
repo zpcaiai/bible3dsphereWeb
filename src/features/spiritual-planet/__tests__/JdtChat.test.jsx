@@ -355,6 +355,75 @@ describe('灵儿 digital-human conversation', () => {
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/agent/meta', '/api/speech/transcribe', '/api/speech/transcribe'])
   })
 
+  it.each(['retry succeeds', 'retry fails', 'expires', 'discard', 'switch to text', 'revoke permission'])(
+    'retains one failed recording briefly for an explicit transcription retry (%s)', async (outcome) => {
+      const { JdtVoiceSession } = await import('../digital-human/JdtVoiceSession')
+      const startCapture = vi.spyOn(JdtVoiceSession.prototype, 'startCapture').mockImplementation(async function () {
+        this.reportCaptureState('LISTENING')
+      })
+      const stopCapture = vi.spyOn(JdtVoiceSession.prototype, 'stopCapture').mockImplementation(function () {
+        return this.transcribeRecording(new Blob(['recorded clip'], { type: 'audio/webm' }), this.captureRevision)
+      })
+      await start({ user: null, allowGuest: true })
+      vi.useFakeTimers()
+      try {
+        const drafts = []
+        const result = (data, status) => ({
+          ok: status === 200, status, headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => data,
+        })
+        const requests = vi.fn()
+          .mockResolvedValueOnce(result({ detail: '转写服务暂时异常' }, 502))
+          .mockResolvedValueOnce(outcome === 'retry succeeds'
+            ? result({ transcript: '重试后识别到的内容' }, 200)
+            : result({ detail: '再次转写失败' }, 502))
+        fetchMock.mockImplementation((url, init) => {
+          if (!url.endsWith('/speech/transcribe')) return json(answer())
+          drafts.push(init.body.get('file').size)
+          return requests()
+        })
+        fireEvent.click(screen.getByRole('button', { name: '同意录音转写' }))
+        const hold = screen.getByRole('button', { name: '按住说话' })
+        const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
+        fireEvent.change(draft, { target: { value: '保留原草稿' } })
+        fireEvent.click(hold)
+        await act(async () => { fireEvent.click(hold) })
+        expect(requests).toHaveBeenCalledOnce()
+        const retry = screen.getByRole('button', { name: '重试转写' })
+        if (outcome.startsWith('retry')) {
+          await act(async () => { fireEvent.click(retry) })
+          expect(requests).toHaveBeenCalledTimes(2)
+          expect(drafts).toEqual([13, 13])
+          expect(document.activeElement).toBe(draft)
+        } else {
+          if (outcome === 'expires') {
+            await act(async () => vi.advanceTimersByTimeAsync(29999))
+            expect(screen.queryByRole('button', { name: '重试转写' })).toBe(retry)
+            await act(async () => vi.advanceTimersByTimeAsync(1))
+          } else if (outcome === 'discard') {
+            fireEvent.click(screen.getByRole('button', { name: '丢弃录音' }))
+          } else if (outcome === 'switch to text') {
+            fireEvent.click(screen.getByRole('button', { name: '切换文字' }))
+            fireEvent.click(screen.getByRole('button', { name: '切换语音' }))
+          } else {
+            fireEvent.click(screen.getByRole('button', { name: '开启语音设置' }))
+            const permission = screen.getByLabelText('同意麦克风录音并上传转写，识别后核对文字再发送。')
+            fireEvent.click(permission)
+            fireEvent.click(permission)
+          }
+          expect(requests).toHaveBeenCalledOnce()
+        }
+        expect(screen.queryByRole('button', { name: '重试转写' })).toBeNull()
+        expect(startCapture).toHaveBeenCalledOnce()
+        expect(stopCapture).toHaveBeenCalledOnce()
+        expect(draft.value).toBe(outcome === 'retry succeeds' ? '保留原草稿\n重试后识别到的内容' : '保留原草稿')
+        expect(fetchMock.mock.calls.some(([url]) => url.endsWith('/chat'))).toBe(false)
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
   it('protects the first draft before filling an empty composer with a suggested question', async () => {
     await start({ user: null, allowGuest: true })
     const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })

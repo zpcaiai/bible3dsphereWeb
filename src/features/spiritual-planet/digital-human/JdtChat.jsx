@@ -318,6 +318,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const [attempt, setAttempt] = useState(0)
   const [chatError, setChatError] = useState('')
   const [captureError, setCaptureError] = useState('')
+  const [transcriptionRetryAvailable, setTranscriptionRetryAvailable] = useState(false)
   const [playbackError, setPlaybackError] = useState('')
   const [failedTurn, setFailedTurn] = useState(null)
   const [features, setFeatures] = useState(false)
@@ -568,6 +569,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
       }),
       onInterrupt: () => { stopBubbleTts(); setPlaybackError('') },
       onCaptureError: (caught) => setCaptureError(caught.message),
+      onTranscriptionRetryAvailable: setTranscriptionRetryAvailable,
       onError: (caught) => setPlaybackError(caught.message),
       onMouth: (energy) => {
         mouth.current = energy
@@ -656,6 +658,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   function discardCapture({ announce = true, restoreFocus = false } = {}) {
     heldRecording.current = null
     voice.current?.cancelCapture()
+    setCaptureError('')
     setCaptureState('IDLE')
     if (announce) setCanceledCapture(isTranscribing ? 'transcription' : 'recording')
     if (restoreFocus) holdButton.current?.focus()
@@ -670,8 +673,18 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   }
 
   function toggleVoiceComposer() {
-    if (voiceComposer) stopBubbleTts()
+    if (voiceComposer) {
+      stopBubbleTts()
+      voice.current?.clearTranscriptionRetry()
+    }
     setVoiceComposer(!voiceComposer)
+  }
+
+  function retryVoiceTranscription() {
+    if (!voice.current?.retryTranscription()) return
+    setCaptureError('')
+    setCanceledCapture(null)
+    draftField.current?.focus()
   }
 
   function replaceDraft(text) {
@@ -1273,7 +1286,21 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
           {voiceState === 'WAITING_FOR_TOUCH' && <p role="status">{lang === 'en' ? 'Tap the avatar to allow audio playback, or cancel.' : '请轻点人物播放声音，或取消本次朗读。'}</p>}
           <span role="status">{({ IDLE:lang === 'en' ? 'Voice idle' : '语音空闲', MIC_REQUESTED:lang === 'en' ? 'Requesting microphone' : '正在申请麦克风', LISTENING:lang === 'en' ? 'Listening; sustained speech interrupts playback' : '正在录音；持续说话可打断朗读', WAITING_FOR_SPEECH:waitingForSpeechLabel, AWAITING_RELEASE:releaseRecordingLabel, TRANSCRIBING:lang === 'en' ? 'Transcribing' : '正在转写', PREPARING_AUDIO:lang === 'en' ? 'Preparing audio' : '正在生成语音', SPEAKING:lang === 'en' ? 'Speaking' : '正在朗读', ERROR:lang === 'en' ? 'Voice unavailable; use text' : '语音未完成，可使用文字' })[displayedVoiceState]}</span>
         </div>}
-        {captureError && <div className="jdt-notice" role="alert">{captureError}</div>}
+        {captureError && <div className="jdt-notice">
+          <span role="alert">{captureError}</span>
+          {transcriptionRetryAvailable && consent && audioConsent && !pageHidden && <>
+            <p>{lang === 'en'
+              ? 'This page keeps the clip for 30 seconds. Retrying uploads it once more.'
+              : '录音在当前页面保留 30 秒，重试会再次上传。'}</p>
+            <button type="button" onClick={retryVoiceTranscription} disabled={busy || captureBusy}>
+              {lang === 'en' ? 'Retry transcription' : '重试转写'}
+            </button>
+            <button type="button" onClick={() => {
+              discardCapture()
+              draftField.current?.focus()
+            }}>{lang === 'en' ? 'Discard recording' : '丢弃录音'}</button>
+          </>}
+        </div>}
         <form className="jdt-compose-form" onSubmit={(e) => { e.preventDefault(); void send() }} onKeyDown={handleComposeKeyDown}>
           {canChat && <div className="jdt-compose-toolbar">
             {quickVoiceActive && <button
