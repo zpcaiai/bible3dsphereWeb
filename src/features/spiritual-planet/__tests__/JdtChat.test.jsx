@@ -910,8 +910,8 @@ describe('灵儿 digital-human conversation', () => {
   it.each([
     ['in-flight edits', '手写草稿', '手写草稿加上补充', '新的语音内容', '手写草稿加上补充\n新的语音内容'],
     ['existing newline', '手写草稿\n', '手写草稿\n', '新的语音内容', '手写草稿\n新的语音内容'],
-    ['character limit', '原'.repeat(3996), '原'.repeat(3996), '补充😊', '原'.repeat(3996) + '\n补充'],
-    ['no room for a transcript', '原'.repeat(3998), '原'.repeat(3998), '😊', '原'.repeat(3998)],
+    ['character limit', '原'.repeat(3996), '原'.repeat(3996), '补充😊', '原'.repeat(3996) + '\n补充😊'],
+    ['no room for a transcript', '原'.repeat(3998), '原'.repeat(3998), '😊', '原'.repeat(3998) + '\n😊'],
   ])('preserves the draft on recording retry with %s', async (_case, original, latest, transcript, expected) => {
     const microphoneStop = vi.fn()
     class AudioContext {
@@ -943,9 +943,13 @@ describe('灵儿 digital-human conversation', () => {
       .mockResolvedValueOnce(speechResponse({ detail: '语音转写暂时失败' }, 502))
     let resolveRetry
     upload.mockImplementationOnce(() => new Promise(resolve => { resolveRetry = resolve }))
-    fetchMock.mockImplementation(async (url) => {
+    fetchMock.mockImplementation(async (url, init = {}) => {
       if (url.endsWith('/speech/transcribe')) return upload()
       if (url.endsWith('/memory')) return json({ enabled: false, items: [] })
+      if (url.endsWith('/agent/chat')) {
+        turns.push(JSON.parse(init.body))
+        return json(answer())
+      }
       return json({})
     })
     fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
@@ -970,6 +974,27 @@ describe('灵儿 digital-human conversation', () => {
     expect(field.value).toBe(expected)
     expect(microphoneStop).toHaveBeenCalledTimes(2)
     expect(fetchMock.mock.calls.some(([url]) => url.endsWith('/agent/chat'))).toBe(false)
+    const sendButton = screen.getByRole('button', { name: '发送 ↑' })
+    if (expected.length <= 4000) {
+      expect(sendButton.disabled).toBe(false)
+      expect(field.getAttribute('aria-invalid')).toBeNull()
+      return
+    }
+    expect(field.getAttribute('aria-invalid')).toBe('true')
+    expect(screen.getByText('草稿超过 4000 字符，删减后即可发送。').getAttribute('role')).toBe('status')
+    expect(sendButton.disabled).toBe(true)
+    fireEvent.keyDown(field, { key: 'Enter' })
+    fireEvent.submit(field.closest('form'))
+    expect(turns).toHaveLength(0)
+    const shortened = expected.slice(expected.length - 4000)
+    fireEvent.change(field, { target: { value: shortened } })
+    expect(sendButton.disabled).toBe(false)
+    expect(field.getAttribute('aria-invalid')).toBeNull()
+    expect(screen.queryByText('草稿超过 4000 字符，删减后即可发送。')).toBeNull()
+    fireEvent.click(sendButton)
+    await screen.findByText('一周可以分三次，每次学习一小时。')
+    expect(turns).toHaveLength(1)
+    expect(turns[0].messages.at(-1).content).toBe(shortened)
   })
 
   it.each(['original', 'normalized', 'invalid-original'])('uses the exact %s provider timestamp contract for visible playback cues', async (mode) => {
