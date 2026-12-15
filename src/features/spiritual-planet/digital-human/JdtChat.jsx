@@ -311,6 +311,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const draftField = useRef(null)
   const [consent, setConsent] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [awaitingAutomaticRead, setAwaitingAutomaticRead] = useState(false)
   const [configured, setConfigured] = useState(null)
   const [metaError, setMetaError] = useState(false)
   const [voiceSelection, setVoiceSelection] = useState(null)
@@ -425,6 +426,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
 
   const stopBubbleTts = useCallback(({ cancelSynth = true } = {}) => {
     bubbleGenRef.current += 1
+    setAwaitingAutomaticRead(false)
     const active = bubbleTtsRef.current
     bubbleTtsRef.current = null
     cleanupBubbleSession(active, { cancelSynth })
@@ -597,6 +599,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     cancelRealtimeResume()
     if (duplexTurn) stopBubbleTts()
     if (requestRef.current) requestRef.current.readReply = false
+    setAwaitingAutomaticRead(false)
     voice.current?.reset()
     setCaptureError('')
     setVoiceRevision((value) => value + 1)
@@ -702,6 +705,12 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     setFailedTurn(null)
     setChatError('')
     draftField.current?.focus()
+  }
+
+  function skipAutomaticRead() {
+    if (requestRef.current) requestRef.current.readReply = false
+    setAwaitingAutomaticRead(false)
+    draftField.current?.focus({ preventScroll: true })
   }
 
   function initiateInputRelease() {
@@ -1120,6 +1129,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     const timer = setTimeout(() => { timedOut = true; controller.abort() }, 35000)
     const request = { controller, timer, retry: { text, history, recorded }, readReply: readReply || readQuickReply, playbackGeneration: bubbleGenRef.current }
     requestRef.current = request
+    setAwaitingAutomaticRead(readQuickReply)
     if (!retry) replaceDraft('')
     setMessages(visible); setBusy(true); setChatError(''); setFailedTurn(null)
     const turnOptions = options.current || {}
@@ -1178,6 +1188,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
       clearTimeout(timer)
       if (requestRef.current === request) {
         requestRef.current = null
+        setAwaitingAutomaticRead(false)
         setBusy(false)
         if (!bubbleTtsRef.current?.duplexTrack) setDuplexTurn(false)
       }
@@ -1253,6 +1264,9 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
         {busy && <div className="jdt-thinking">
           <p>{c.thinking}</p>
           <button type="button" className="jdt-quiet" onClick={() => interruptTurn({ retryable: true })}>{c.stop}</button>
+          {awaitingAutomaticRead && <button type="button" className="jdt-quiet" onClick={skipAutomaticRead}>
+            {lang === 'en' ? 'Text only for this reply' : '本次仅显示文字'}
+          </button>}
         </div>}
         <div ref={endRef} />
       </div>

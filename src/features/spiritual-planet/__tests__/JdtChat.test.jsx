@@ -125,6 +125,69 @@ describe('灵儿 digital-human conversation', () => {
     },
   )
 
+  it.each(['one reply only', 'switch voice mode'])('can skip pending automatic speech (%s)', async (action) => {
+    const { JdtVoiceSession } = await import('../digital-human/JdtVoiceSession')
+    vi.spyOn(JdtVoiceSession.prototype, 'startCapture').mockImplementation(async function () {
+      this.reportCaptureState('LISTENING')
+    })
+    vi.spyOn(JdtVoiceSession.prototype, 'stopCapture').mockImplementation(function () {
+      this.reportCaptureState('IDLE')
+      this.onTranscript('讲讲春天的风')
+    })
+    const play = vi.fn(async () => {})
+    vi.stubGlobal('Audio', class { play = play; pause() {} })
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL() { return 'blob:skip-one-reply' }
+      static revokeObjectURL() {}
+    })
+    const tts = vi.fn(async () => ({ ok: true, blob: async () => new Blob(['audio']) }))
+    let completeReply, firstSignal
+    fetchMock.mockImplementation((url, init) => {
+      if (url.endsWith('/meta')) return json({ jdtConfigured: true })
+      if (url.endsWith('/tts')) return tts(JSON.parse(init.body))
+      turns.push(JSON.parse(init.body))
+      if (turns.length === 2) return json(answer('第二条语音回复。'))
+      firstSignal = init.signal
+      return new Promise(resolve => { completeReply = resolve })
+    })
+    await start({ user: null, allowGuest: true })
+    fireEvent.click(screen.getByRole('button', { name: '同意录音转写' }))
+    const draft = screen.getByRole('textbox', { name: '发给灵儿的消息' })
+    const recordAndSend = () => {
+      const hold = screen.getByRole('button', { name: '按住说话' })
+      fireEvent.click(hold)
+      fireEvent.click(hold)
+      fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    }
+    recordAndSend()
+    expect(turns).toHaveLength(1)
+    fireEvent.change(draft, { target: { value: '下一个草稿' } })
+    const skip = screen.getByRole('button', { name: '本次仅显示文字' })
+    if (action === 'one reply only') {
+      fireEvent.click(skip)
+      expect(document.activeElement).toBe(draft)
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: '切换文字' }))
+      fireEvent.click(screen.getByRole('button', { name: '切换语音' }))
+    }
+    expect(screen.queryByRole('button', { name: '本次仅显示文字' })).toBeNull()
+    expect(firstSignal.aborted).toBe(false)
+    await act(async () => completeReply(await json(answer('第一条只显示文字。'))))
+    expect(draft.value).toBe('下一个草稿')
+    expect(tts).not.toHaveBeenCalled()
+
+    const firstReply = screen.getByText('第一条只显示文字。').closest('article')
+    fireEvent.click(firstReply.querySelector('.jdt-bubble-tts'))
+    await waitFor(() => expect(play).toHaveBeenCalledOnce())
+    expect(tts.mock.calls[0][0].text).toBe('第一条只显示文字。')
+    fireEvent.change(draft, { target: { value: '' } })
+    recordAndSend()
+    await screen.findByText('第二条语音回复。')
+    await waitFor(() => expect(play).toHaveBeenCalledTimes(2))
+    expect(tts.mock.calls[1][0].text).toBe('第二条语音回复。')
+    expect(turns).toHaveLength(2)
+  })
+
   it('shows voice by default with a pinned photo and separate send row, and preserves text when switching', async () => {
     await start()
     const photo = screen.getByRole('img', { name: '灵儿头像' })
