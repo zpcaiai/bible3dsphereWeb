@@ -308,6 +308,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const [messages, setMessages] = useState([])
   const [draft, setDraft] = useState({ text: '', recorded: false })
   const input = draft.text
+  const draftField = useRef(null)
   const [consent, setConsent] = useState(false)
   const [busy, setBusy] = useState(false)
   const [configured, setConfigured] = useState(null)
@@ -383,6 +384,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const guest = allowGuest && !signedIn
   const canChat = signedIn || guest
   const draftOverLimit = input.length > DRAFT_LIMIT
+  const suggestionsDisabled = captureBusy || Boolean(input.trim())
   const sendDisabled = !canChat || !consent || configured !== true || busy || captureBusy || draftOverLimit || !input.trim()
   const selectedVoiceGender = voiceSelection ? voiceGender : ''
   const voiceGenderOptions = selectedVoiceGender ? { voiceGender: selectedVoiceGender } : {}
@@ -1185,7 +1187,16 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
         <p>{playbackCue.timing.characters.slice(Math.max(0, playbackCue.index - 10), playbackCue.index).join('')}<mark>{playbackCue.character}</mark>{playbackCue.timing.characters.slice(playbackCue.index + 1, playbackCue.index + 11).join('')}</p>
       </div>}
       <div className="jdt-messages" role="log" aria-label={c.history} aria-live="polite" aria-relevant="additions">
-        {!messages.length && <div className="jdt-welcome"><span aria-hidden="true">✦</span><h3>{c.greeting}</h3><p>{c.intro}</p><div className="jdt-suggestions">{c.suggestions.map((text) => <button type="button" key={text} onClick={() => replaceDraft(text)}>{text} ↗</button>)}</div></div>}
+        {!messages.length && <div className="jdt-welcome">
+          <span aria-hidden="true">✦</span><h3>{c.greeting}</h3><p>{c.intro}</p>
+          <div className="jdt-suggestions">
+            {c.suggestions.map((text) => <button type="button" key={text} disabled={suggestionsDisabled}
+              onClick={() => {
+                replaceDraft(text)
+                draftField.current?.focus()
+              }}>{text} ↗</button>)}
+          </div>
+        </div>}
         {messages.map((m, index) => {
           const reviewBlocked = requiresIndependentSpeechReview(m)
           const readingThis = bubbleReadingIndex === index
@@ -1362,7 +1373,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
                 : '核对回答并朗读时加载人物；该段语音将发送给口型服务。'}</small>}
             </div>
           </div>
-          <textarea aria-label={c.input} aria-describedby={draftOverLimit ? `${privacyId} ${draftLimitId}` : privacyId}
+          <textarea ref={draftField} aria-label={c.input} aria-describedby={draftOverLimit ? `${privacyId} ${draftLimitId}` : privacyId}
             aria-invalid={draftOverLimit || undefined} maxLength={DRAFT_LIMIT} rows={2} value={input} placeholder={c.placeholder}
             onChange={(e) => {
               const text = e.target.value
