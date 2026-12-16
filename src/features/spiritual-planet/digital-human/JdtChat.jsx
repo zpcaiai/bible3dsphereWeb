@@ -4,6 +4,7 @@ import { getToken } from '../../../auth'
 import { useLang } from '../../../i18n/LanguageContext'
 import { stopAllAudio } from '../../../useGlobalAudio'
 import { pickVoiceFor } from '../../../voice'
+import { createMediaElementDriver } from './HeadAudioViseme'
 import { JdtVoiceSession, rms, SpeechActivity } from './JdtVoiceSession'
 import { classifyCueViseme } from './JdtAvatarGeometry'
 import JdtCapabilitiesPanel from './JdtCapabilitiesPanel'
@@ -788,6 +789,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     const gen = ++bubbleGenRef.current
     const controller = new AbortController()
     const loop = createPreviewAnimationLoop(spokenText, {
+      createAudioDriver: createMediaElementDriver,
       onAnimationFrame: (frame) => {
         if (bubbleGenRef.current !== gen) return
         updateAvatarExpression(frame)

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { createHeadAudioDriver, visemeValuesToFrame } from '../digital-human/HeadAudioViseme'
+import { createHeadAudioDriver, createMediaElementDriver, resetMediaElementDriverForTests, visemeValuesToFrame } from '../digital-human/HeadAudioViseme'
 import { JdtVoiceSession } from '../digital-human/JdtVoiceSession'
-import { VISEME_SHAPES } from '../digital-human/LocalPortraitVisemeAdapter'
+import { NEUTRAL_ANIMATION_FRAME, VISEME_SHAPES, createPreviewAnimationLoop } from '../digital-human/LocalPortraitVisemeAdapter'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
@@ -70,4 +70,58 @@ it('falls back to RMS mouth movement when the driver cannot load', async () => {
   expect(onVisemeFrame).not.toHaveBeenCalled()
   expect(onMouth).toHaveBeenCalledWith(0)
   session.interrupt()
+})
+
+function fakeContext(state = 'running') {
+  const source = { connect: vi.fn(), disconnect: vi.fn() }
+  return { state, destination: { id: 'dest' }, resume: vi.fn(async () => {}), createMediaElementSource: vi.fn(() => source), source }
+}
+
+it('routes media through the context only when running and the driver loaded', async () => {
+  resetMediaElementDriverForTests()
+  const suspended = fakeContext('suspended')
+  const audio = {}
+  expect(await createMediaElementDriver(audio, { createContext: () => suspended, createDriver: vi.fn() })).toBeNull()
+  expect(suspended.createMediaElementSource).not.toHaveBeenCalled()
+
+  resetMediaElementDriverForTests()
+  const ok = fakeContext()
+  expect(await createMediaElementDriver(audio, { createContext: () => ok, createDriver: async () => { throw new Error('x') } })).toBeNull()
+  expect(ok.createMediaElementSource).not.toHaveBeenCalled() // audio stays on its normal output
+
+  resetMediaElementDriverForTests()
+  const ctx = fakeContext()
+  const inner = { node: { id: 'n' }, tick: vi.fn(() => ({ viseme: 'OPEN' })), reset: vi.fn() }
+  const driver = await createMediaElementDriver(audio, { createContext: () => ctx, createDriver: async () => inner })
+  expect(ctx.source.connect).toHaveBeenCalledWith(ctx.destination)
+  expect(ctx.source.connect).toHaveBeenCalledWith(inner.node)
+  expect(driver.tick(20)).toEqual({ viseme: 'OPEN' })
+  driver.dispose()
+  expect(ctx.source.disconnect).toHaveBeenCalledWith(inner.node)
+  resetMediaElementDriverForTests()
+})
+
+it('preview loop uses the audio driver while media plays and falls back to the text timeline', async () => {
+  vi.useFakeTimers()
+  try {
+    const frames = []
+    const media = { currentTime: 0.1, duration: 2, paused: false, ended: false, seeking: false, readyState: 4 }
+    const driver = { tick: vi.fn(() => ({ ...NEUTRAL_ANIMATION_FRAME, viseme: VISEME_SHAPES.OPEN, speaking: true })), dispose: vi.fn(), reset: vi.fn() }
+    const loop = createPreviewAnimationLoop('', { onAnimationFrame: (f) => frames.push(f), createAudioDriver: async () => driver })
+    loop.start({ mediaElement: media })
+    await vi.advanceTimersByTimeAsync(10)
+    media.currentTime = 0.2
+    await vi.advanceTimersByTimeAsync(60)
+    expect(driver.tick).toHaveBeenCalled()
+    expect(frames.at(-1)).toMatchObject({ viseme: VISEME_SHAPES.OPEN, speaking: true })
+    loop.stop()
+    expect(driver.dispose).toHaveBeenCalled()
+
+    const plain = []
+    const failing = createPreviewAnimationLoop('你好', { onAnimationFrame: (f) => plain.push(f), createAudioDriver: async () => { throw new Error('no worklet') } })
+    failing.start({ mediaElement: { ...media, currentTime: 0.3 } })
+    await vi.advanceTimersByTimeAsync(120)
+    expect(plain.length).toBeGreaterThan(0)
+    failing.stop()
+  } finally { vi.useRealTimers() }
 })

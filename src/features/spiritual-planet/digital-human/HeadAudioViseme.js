@@ -52,8 +52,8 @@ const BASE = '/vendor/headaudio/'
  * { node, tick(dtMs) -> frame, reset(), dispose() }. Rejects when the worklet cannot load,
  * so callers can fall back to RMS mouth movement.
  */
-export async function createHeadAudioDriver(context, { base = BASE, importModule = (url) => import(/* @vite-ignore */ url) } = {}) {
-  const { HeadAudio } = await importModule(`${base}headaudio.min.mjs`)
+export async function createHeadAudioDriver(context, { base = BASE, importModule = () => import('../../../vendor/headaudio/headaudio.min.mjs') } = {}) {
+  const { HeadAudio } = await importModule()
   await context.audioWorklet.addModule(`${base}headworklet.min.mjs`)
   const node = new HeadAudio(context, {
     visemeMinMs: 90,
@@ -72,3 +72,34 @@ export async function createHeadAudioDriver(context, { base = BASE, importModule
     dispose() { try { node.disconnect() } catch { /* already disconnected */ } },
   }
 }
+
+let sharedContext = null
+let sharedDriver = null
+
+/**
+ * Audio-driven visemes for an <audio> element (ordinary TTS playback). The element is routed
+ * through a shared AudioContext only after the driver loaded and the context is running, so a
+ * failure can never silence the reply. Resolves to null when unavailable.
+ */
+export async function createMediaElementDriver(mediaElement, { createContext = null, createDriver = createHeadAudioDriver } = {}) {
+  const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext
+  if (!mediaElement || (!createContext && !Ctor)) return null
+  if (!sharedContext || sharedContext.state === 'closed') { sharedContext = createContext ? createContext() : new Ctor(); sharedDriver = null }
+  const context = sharedContext
+  await context.resume()
+  if (context.state !== 'running') return null
+  if (!sharedDriver) sharedDriver = createDriver(context)
+  let driver
+  try { driver = await sharedDriver } catch { sharedDriver = null; return null }
+  const source = context.createMediaElementSource(mediaElement)
+  source.connect(context.destination)
+  source.connect(driver.node)
+  return {
+    tick: (dtMs) => driver.tick(dtMs),
+    reset: () => driver.reset(),
+    dispose: () => { try { source.disconnect(driver.node) } catch { /* gone */ } },
+  }
+}
+
+/** Test hook: forget the shared AudioContext and driver. */
+export function resetMediaElementDriverForTests() { sharedContext = null; sharedDriver = null }
