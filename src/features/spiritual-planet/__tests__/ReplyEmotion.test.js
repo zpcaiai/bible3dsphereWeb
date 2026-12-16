@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { REPLY_EMOTIONS, classifyReplyEmotion, emotionPose } from '../digital-human/ReplyEmotion'
+import { REPLY_EMOTIONS, classifyReplyEmotion, emotionPose, replyEmotionFor } from '../digital-human/ReplyEmotion'
 
 it('classifies English and Chinese replies into presentation cues only', () => {
   expect(classifyReplyEmotion('Hello! I am so glad you came.')).toBe(REPLY_EMOTIONS.WARM)
@@ -27,4 +27,11 @@ it('keeps every pose within small bounds and neutral for unknown cues', () => {
     expect(pose.nodGain).toBeGreaterThan(0.5)
   }
   expect(emotionPose('bogus')).toEqual({ browLift: 0, headTilt: 0, nodGain: 1 })
+})
+
+it('keeps replies that need independent review neutral, whatever the words say', () => {
+  expect(replyEmotionFor('I am so glad you came.')).toBe(REPLY_EMOTIONS.WARM)
+  expect(replyEmotionFor('I am so glad you came.', { requiresReview: false })).toBe(REPLY_EMOTIONS.WARM)
+  expect(replyEmotionFor('I am so glad you came.', { requiresReview: true })).toBe(REPLY_EMOTIONS.NONE)
+  expect(replyEmotionFor('我很抱歉，你很辛苦。', { requiresReview: true })).toBe(REPLY_EMOTIONS.NONE)
 })

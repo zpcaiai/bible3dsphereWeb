@@ -59,8 +59,9 @@ The avatar is presentation only. It does not generate, alter or select what Ling
 
 Questions: (a) Are these cues appropriate for a faith-adjacent conversation (e.g. a `sad` face on words like "lonely" or "难过")? (b) Is a hand gesture such as
 `think` acceptable, and should any gesture be excluded (the motion-engine catalog also contains e.g. `namaste`, `thumbs_up`, `vulcan_salute`; only the five above are
-wired, and `expressiveAvatarDriver.test.js` checks every wired name exists in the catalog)? (c) Any reply category that must **never** be animated expressively (crisis/safety replies, S2/S3 content)?
-**Open gap to resolve before go-live:** the cue table does not currently check the safety state of a reply; if safety replies must be neutral, that is a code change (small) that the author must make.
+wired, and `expressiveAvatarDriver.test.js` checks every wired name exists in the catalog)? (c) Safety: replies that need independent review (a non-draft state, `speechCandidate.reviewState = INDEPENDENT_REVIEW_REQUIRED`, or text matching the existing sensitive-speech
+pattern) are not auto-read, and their expressive cue is forced to NONE (neutral face, no gesture) in both playback paths (`replyEmotionFor`, tested). Confirm that this definition of
+"sensitive" is the one you want, and name any further category that must stay neutral.
 (d) The existing disclosure ("AI digital human", "AI draft - verify before use") stays on screen; confirm sufficient. (e) The generic character looks like an adult; confirm it is acceptable for
 guest users of any age.
 
