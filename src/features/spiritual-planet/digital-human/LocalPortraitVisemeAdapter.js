@@ -382,9 +382,12 @@ export function createPreviewAnimationLoop(
       const { currentTime, duration, paused, ended, seeking, readyState } = media
       const advanced = currentTime !== previousMediaTime
       previousMediaTime = currentTime
-      if (!advanced || paused || ended || seeking || readyState < 3
+      const unplayable = paused || ended || seeking
         || !Number.isFinite(currentTime) || !Number.isFinite(duration) || duration <= 0
-        || currentTime >= duration || (!driver && !timelineDurationMs)) {
+        || currentTime >= duration
+      // The text timeline needs a steadily advancing clock. The audio-driven path reads the real
+      // signal, so a stalled or slow media clock (busy main thread) must not zero its visemes.
+      if (driver ? unplayable : (!advanced || unplayable || readyState < 3 || !timelineDurationMs)) {
         if (driver) driver.reset?.()
         onAnimationFrame({ ...NEUTRAL_ANIMATION_FRAME })
         return
