@@ -172,3 +172,25 @@ it('warms the driver once, retries after a failure and never throws', async () =
   expect(driver).not.toBeNull() // reuses the warmed context and driver
   resetMediaElementDriverForTests()
 })
+
+it('keeps audio-driven visemes flowing when the media clock stalls, but rests when paused or ended', async () => {
+  vi.useFakeTimers()
+  try {
+    const frames = []
+    const media = { currentTime: 0.5, duration: 5, paused: false, ended: false, seeking: false, readyState: 2 }
+    const driver = { tick: vi.fn(() => ({ ...NEUTRAL_ANIMATION_FRAME, viseme: VISEME_SHAPES.OPEN, jawOpen: 0.6, speaking: true })), dispose: vi.fn(), reset: vi.fn() }
+    const loop = createPreviewAnimationLoop('', { onAnimationFrame: (f) => frames.push(f), createAudioDriver: async () => driver })
+    loop.start({ mediaElement: media })
+    await vi.advanceTimersByTimeAsync(10)
+    await vi.advanceTimersByTimeAsync(300) // currentTime never changes, readyState < 3
+    expect(driver.tick.mock.calls.length).toBeGreaterThan(3)
+    expect(frames.at(-1)).toMatchObject({ viseme: VISEME_SHAPES.OPEN, speaking: true })
+    expect(driver.reset).not.toHaveBeenCalled()
+
+    media.paused = true
+    await vi.advanceTimersByTimeAsync(100)
+    expect(frames.at(-1)).toMatchObject({ viseme: VISEME_SHAPES.REST, speaking: false })
+    expect(driver.reset).toHaveBeenCalled()
+    loop.stop()
+  } finally { vi.useRealTimers() }
+})
