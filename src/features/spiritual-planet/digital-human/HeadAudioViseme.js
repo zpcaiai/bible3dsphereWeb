@@ -86,6 +86,22 @@ let sharedDriver = null
  * through a shared AudioContext only after the driver loaded and the context is running, so a
  * failure can never silence the reply. Resolves to null when unavailable.
  */
+/**
+ * Start loading the worklet and model while the reply audio is still being fetched, so the first
+ * reply is not left on the text timeline. Safe to call repeatedly; never throws.
+ */
+export function warmHeadAudio({ createContext = null, createDriver = createHeadAudioDriver } = {}) {
+  try {
+    const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext
+    if (!createContext && !Ctor) return
+    if (!sharedContext || sharedContext.state === 'closed') { sharedContext = createContext ? createContext() : new Ctor(); sharedDriver = null }
+    if (!sharedDriver) {
+      sharedDriver = createDriver(sharedContext)
+      sharedDriver.catch(() => { sharedDriver = null }) // a failed warm-up must not poison the next attempt
+    }
+  } catch { /* warm-up is optional */ }
+}
+
 export async function createMediaElementDriver(mediaElement, { createContext = null, createDriver = createHeadAudioDriver } = {}) {
   const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext
   if (!mediaElement || (!createContext && !Ctor)) return null

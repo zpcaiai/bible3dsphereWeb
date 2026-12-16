@@ -4,7 +4,7 @@ import { getToken } from '../../../auth'
 import { useLang } from '../../../i18n/LanguageContext'
 import { stopAllAudio } from '../../../useGlobalAudio'
 import { pickVoiceFor } from '../../../voice'
-import { createMediaElementDriver } from './HeadAudioViseme'
+import { createMediaElementDriver, warmHeadAudio } from './HeadAudioViseme'
 import { classifyReplyEmotion } from './ReplyEmotion'
 import { JdtVoiceSession, rms, SpeechActivity } from './JdtVoiceSession'
 import { classifyCueViseme } from './JdtAvatarGeometry'
@@ -791,6 +791,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
 
     const gen = ++bubbleGenRef.current
     emotionRef.current = classifyReplyEmotion(spokenText)
+    warmHeadAudio()
     const controller = new AbortController()
     const loop = createPreviewAnimationLoop(spokenText, {
       createAudioDriver: createMediaElementDriver,

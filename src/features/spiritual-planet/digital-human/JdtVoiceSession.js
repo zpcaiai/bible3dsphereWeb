@@ -415,6 +415,7 @@ export class JdtVoiceSession {
     }, PLAYBACK_PREPARATION_TIMEOUT_MS)
     try {
       const context = this.context(); await context.resume()
+      void this.visemeDriver(context) // warm up while the audio downloads
       if (controller.signal.aborted || revision !== this.playRevision || this.disposed) return
       const loaded = await loadAudio(controller.signal)
       if (controller.signal.aborted || revision !== this.playRevision || this.disposed) return
