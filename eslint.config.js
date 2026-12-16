@@ -11,7 +11,7 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 export default [
   {
     ignores: [
-      'dist', 'node_modules', 'public', 'coverage',
+      'dist', 'node_modules', 'public', 'coverage', 'labs', 'src/vendor',
       'src/mirrorData.js', 'src/i18n/auto-en.js', 'src/i18n/translations.js',
       '**/*.timestamp-*.mjs',
     ],

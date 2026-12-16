@@ -1,4 +1,5 @@
 import { transcribeAudioBlob } from '../../../api'
+import { createHeadAudioDriver } from './HeadAudioViseme'
 import { getToken } from '../../../auth'
 import { getRuntimeLang } from '../../../i18n/runtime'
 import { cueAt, validateSpeechTiming } from './JdtSpeechTiming'
@@ -42,9 +43,10 @@ export class SpeechActivity {
 export class JdtVoiceSession {
   constructor({ onState = () => {}, onCaptureState = null, onTranscript = () => {}, onInterrupt = () => {},
     onError = () => {}, onCaptureError = onError, onMouth = () => {}, onCue = () => {},
+    onVisemeFrame = null, createVisemeDriver = createHeadAudioDriver,
     transcribe = transcribeAudioBlob, getAuthToken = getToken, getUiLang = null, onTranscriptionRetryAvailable = () => {} } = {}) {
     Object.assign(this, { onState, onCaptureState, onTranscript, onInterrupt, onError, onCaptureError, onMouth, onCue,
-      transcribe, getAuthToken, getUiLang, onTranscriptionRetryAvailable })
+      onVisemeFrame, createVisemeDriver, transcribe, getAuthToken, getUiLang, onTranscriptionRetryAvailable })
     this.captureRevision = 0; this.playRevision = 0; this.disposed = false
     this.pendingMicrophone = null
     this.activity = new SpeechActivity()
@@ -373,6 +375,16 @@ export class JdtVoiceSession {
 
   failCapture(error) { this.cancelCapture(); this.reportCaptureState('ERROR'); this.onCaptureError(error) }
 
+  /** HeadAudio audio-driven visemes; null (RMS fallback) when unavailable or not requested. */
+  async visemeDriver(context) {
+    if (!this.onVisemeFrame) return null
+    if (!this.visemeDrivers) this.visemeDrivers = new WeakMap()
+    if (!this.visemeDrivers.has(context)) {
+      this.visemeDrivers.set(context, Promise.resolve().then(() => this.createVisemeDriver(context)).catch(() => null))
+    }
+    return this.visemeDrivers.get(context)
+  }
+
   stopPlayback() {
     clearTimeout(this.playbackStartupTimer); this.playbackStartupTimer = null
     clearTimeout(this.playbackCompletionTimer); this.playbackCompletionTimer = null
@@ -423,17 +435,27 @@ export class JdtVoiceSession {
         }
         return
       }
+      const driver = await this.visemeDriver(context)
+      if (controller.signal.aborted || revision !== this.playRevision || this.disposed) return
       this.source = context.createBufferSource(); this.source.buffer = buffer
+      if (driver) { driver.reset(); this.source.connect(driver.node) }
       this.outputAnalyser = context.createAnalyser(); this.outputAnalyser.fftSize = 1024
       this.source.connect(this.outputAnalyser); this.outputAnalyser.connect(context.destination)
       const samples = new Float32Array(1024)
+      let lastTick = performance.now()
       const animate = () => {
         if (revision !== this.playRevision || !this.outputAnalyser) return
         this.outputAnalyser.getFloatTimeDomainData(samples)
         const cue = cueAt(this.timing, context.currentTime - this.playbackStartedAt)
         const cueIndex = cue?.index ?? null
         if (cueIndex !== this.activeCueIndex) { this.activeCueIndex = cueIndex; this.onCue(cue ? { ...cue, timing: this.timing } : null) }
-        this.onMouth(this.timing && !cue?.speaking ? 0 : Math.min(1, rms(samples) * 6))
+        if (driver) {
+          const now = performance.now()
+          const frame = driver.tick(Math.min(100, now - lastTick)); lastTick = now
+          this.onVisemeFrame(frame)
+        } else {
+          this.onMouth(this.timing && !cue?.speaking ? 0 : Math.min(1, rms(samples) * 6))
+        }
         this.mouthFrame = requestAnimationFrame(animate)
       }
       this.source.onended = () => { if (revision === this.playRevision) { this.stopPlayback(); this.reportPlaybackState('IDLE') } }

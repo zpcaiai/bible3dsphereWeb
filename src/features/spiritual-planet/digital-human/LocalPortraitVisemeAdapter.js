@@ -361,7 +361,7 @@ function buildSpeakingFrame(shape, elapsedMs) {
 
 export function createPreviewAnimationLoop(
   text,
-  { onAnimationFrame = () => {}, intervalMs = 50, charDurationMs = 155 } = {},
+  { onAnimationFrame = () => {}, intervalMs = 50, charDurationMs = 155, createAudioDriver = null } = {},
 ) {
   const timeline = extractVisemeTimeline(text, { charDurationMs })
   const tickMs = Math.max(20, Number(intervalMs) || 50)
@@ -372,6 +372,8 @@ export function createPreviewAnimationLoop(
   let boundaryAtElapsedMs = 0
   let media = null
   let previousMediaTime = null
+  let driver = null // optional audio-driven visemes (HeadAudio) for the playing media element
+  let lastTickAt = 0
   const timelineDurationMs = timeline.at(-1)?.endMs || 0
 
   const emitStep = () => {
@@ -382,8 +384,16 @@ export function createPreviewAnimationLoop(
       previousMediaTime = currentTime
       if (!advanced || paused || ended || seeking || readyState < 3
         || !Number.isFinite(currentTime) || !Number.isFinite(duration) || duration <= 0
-        || currentTime >= duration || !timelineDurationMs) {
+        || currentTime >= duration || (!driver && !timelineDurationMs)) {
+        if (driver) driver.reset?.()
         onAnimationFrame({ ...NEUTRAL_ANIMATION_FRAME })
+        return
+      }
+      if (driver) {
+        const now = performance.now()
+        const dt = lastTickAt ? Math.min(100, now - lastTickAt) : tickMs
+        lastTickAt = now
+        onAnimationFrame(driver.tick(dt))
         return
       }
       const entry = findTimelineEntry(timeline, (currentTime / duration) * timelineDurationMs)
@@ -401,6 +411,13 @@ export function createPreviewAnimationLoop(
       active = true
       media = mediaElement
       previousMediaTime = null
+      lastTickAt = 0
+      if (mediaElement && createAudioDriver) {
+        Promise.resolve().then(() => createAudioDriver(mediaElement)).then((created) => {
+          if (created && active && media === mediaElement) driver = created
+          else created?.dispose?.()
+        }).catch(() => {}) // text-timeline visemes remain the fallback
+      }
       elapsedMs = 0
       boundaryBaseMs = 0
       boundaryAtElapsedMs = 0
@@ -430,6 +447,8 @@ export function createPreviewAnimationLoop(
       }
       active = false
       media = null
+      driver?.dispose?.()
+      driver = null
       onAnimationFrame({ ...NEUTRAL_ANIMATION_FRAME })
     },
   }
