@@ -288,3 +288,42 @@ it.each([
   expect(decode).not.toHaveBeenCalled()
   expect(screen.getByRole('status').textContent).toBe(lang === 'en' ? 'Loading 3D…' : '正在加载 3D…')
 })
+
+it('layers a reply emotion onto the live rig without taking over the mouth', async () => {
+  const raw = readFileSync('public/assets/digital-human/xiaodi/linger-preview.glb')
+  const { scene } = await new GLTFLoader().parseAsync(Uint8Array.from(raw).buffer, '')
+  const rig = bindPortraitExpression(scene)
+  let front
+  scene.traverse((node) => { if (node.material === rig.material) front = node })
+  const weight = (name) => front.morphTargetInfluences[front.morphTargetDictionary[name]]
+  const frame = { viseme: 'OPEN', jawOpen: 0.5, speaking: true, mood: 'SPEAKING' }
+  rig.update(frame, 1000)
+  const baseBrow = weight('browLift'), baseTilt = weight('headTilt'), baseJaw = weight('jawOpen')
+  rig.update({ ...frame, emotion: 'SURPRISED' }, 1000)
+  expect(weight('browLift')).toBeGreaterThan(baseBrow + 0.25)
+  expect(weight('jawOpen')).toBe(baseJaw)
+  rig.update({ ...frame, emotion: 'CONCERNED' }, 1000)
+  expect(weight('headTilt')).toBeGreaterThan(baseTilt + 0.3)
+  rig.update({ ...frame, emotion: 'bogus' }, 1000)
+  expect(weight('browLift')).toBe(baseBrow)
+  rig.update({ ...frame, emotion: 'SURPRISED' }, 1000, { reducedMotion: true })
+  expect(weight('headTilt')).toBe(0)
+  expect(weight('browLift')).toBeLessThan(0.4)
+})
+
+it('holds an emotion through speech gaps and releases it shortly after speech ends', async () => {
+  const raw = readFileSync('public/assets/digital-human/xiaodi/linger-preview.glb')
+  const { scene } = await new GLTFLoader().parseAsync(Uint8Array.from(raw).buffer, '')
+  const rig = bindPortraitExpression(scene)
+  let front
+  scene.traverse((node) => { if (node.material === rig.material) front = node })
+  const weight = (name) => front.morphTargetInfluences[front.morphTargetDictionary[name]]
+  expect(rig.update({ viseme: 'REST', mood: 'IDLE', emotion: 'SURPRISED' }, 0).emotion).toBe('NONE') // never before speech
+  rig.update({ viseme: 'OPEN', jawOpen: 0.5, speaking: true, mood: 'SPEAKING', emotion: 'SURPRISED' }, 1000)
+  const speakingBrow = weight('browLift')
+  expect(rig.update({ viseme: 'REST', mood: 'IDLE', emotion: 'SURPRISED' }, 1300).emotion).toBe('SURPRISED') // pause
+  expect(weight('browLift')).toBeGreaterThan(0.25)
+  expect(speakingBrow).toBeGreaterThan(0.3)
+  expect(rig.update({ viseme: 'REST', mood: 'IDLE', emotion: 'SURPRISED' }, 1800).emotion).toBe('NONE') // released
+  expect(weight('browLift')).toBe(0)
+})

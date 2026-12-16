@@ -99,6 +99,7 @@ export default function JdtAvatarStage({ mouthRef, expressionRef, fallback, lang
         renderer.domElement.dataset.headNod = String(Math.round(applied.headNod * 1000))
         renderer.domElement.dataset.viseme = applied.viseme
         renderer.domElement.dataset.speaking = applied.speaking ? 'true' : 'false'
+        renderer.domElement.dataset.emotion = applied.emotion
         renderer.domElement.dataset.blink = String(Math.round(applied.blink * 100))
         frame = requestAnimationFrame(animate)
       }

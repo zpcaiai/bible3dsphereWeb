@@ -1,4 +1,5 @@
 import { NEUTRAL_ANIMATION_FRAME, VISEME_SHAPES, extractVisemeTimeline } from './LocalPortraitVisemeAdapter'
+import { emotionPose } from './ReplyEmotion'
 
 export function validateAvatarManifest(manifest) {
   if (manifest.id !== 'xiaodi-original-preview-v1' || manifest.asset !== 'avatar-v1.glb'
@@ -307,6 +308,8 @@ function anchorPortraitMotion(mesh, turnFace) {
   }
 }
 
+const EMOTION_HOLD_MS = 700
+
 export function bindPortraitExpression(scene) {
   const parts = []
   let material
@@ -328,17 +331,23 @@ export function bindPortraitExpression(scene) {
 
   let headNod = 0
   let lastPoseTime
+  // Speech has gaps between phonemes; hold the emphasis briefly so brows do not flicker.
+  let heldEmotion
+  let heldEmotionAt = -Infinity
   function update(state = {}, timeMs = 0, { reducedMotion = false } = {}) {
     const expression = resolveExpression(state, timeMs, reducedMotion)
     const { viseme, lipRound, lipPress, blink, gazeX, gazeY, speaking, mood, t } = expression
     const yaw = reducedMotion ? 0 : Math.sin(t / 3000) * 0.035
     const jawOpen = viseme === VISEME_SHAPES.BILABIAL ? Math.min(0.04, expression.jawOpen * 0.15) : expression.jawOpen
-    const browLift = speaking ? 0.1 + jawOpen * 0.34 : (mood === 'LISTENING' || mood === 'THINKING' ? 0.24 : 0)
+    if (speaking && state?.emotion) { heldEmotion = state.emotion; heldEmotionAt = t }
+    const emotion = t - heldEmotionAt < EMOTION_HOLD_MS ? heldEmotion : undefined
+    const pose = emotionPose(emotion)
+    const browLift = clamp((speaking ? 0.1 + jawOpen * 0.34 : (mood === 'LISTENING' || mood === 'THINKING' ? 0.24 : 0)) + pose.browLift, 0, 1)
     // The jaw follows every sound. Ease the head toward the broader speech
     // rhythm, and cap elapsed time so a background tab cannot cause a jump.
     const elapsed = lastPoseTime === undefined ? 1000 / 60 : clamp(t - lastPoseTime, 0, 64)
     lastPoseTime = t
-    const targetNod = speaking ? jawOpen * 0.58 : Math.sin(t / 1700) * 0.12
+    const targetNod = speaking ? jawOpen * 0.58 * pose.nodGain : Math.sin(t / 1700) * 0.12
     const easeTime = targetNod > headNod ? 220 : 320
     headNod = reducedMotion ? 0 : headNod + (targetNod - headNod) * -Math.expm1(-elapsed / easeTime)
     const weights = {
@@ -352,7 +361,7 @@ export function bindPortraitExpression(scene) {
       gazeY: gazeY * (1 - blink),
       headTurn: Math.sin(yaw),
       headNod,
-      headTilt: reducedMotion ? 0 : (mood === 'THINKING' ? 0.6 : Math.sin(t / 3000) * 0.19),
+      headTilt: reducedMotion ? 0 : (mood === 'THINKING' ? 0.6 : clamp(Math.sin(t / 3000) * 0.19 + pose.headTilt, -1, 1)),
     }
     for (const node of parts) {
       for (const [name, index] of Object.entries(node.morphTargetDictionary)) {
@@ -363,7 +372,7 @@ export function bindPortraitExpression(scene) {
     // interior silhouette from overlapping the face at an oblique angle.
     cavity.rotation.y = yaw
     cavity.visible = jawOpen > 0.08 && viseme !== VISEME_SHAPES.BILABIAL
-    return { ...expression, jawOpen, headNod }
+    return { ...expression, jawOpen, headNod, emotion: emotion ?? 'NONE' }
   }
 
   return { material, update }
