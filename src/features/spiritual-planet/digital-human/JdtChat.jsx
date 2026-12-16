@@ -592,6 +592,10 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
         mouth.current = energy
         updateAvatarExpression(energy > 0 ? classifyCueViseme(cueRef.current?.character, energy) : NEUTRAL_ANIMATION_FRAME)
       },
+      onVisemeFrame: (frame) => {
+        mouth.current = frame.jawOpen
+        updateAvatarExpression(frame)
+      },
       onCue: (nextCue) => {
         cueRef.current = nextCue
         setPlaybackCue(nextCue)

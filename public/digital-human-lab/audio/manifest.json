@@ -1,0 +1,37 @@
+[
+ {
+  "file": "audio/s0.m4a",
+  "text": "Hello! It is so nice to see you today.",
+  "lang": "en"
+ },
+ {
+  "file": "audio/s1.m4a",
+  "text": "I was a little nervous, but I am really glad you came.",
+  "lang": "en"
+ },
+ {
+  "file": "audio/s2.m4a",
+  "text": "Wait, did you say you lost your keys? That is terrible!",
+  "lang": "en"
+ },
+ {
+  "file": "audio/s3.m4a",
+  "text": "I am sorry to hear that. Take a deep breath, we will find them together.",
+  "lang": "en"
+ },
+ {
+  "file": "audio/s4.m4a",
+  "text": "你好，很高兴见到你。",
+  "lang": "zh"
+ },
+ {
+  "file": "audio/s5.m4a",
+  "text": "真的吗？这太让人意外了！",
+  "lang": "zh"
+ },
+ {
+  "file": "audio/s6.m4a",
+  "text": "别难过，我会一直陪着你。",
+  "lang": "zh"
+ }
+]
