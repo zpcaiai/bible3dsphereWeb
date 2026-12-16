@@ -39,3 +39,6 @@ can speak only a fixed disclosure sentence. It intentionally accepts no answer
 text, so it cannot bypass `DigitalHumanResponse.speechApproved` or the signed
 content release gate. Character answers remain text-only until the normal
 LiveSpeak asset, voice and content approvals are present.
+
+## Audio-driven lip-sync
+See `docs/linger-headaudio-lipsync.md` (HeadAudio visemes, reply-emotion cue, fallbacks, verification, rollback).
