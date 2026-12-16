@@ -84,6 +84,9 @@ let sharedDriver = null
 export async function createMediaElementDriver(mediaElement, { createContext = null, createDriver = createHeadAudioDriver } = {}) {
   const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext
   if (!mediaElement || (!createContext && !Ctor)) return null
+  // A cross-origin element without CORS would be silenced once routed through Web Audio.
+  const src = String(mediaElement.currentSrc || mediaElement.src || '')
+  if (src && !/^(blob:|data:)/.test(src) && !src.startsWith(globalThis.location?.origin || '\u0000')) return null
   if (!sharedContext || sharedContext.state === 'closed') { sharedContext = createContext ? createContext() : new Ctor(); sharedDriver = null }
   const context = sharedContext
   await context.resume()

@@ -77,6 +77,15 @@ function fakeContext(state = 'running') {
   return { state, destination: { id: 'dest' }, resume: vi.fn(async () => {}), createMediaElementSource: vi.fn(() => source), source }
 }
 
+it('never routes cross-origin media through Web Audio', async () => {
+  resetMediaElementDriverForTests()
+  const ctx = fakeContext()
+  const createDriver = vi.fn()
+  expect(await createMediaElementDriver({ currentSrc: 'https://cdn.example.com/a.mp3' }, { createContext: () => ctx, createDriver })).toBeNull()
+  expect(ctx.createMediaElementSource).not.toHaveBeenCalled()
+  resetMediaElementDriverForTests()
+})
+
 it('routes media through the context only when running and the driver loaded', async () => {
   resetMediaElementDriverForTests()
   const suspended = fakeContext('suspended')
