@@ -20,12 +20,14 @@ const VISEME_FOLD = Object.freeze({
 })
 const PEAK = 0.65 // HeadAudio's default per-viseme maximum
 const MIN_ACTIVE = 0.04
+const ENERGY_GAIN = 5 // RMS of speech is ~0.05-0.2
+const ENERGY_JAW_CAP = 0.75
 
 /**
  * Pure mapping from HeadAudio blend-shape values ({ viseme_aa: 0..PEAK, ... }) to a portrait frame.
  * The strongest viseme wins; its value scales the jaw so soft speech opens less.
  */
-export function visemeValuesToFrame(values) {
+export function visemeValuesToFrame(values, energy = 0) {
   let best = null
   let bestValue = 0
   for (const key of Object.keys(VISEME_FOLD)) {
@@ -35,10 +37,13 @@ export function visemeValuesToFrame(values) {
   if (!best || bestValue < MIN_ACTIVE) return { ...NEUTRAL_ANIMATION_FRAME }
   const [viseme, jaw, round, press] = VISEME_FOLD[best]
   const level = Math.min(1, bestValue / PEAK)
+  // The classifier is trained on English, so other languages under-open the jaw. Loudness is
+  // language-independent: let it lift the jaw (never for closed lips) while the shape stays HeadAudio's.
+  const loudJaw = viseme === VISEME_SHAPES.BILABIAL ? 0 : Math.min(1, Math.max(0, Number(energy) || 0) * ENERGY_GAIN) * ENERGY_JAW_CAP
   return {
     ...NEUTRAL_ANIMATION_FRAME,
     viseme,
-    jawOpen: Number((jaw * level).toFixed(3)),
+    jawOpen: Number(Math.max(jaw * level, loudJaw).toFixed(3)),
     lipRound: Number((round * level).toFixed(3)),
     lipPress: Number((press * level).toFixed(3)),
     speaking: true,
@@ -64,9 +69,9 @@ export async function createHeadAudioDriver(context, { base = BASE, importModule
   node.onvalue = (key, value) => { values[key] = value }
   return {
     node,
-    tick(dtMs) {
+    tick(dtMs, energy = 0) {
       node.update(dtMs)
-      return visemeValuesToFrame(values)
+      return visemeValuesToFrame(values, energy)
     },
     reset() { for (const key of Object.keys(values)) values[key] = 0; node.resetAll() },
     dispose() { try { node.disconnect() } catch { /* already disconnected */ } },
@@ -97,10 +102,30 @@ export async function createMediaElementDriver(mediaElement, { createContext = n
   const source = context.createMediaElementSource(mediaElement)
   source.connect(context.destination)
   source.connect(driver.node)
+  let analyser = null
+  let samples = null
+  try {
+    analyser = context.createAnalyser()
+    analyser.fftSize = 1024
+    samples = new Float32Array(1024)
+    source.connect(analyser)
+  } catch { analyser = null } // energy lift is optional
   return {
-    tick: (dtMs) => driver.tick(dtMs),
+    tick: (dtMs) => {
+      let energy = 0
+      if (analyser) {
+        analyser.getFloatTimeDomainData(samples)
+        let sum = 0
+        for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i]
+        energy = Math.sqrt(sum / samples.length)
+      }
+      return driver.tick(dtMs, energy)
+    },
     reset: () => driver.reset(),
-    dispose: () => { try { source.disconnect(driver.node) } catch { /* gone */ } },
+    dispose: () => {
+      try { source.disconnect(driver.node) } catch { /* gone */ }
+      try { if (analyser) source.disconnect(analyser) } catch { /* gone */ }
+    },
   }
 }
 

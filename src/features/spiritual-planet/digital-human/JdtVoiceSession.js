@@ -451,7 +451,7 @@ export class JdtVoiceSession {
         if (cueIndex !== this.activeCueIndex) { this.activeCueIndex = cueIndex; this.onCue(cue ? { ...cue, timing: this.timing } : null) }
         if (driver) {
           const now = performance.now()
-          const frame = driver.tick(Math.min(100, now - lastTick)); lastTick = now
+          const frame = driver.tick(Math.min(100, now - lastTick), rms(samples)); lastTick = now
           this.onVisemeFrame(frame)
         } else {
           this.onMouth(this.timing && !cue?.speaking ? 0 : Math.min(1, rms(samples) * 6))

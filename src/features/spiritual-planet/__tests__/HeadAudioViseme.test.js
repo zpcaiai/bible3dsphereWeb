@@ -134,3 +134,15 @@ it('preview loop uses the audio driver while media plays and falls back to the t
     failing.stop()
   } finally { vi.useRealTimers() }
 })
+
+it('lifts the jaw with loudness for under-classified speech but never opens closed lips', () => {
+  const quiet = visemeValuesToFrame({ viseme_I: 0.3 }, 0)
+  const loud = visemeValuesToFrame({ viseme_I: 0.3 }, 0.2)
+  expect(quiet.jawOpen).toBeLessThan(0.2)
+  expect(loud.jawOpen).toBeCloseTo(0.75, 2)
+  expect(loud.viseme).toBe(quiet.viseme) // shape still comes from HeadAudio
+  expect(visemeValuesToFrame({ viseme_aa: 0.65 }, 0.2).jawOpen).toBeCloseTo(0.82, 2) // never reduces
+  expect(visemeValuesToFrame({ viseme_PP: 0.65 }, 0.3).jawOpen).toBeLessThan(0.1)
+  expect(visemeValuesToFrame({}, 0.5).speaking).toBe(false) // silence stays at rest
+  expect(visemeValuesToFrame({ viseme_I: 0.3 }, Number.NaN).jawOpen).toBeLessThan(0.2)
+})
