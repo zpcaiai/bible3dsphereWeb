@@ -32,3 +32,39 @@ Revert the merge commit(s) of PR #100/#101. The text-timeline/RMS mouth is the b
 
 ## Open blockers
 Licensed rigged avatar (ARKit 52 + Oculus 15 blend shapes) and its rights/theology/accessibility review IDs; human visual review on real devices.
+
+## Expressive avatar (TalkingHead + motion-engine) — shipped dark, off until a reviewed model is committed
+
+Status: code merged but inactive. No model is shipped; `/linger` renders exactly what it rendered before.
+
+### How it turns on
+Commit a manifest at `public/assets/digital-human/expressive/manifest.json` (schema `expressive-avatar/v1`, see
+`ExpressiveAvatarManifest.js`) plus the model it names. Enabling the feature is therefore an ordinary reviewed pull request.
+Without that file `/linger` makes one cached request for it, gets 404 (or the SPA HTML), and shows nothing new.
+
+### What a manifest must carry
+`modelUrl` (same-origin or https), `modelBytes` (≤ 40 MB), `modelSha256`, `licenseNote`, `reviewState: "APPROVED"`,
+`productionApproved: true`, and non-placeholder `rightsReviewId`, `theologyReviewId`, `accessibilityReviewId`. The stage checks
+presence only; **the release process must verify the review ids are real** (the repository's five-reviewer gate still applies).
+A `DEV_ONLY` manifest is honoured solely in non-production builds (`import.meta.env.MODE !== 'production'`).
+
+### Model requirements
+- Uncompressed GLB. `vercel.json` has no `wasm-unsafe-eval`, so Draco/Meshopt cannot run.
+- ARKit blend shapes (`jawOpen`, `mouthSmileLeft/Right`, `eyeBlinkLeft/Right`, `browInnerUp`, `browDownLeft/Right`, `eyeLook*`) and the Oculus
+  visemes `viseme_aa … viseme_CH` (14, no `viseme_sil`). A missing target fails closed to the standard preview and logs `[expressive-avatar]`.
+- Rigged for TalkingHead (Mixamo-compatible armature).
+
+### Behaviour
+- Bytes are length- and SHA-256-verified, then those exact bytes are parsed (no second fetch).
+- HeadAudio's raw viseme values drive all 14 visemes; the reply-emotion cue selects a held face (`happy/sad/surprise/pensive/neutral`) and head/hand gestures;
+  reduced motion keeps the face only. Any failure falls back to the existing portrait stage.
+- Vendored: `src/vendor/talkinghead` (3 local patches, see `LOCAL_PATCHES.md`) and `src/vendor/motion-engine` (MIT). The chunk is fetched only after a valid manifest is found.
+
+### Verification
+- Unit tests: manifest contract, driver helpers, stage absence/error/fallback behaviour.
+- Browser, production CSP, staging build (`vite build --mode staging`), CC0 MPFB dev avatar (not committed): stage READY; 47 of 71 playing samples
+  had viseme weights > 3 %, peak 65 %; emotion NONE → WARM during the reply. Three CSP problems found and fixed on the way (wasm import, `fetch(blob:)`, texture decoding).
+- Not verified: a real licensed Ling'er model, GPU browsers/phones, visual quality, Chinese mouth shapes on a full rig.
+
+### Rollback
+Delete `manifest.json` (instant, via a normal deploy) or revert the PR. No data, backend or analytics changes.

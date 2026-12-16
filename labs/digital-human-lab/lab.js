@@ -16,7 +16,7 @@ const head = new TalkingHead($('avatar'), {
   cameraRotateEnable: true,
   showProgressBar: false,
   dracoEnabled: true,
-  dracoDecoderPath: 'https://cdn.jsdelivr.net/npm/three@0.186.0/examples/jsm/libs/draco/',
+  dracoDecoderPath: 'https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/',
   lipsyncModules: [], // 口型完全由 HeadAudio 的音频分析驱动，不用文本口型
   modelFPS: 30,
 });

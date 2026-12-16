@@ -47,6 +47,8 @@ export function visemeValuesToFrame(values, energy = 0) {
     lipRound: Number((round * level).toFixed(3)),
     lipPress: Number((press * level).toFixed(3)),
     speaking: true,
+    // Raw HeadAudio values for rigs that have all 15 Oculus visemes (the portrait uses the folded shape).
+    visemes: Object.fromEntries(Object.keys(VISEME_FOLD).map((key) => [key, Number(values?.[key]) || 0])),
   }
 }
 

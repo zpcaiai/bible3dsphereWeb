@@ -1,0 +1,146 @@
+import { useEffect, useRef, useState } from 'react'
+import { missingMorphTargets, validateExpressiveAvatarManifest } from './ExpressiveAvatarManifest'
+import { applyVisemes, planEmotionCue } from './expressiveAvatarDriver'
+
+const LOAD_TIMEOUT_MS = 45000
+
+async function verifiedBytes(url, { bytes, sha256 }, signal) {
+  const response = await fetch(url, { signal })
+  if (!response.ok) throw new Error('Asset unavailable')
+  const data = new Uint8Array(await response.arrayBuffer())
+  if (data.byteLength !== bytes) throw new Error('Asset length mismatch')
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), (b) => b.toString(16).padStart(2, '0')).join('')
+  if (digest !== sha256) throw new Error('Asset digest mismatch')
+  return data
+}
+
+/**
+ * Optional fully rigged avatar (TalkingHead + motion-engine). Renders `fallback` until the manifest,
+ * review evidence, asset digest and required morph targets all check out, and again on any failure.
+ * Lip-sync comes from HeadAudio's raw viseme values in `expressionRef`; the reply emotion cue drives
+ * the held face and the head/hand gestures. Models must be uncompressed GLB (the site CSP does not
+ * allow WebAssembly, which Draco and Meshopt need).
+ */
+export default function ExpressiveAvatarStage({ manifestUrl, expressionRef, fallback, lang = 'zh', allowDevOnly = false }) {
+  const container = useRef(null)
+  const [state, setState] = useState('CHECKING') // CHECKING and ABSENT render exactly the fallback
+  const [attempt, setAttempt] = useState(0)
+  const english = lang === 'en'
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const host = container.current
+    let head = null
+    let engine = null
+    let finished = false
+    let absent = false
+    setState('CHECKING')
+
+    const cleanup = () => {
+      try { engine?.dispose() } catch { /* already gone */ }
+      try { head?.dispose() } catch { /* already gone */ }
+      engine = null
+      head = null
+      if (host) host.replaceChildren()
+    }
+    const fail = () => {
+      if (finished || controller.signal.aborted) return
+      finished = true
+      controller.abort()
+      cleanup()
+      setState(absent ? 'ABSENT' : 'ERROR')
+    }
+    const timer = setTimeout(fail, LOAD_TIMEOUT_MS)
+
+    async function load() {
+      const secure = location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname)
+      if (!secure) throw new Error('HTTPS required')
+      const response = await fetch(manifestUrl, { signal: controller.signal, cache: 'no-cache' })
+      // No committed manifest (404, or the SPA fallback page) simply means the feature is off.
+      if (!response.ok || !/json/i.test(response.headers.get('content-type') || '')) { absent = true; throw new Error('No manifest') }
+      const checked = validateExpressiveAvatarManifest(await response.json(), { allowDevOnly })
+      if (!checked.ok) throw new Error(`Manifest rejected: ${checked.errors.join('; ')}`)
+      const { manifest } = checked
+      setState('LOADING') // only now is anything user-visible
+      const bytes = await verifiedBytes(manifest.modelUrl, { bytes: manifest.modelBytes, sha256: manifest.modelSha256 }, controller.signal)
+      if (controller.signal.aborted) return
+      const [{ TalkingHead }, { MotionEngine }] = await Promise.all([
+        import('../../../vendor/talkinghead/talkinghead.mjs'),
+        import('../../../vendor/motion-engine/index.js'),
+      ])
+      if (controller.signal.aborted) return
+      const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+      head = new TalkingHead(host, {
+        cameraView: 'upper', cameraRotateEnable: false, showProgressBar: false, modelFPS: 30,
+        dracoEnabled: false, lipsyncModules: [], avatarMood: 'neutral',
+      })
+      await head.showAvatar({ url: manifest.modelUrl, buffer: bytes.slice().buffer, body: manifest.body === 'M' ? 'M' : 'F', avatarMood: 'neutral', lipsyncLang: 'en' })
+      if (controller.signal.aborted) { cleanup(); return }
+      const missing = missingMorphTargets(Object.keys(head.mtAvatar || {}))
+      if (missing.length) throw new Error(`Model lacks morph targets: ${missing.slice(0, 6).join(', ')}`)
+      // TalkingHead's standing poses tuck the chin; level them (motion-engine's documented fix).
+      try {
+        head.poseTemplates.side.props['Head.rotation'].x = -0.05
+        head.poseTemplates.hip.props['Head.rotation'].x = 0.1
+      } catch { /* pose names differ in this model */ }
+
+      let lastEmotion = 'NONE'
+      // Set before MotionEngine so the engine wraps it and keeps it running.
+      head.opt.update = () => {
+        const expr = expressionRef?.current
+        const peak = applyVisemes(head.mtAvatar, expr?.visemes)
+        const emotion = expr?.emotion || 'NONE'
+        for (const action of planEmotionCue(lastEmotion, emotion, { reducedMotion: reduced })) {
+          if (action.channel === 'face') engine.face.play(action.name)
+          else void engine.body.play(action.name)
+        }
+        lastEmotion = emotion
+        host.dataset.peak = String(Math.round(peak * 100))
+        host.dataset.emotion = emotion
+      }
+      engine = new MotionEngine(head, {})
+      if (finished || controller.signal.aborted) { cleanup(); return }
+      finished = true
+      host.dataset.expressive = 'ready'
+      setState('READY')
+    }
+    load().catch((error) => {
+      // An absent manifest is the normal "feature off" case; anything else is a misconfiguration worth a log line.
+      if (!absent && !controller.signal.aborted) console.warn('[expressive-avatar]', error?.message || error)
+      fail()
+    }).finally(() => clearTimeout(timer))
+
+    return () => {
+      finished = true
+      clearTimeout(timer)
+      controller.abort()
+      cleanup()
+    }
+  }, [manifestUrl, expressionRef, allowDevOnly, attempt])
+
+  // The fallback stays the first child at every step so it is never remounted (and the 3D preview
+  // never reloads) when this stage turns out to be off or finishes loading.
+  return (
+    <>
+      {state !== 'READY' && fallback}
+      <figure className="jdt-3d-stage" data-expressive-avatar={state} hidden={state === 'CHECKING' || state === 'ABSENT'}>
+      <div
+        ref={container}
+        role="img"
+        aria-label={english ? 'Ling’er expressive 3D avatar' : '灵儿 3D 表情数字人'}
+        // Not `hidden`: the renderer needs real dimensions while the model loads.
+        style={state === 'READY'
+          ? { aspectRatio: '1', width: '100%', maxWidth: 320, marginInline: 'auto', overflow: 'hidden', borderRadius: 16 }
+          : { position: 'absolute', left: -10000, top: 0, width: 320, height: 320, overflow: 'hidden', pointerEvents: 'none' }}
+      />
+      {state === 'LOADING' && <p role="status">{english ? 'Loading expressive avatar…' : '正在加载表情数字人…'}</p>}
+      {state === 'ERROR' && <p role="status">{english ? 'Expressive avatar unavailable. Using the standard preview.' : '表情数字人暂不可用，已使用标准预览。'}</p>}
+      {state === 'ERROR' && (
+        <button type="button" className="jdt-quiet" onClick={() => setAttempt((value) => value + 1)}>
+          {english ? 'Retry' : '重试'}
+        </button>
+      )}
+      </figure>
+    </>
+  )
+}

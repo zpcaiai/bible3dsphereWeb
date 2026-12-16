@@ -194,3 +194,12 @@ it('keeps audio-driven visemes flowing when the media clock stalls, but rests wh
     loop.stop()
   } finally { vi.useRealTimers() }
 })
+
+it('exposes the raw viseme values for full rigs without changing the folded fields', () => {
+  const frame = visemeValuesToFrame({ viseme_aa: 0.5, viseme_PP: 0.1, viseme_sil: 1 })
+  expect(frame.visemes).toMatchObject({ viseme_aa: 0.5, viseme_PP: 0.1, viseme_O: 0 })
+  expect(Object.keys(frame.visemes)).toHaveLength(14)
+  expect(frame.visemes.viseme_sil).toBeUndefined()
+  expect(visemeValuesToFrame({}).visemes).toBeUndefined() // rest frames carry none
+  expect(frame.viseme).toBe('OPEN')
+})

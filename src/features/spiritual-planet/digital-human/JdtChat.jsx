@@ -6,6 +6,7 @@ import { stopAllAudio } from '../../../useGlobalAudio'
 import { pickVoiceFor } from '../../../voice'
 import { createMediaElementDriver, warmHeadAudio } from './HeadAudioViseme'
 import { classifyReplyEmotion } from './ReplyEmotion'
+import { EXPRESSIVE_AVATAR_MANIFEST_PATH } from './ExpressiveAvatarManifest'
 import { JdtVoiceSession, rms, SpeechActivity } from './JdtVoiceSession'
 import { classifyCueViseme } from './JdtAvatarGeometry'
 import JdtCapabilitiesPanel from './JdtCapabilitiesPanel'
@@ -14,6 +15,7 @@ import { NEUTRAL_ANIMATION_FRAME, VISEME_SHAPES, createPreviewAnimationLoop } fr
 import './jdt.css'
 
 const JdtAvatarStage = lazy(() => import('./JdtAvatarStage'))
+const ExpressiveAvatarStage = lazy(() => import('./ExpressiveAvatarStage'))
 const JdtRealtimeInput = lazy(() => import('./JdtRealtimeInput'))
 const PORTRAIT_LOOP_URL = '/assets/digital-human/xiaodi/linger-preview-loop.webp'
 const DRAFT_LIMIT = 4000
@@ -1425,7 +1427,17 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
             <div className="jdt-compose-avatar-view">
               {threeD && !lipEnabled ? (
                 <Suspense fallback={animatedPortrait}>
-                  <JdtAvatarStage mouthRef={mouth} expressionRef={expressionRef} fallback={animatedPortrait} lang={lang} />
+                  <ExpressiveAvatarStage
+                    manifestUrl={EXPRESSIVE_AVATAR_MANIFEST_PATH}
+                    expressionRef={expressionRef}
+                    allowDevOnly={import.meta.env.MODE !== 'production'}
+                    lang={lang}
+                    fallback={(
+                      <Suspense fallback={animatedPortrait}>
+                        <JdtAvatarStage mouthRef={mouth} expressionRef={expressionRef} fallback={animatedPortrait} lang={lang} />
+                      </Suspense>
+                    )}
+                  />
                 </Suspense>
               ) : portrait}
               {lipEnabled && <div
