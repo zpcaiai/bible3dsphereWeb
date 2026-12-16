@@ -4,7 +4,8 @@ import { getToken } from '../../../auth'
 import { useLang } from '../../../i18n/LanguageContext'
 import { stopAllAudio } from '../../../useGlobalAudio'
 import { pickVoiceFor } from '../../../voice'
-import { createMediaElementDriver } from './HeadAudioViseme'
+import { createMediaElementDriver, warmHeadAudio } from './HeadAudioViseme'
+import { classifyReplyEmotion } from './ReplyEmotion'
 import { JdtVoiceSession, rms, SpeechActivity } from './JdtVoiceSession'
 import { classifyCueViseme } from './JdtAvatarGeometry'
 import JdtCapabilitiesPanel from './JdtCapabilitiesPanel'
@@ -386,6 +387,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const memoryChange = useRef(null)
   const [memoryRefresh, setMemoryRefresh] = useState(0)
   const expressionRef = useRef({ ...NEUTRAL_ANIMATION_FRAME, mood: 'IDLE' })
+  const emotionRef = useRef('NONE') // presentation cue for the reply being spoken; never persisted
   const cueRef = useRef(null)
   const bubbleTtsRef = useRef(null), bubbleGenRef = useRef(0)
   const realtimeInput = useRef({ disconnect: null, closing: null })
@@ -414,14 +416,14 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   langRef.current = lang
   const avatarMoodRef = useRef('IDLE')
   avatarMoodRef.current = avatarMood
-  expressionRef.current = { ...avatarFrame, mood: avatarMood }
+  expressionRef.current = { ...avatarFrame, mood: avatarMood, emotion: emotionRef.current }
 
   const updateAvatarExpression = useCallback((nextFrame) => {
     const normalized = nextFrame || NEUTRAL_ANIMATION_FRAME
     mouth.current = normalized.speaking
       ? Math.max(normalized.jawOpen || 0, (normalized.lipRound || 0) * 0.45)
       : 0
-    expressionRef.current = { ...normalized, mood: normalized.speaking ? 'SPEAKING' : avatarMoodRef.current }
+    expressionRef.current = { ...normalized, mood: normalized.speaking ? 'SPEAKING' : avatarMoodRef.current, emotion: emotionRef.current }
     setAvatarFrame((prev) => (
       prev.viseme === normalized.viseme
       && prev.jawOpen === normalized.jawOpen
@@ -442,6 +444,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     const active = bubbleTtsRef.current
     bubbleTtsRef.current = null
     cleanupBubbleSession(active, { cancelSynth })
+    emotionRef.current = 'NONE'
     updateAvatarExpression(NEUTRAL_ANIMATION_FRAME)
     setBubbleReadingIndex(null)
     setBubblePlaybackStarted(false)
@@ -787,6 +790,8 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     setPlaybackError('')
 
     const gen = ++bubbleGenRef.current
+    emotionRef.current = classifyReplyEmotion(spokenText)
+    warmHeadAudio()
     const controller = new AbortController()
     const loop = createPreviewAnimationLoop(spokenText, {
       createAudioDriver: createMediaElementDriver,
@@ -1045,6 +1050,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   async function speak(message, index) {
     if (pageHidden || busy || captureBusy || !message.playbackReviewed || !message.speechCandidate?.available) return
     stopBubbleTts()
+    emotionRef.current = classifyReplyEmotion(message.content)
     setPlaybackError('')
     const candidate = message.speechCandidate
     const pendingRelease = initiateInputRelease()

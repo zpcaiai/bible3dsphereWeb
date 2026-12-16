@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { createHeadAudioDriver, createMediaElementDriver, resetMediaElementDriverForTests, visemeValuesToFrame } from '../digital-human/HeadAudioViseme'
+import { createHeadAudioDriver, createMediaElementDriver, resetMediaElementDriverForTests, warmHeadAudio, visemeValuesToFrame } from '../digital-human/HeadAudioViseme'
 import { JdtVoiceSession } from '../digital-human/JdtVoiceSession'
 import { NEUTRAL_ANIMATION_FRAME, VISEME_SHAPES, createPreviewAnimationLoop } from '../digital-human/LocalPortraitVisemeAdapter'
 
@@ -133,4 +133,42 @@ it('preview loop uses the audio driver while media plays and falls back to the t
     expect(plain.length).toBeGreaterThan(0)
     failing.stop()
   } finally { vi.useRealTimers() }
+})
+
+it('lifts the jaw with loudness for under-classified speech but never opens closed lips', () => {
+  const quiet = visemeValuesToFrame({ viseme_I: 0.3 }, 0)
+  const loud = visemeValuesToFrame({ viseme_I: 0.3 }, 0.2)
+  expect(quiet.jawOpen).toBeLessThan(0.2)
+  expect(loud.jawOpen).toBeCloseTo(0.75, 2)
+  expect(loud.viseme).toBe(quiet.viseme) // shape still comes from HeadAudio
+  expect(visemeValuesToFrame({ viseme_aa: 0.65 }, 0.2).jawOpen).toBeCloseTo(0.82, 2) // never reduces
+  expect(visemeValuesToFrame({ viseme_PP: 0.65 }, 0.3).jawOpen).toBeLessThan(0.1)
+  expect(visemeValuesToFrame({}, 0.5).speaking).toBe(false) // silence stays at rest
+  expect(visemeValuesToFrame({ viseme_I: 0.3 }, Number.NaN).jawOpen).toBeLessThan(0.2)
+})
+
+it('warms the driver once, retries after a failure and never throws', async () => {
+  resetMediaElementDriverForTests()
+  const ctx = fakeContext('suspended')
+  const inner = { node: {}, tick: vi.fn(), reset: vi.fn() }
+  const createDriver = vi.fn(async () => inner)
+  warmHeadAudio({ createContext: () => ctx, createDriver })
+  warmHeadAudio({ createContext: () => ctx, createDriver })
+  expect(createDriver).toHaveBeenCalledTimes(1)
+
+  resetMediaElementDriverForTests()
+  const failing = vi.fn(async () => { throw new Error('blocked') })
+  warmHeadAudio({ createContext: () => fakeContext(), createDriver: failing })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const ok = vi.fn(async () => inner)
+  warmHeadAudio({ createContext: () => fakeContext(), createDriver: ok })
+  expect(ok).toHaveBeenCalledTimes(1)
+  expect(() => warmHeadAudio({ createContext: () => { throw new Error('no audio') } })).not.toThrow()
+
+  resetMediaElementDriverForTests()
+  const running = fakeContext('running')
+  warmHeadAudio({ createContext: () => running, createDriver: async () => inner })
+  const driver = await createMediaElementDriver({}, { createContext: () => { throw new Error('reuse expected') }, createDriver: vi.fn() })
+  expect(driver).not.toBeNull() // reuses the warmed context and driver
+  resetMediaElementDriverForTests()
 })
