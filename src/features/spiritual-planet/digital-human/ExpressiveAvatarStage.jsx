@@ -72,6 +72,8 @@ export default function ExpressiveAvatarStage({ manifestUrl, expressionRef, fall
       const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
       head = new TalkingHead(host, {
         cameraView: 'upper', cameraRotateEnable: false, showProgressBar: false, modelFPS: 30,
+        // Reduced motion: flatten TalkingHead's idle body sway toward the reference pose (gestures are already off).
+        modelMovementFactor: reduced ? 0 : 1,
         dracoEnabled: false, lipsyncModules: [], avatarMood: 'neutral',
       })
       await head.showAvatar({ url: manifest.modelUrl, buffer: bytes.slice().buffer, body: manifest.body === 'M' ? 'M' : 'F', avatarMood: 'neutral', lipsyncLang: 'en' })

@@ -67,8 +67,8 @@ guest users of any age.
 
 ## 4. Accessibility (for `accessibility_reviewer`)
 - Fallback: any failure shows the existing preview; text conversation and "Read aloud" are unchanged and independent of the avatar.
-- `prefers-reduced-motion`: gestures disabled, face only; the idle head-motion of TalkingHead itself is **not** switched off by this code. Reviewer to judge whether that suffices or
-  idle motion must also stop (author can add this).
+- `prefers-reduced-motion`: gestures disabled, face only, and TalkingHead's idle body sway is flattened (`modelMovementFactor: 0`). Blinking and small face movement
+  remain; reviewer to judge whether that suffices or those must also stop.
 - Status text uses `role="status"`; the canvas container is `role="img"` with an English/Chinese `aria-label`.
 - No information is conveyed only by the avatar; all speech is also text. No flashing content.
 - Not yet evidenced: screen-reader pass, keyboard-only pass, mobile small-slot legibility (the avatar slot on `/linger` is about 96 px wide today).
