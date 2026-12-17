@@ -6,6 +6,14 @@ if (process.env.DIGITAL_HUMAN_BUBBLE_LAYOUT_ONLY === '1') {
   test.use({ screenshot: 'off', trace: 'off', video: 'off' })
 }
 
+// The expressive avatar replaces the standard Ling’er preview when its manifest is committed. The layout
+// tests below pin the standard preview (and the fallback path), so they hide the manifest; the expressive
+// path has its own tests in the 'expressive avatar stage' describe at the end of this file.
+const EXPRESSIVE_MANIFEST = '**/assets/digital-human/expressive/manifest.json'
+async function hideExpressiveAvatar(page) {
+  await page.route(EXPRESSIVE_MANIFEST, route => route.fulfill({ status: 404, contentType: 'text/plain', body: 'hidden by test' }))
+}
+
 async function openPublicDemo(page) {
   await page.addInitScript(() => localStorage.setItem('app-lang', 'zh'))
   await page.addLocatorHandler(page.getByRole('button', { name: '暂时跳过', exact: true }), async button => button.click())
@@ -161,6 +169,8 @@ test('scripture: Samuel anointing David uses the actual relationship reference',
 })
 
 test.describe('conversation header layout', () => {
+  test.beforeEach(async ({ page }) => { await hideExpressiveAvatar(page) })
+
   const webglTest = test.extend({
     page: async ({ baseURL }, runWithPage) => {
       const browser = await chromium.launch({
@@ -171,6 +181,7 @@ test.describe('conversation header layout', () => {
       })
       try {
         const page = await browser.newPage({ baseURL, isMobile: true, hasTouch: true })
+        await hideExpressiveAvatar(page)
         await runWithPage(page)
       } finally {
         await browser.close()
@@ -448,4 +459,47 @@ test.describe('conversation header layout', () => {
       await expect(page.getByRole('navigation', { name: '主要导航', exact: true })).toBeVisible()
     })
   }
+})
+
+test.describe('expressive avatar stage', () => {
+  const webglPage = test.extend({
+    page: async ({ baseURL }, runWithPage) => {
+      const browser = await chromium.launch({
+        channel: 'chrome',
+        args: ['--enable-webgl', '--no-proxy-server',
+          ...(process.platform === 'linux' ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : []),
+        ],
+      })
+      try {
+        await runWithPage(await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } }))
+      } finally {
+        await browser.close()
+      }
+    },
+  })
+
+  webglPage('a committed approved manifest enables the expressive avatar in place of the standard preview', async ({ page }) => {
+    test.setTimeout(180000)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.addInitScript(() => localStorage.setItem('app-lang', 'zh'))
+    await page.addLocatorHandler(page.getByRole('button', { name: '暂时跳过', exact: true }), button => button.click())
+    await page.goto('/linger', { waitUntil: 'domcontentloaded' })
+    const stage = page.locator('[data-expressive-avatar]')
+    await expect(stage).toHaveAttribute('data-expressive-avatar', 'READY', { timeout: 120000 })
+    await expect(stage.locator('[data-expressive="ready"] canvas')).toHaveCount(1)
+    await expect(page.locator('.jdt-avatar[data-visual-source="linger"]')).toBeHidden()
+  })
+
+  webglPage('a model whose digest does not match falls back to the standard preview', async ({ page, request }) => {
+    test.setTimeout(180000)
+    const manifest = await (await request.get('/assets/digital-human/expressive/manifest.json')).json()
+    await page.route(EXPRESSIVE_MANIFEST, route => route.fulfill({
+      status: 200, contentType: 'application/json', body: JSON.stringify({ ...manifest, modelSha256: '0'.repeat(64) }),
+    }))
+    await page.addInitScript(() => localStorage.setItem('app-lang', 'zh'))
+    await page.addLocatorHandler(page.getByRole('button', { name: '暂时跳过', exact: true }), button => button.click())
+    await page.goto('/linger', { waitUntil: 'domcontentloaded' })
+    await expect(page.locator('[data-expressive-avatar]')).toHaveAttribute('data-expressive-avatar', 'ERROR', { timeout: 120000 })
+    await expect(page.locator('.jdt-3d-canvas canvas[data-speaking]')).toBeVisible({ timeout: 60000 })
+  })
 })
