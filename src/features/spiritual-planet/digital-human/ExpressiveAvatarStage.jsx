@@ -71,7 +71,7 @@ export default function ExpressiveAvatarStage({ manifestUrl, expressionRef, fall
       if (controller.signal.aborted) return
       const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
       head = new TalkingHead(host, {
-        cameraView: 'upper', cameraRotateEnable: false, showProgressBar: false, modelFPS: 30,
+        cameraView: 'head', cameraRotateEnable: false, showProgressBar: false, modelFPS: 30,
         // Reduced motion: flatten TalkingHead's idle body sway toward the reference pose (gestures are already off).
         modelMovementFactor: reduced ? 0 : 1,
         dracoEnabled: false, lipsyncModules: [], avatarMood: 'neutral',
@@ -128,6 +128,7 @@ export default function ExpressiveAvatarStage({ manifestUrl, expressionRef, fall
       <figure className="jdt-3d-stage" data-expressive-avatar={state} hidden={state === 'CHECKING' || state === 'ABSENT'}>
       <div
         ref={container}
+        className="jdt-3d-canvas"
         role="img"
         aria-label={english ? 'Ling’er expressive 3D avatar' : '灵儿 3D 表情数字人'}
         // Not `hidden`: the renderer needs real dimensions while the model loads.

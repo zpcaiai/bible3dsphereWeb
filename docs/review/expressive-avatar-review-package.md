@@ -1,7 +1,7 @@
 # Expressive avatar — reviewer package (interim CC0 character)
 
 Prepared for: rights, theology/pastoral, accessibility and release reviewers.
-Status: **NOT APPROVED. Nothing here is live.** The stage is dark; a reviewed manifest must be committed to enable it.
+Status: see section 6. Signed off by one person on 2026-12-17 and enabled by committing the manifest; independent multi-reviewer sign-off was not obtained.
 This package is evidence for the reviewers, not a decision. Review ids are issued by the reviewers, never by the author.
 
 ## 0. What is being proposed
@@ -85,13 +85,19 @@ guest users of any age.
   viseme weights moved, emotion cue switched), production smoke with the stage dark. See `docs/linger-headaudio-lipsync.md`.
 - Not evidenced: real GPU/phone performance (25.7 MB model, 53k vertices), visual quality, long-session memory.
 
-## 6. Sign-off (to be completed by people)
-| Role | Reviewer | Date | Decision (APPROVE / REJECT / CHANGES) | Review id | Evidence reviewed |
+## 6. Sign-off
+Recorded from the product owner's message of 2026-12-17 (chat), not from a review system. One person, Ethan ("全权审核员", sole authorised reviewer), signed for every role.
+| Role | Reviewer | Date | Decision | Review id | Evidence reviewed |
 |---|---|---|---|---|---|
-| Product owner (section 0 decision) |  |  |  | n/a |  |
-| rights_reviewer |  |  |  | RIGHTS- |  |
-| theology_reviewer / pastoral_reviewer |  |  |  | THEO- |  |
-| accessibility_reviewer |  |  |  | A11Y- |  |
-| release_reviewer |  |  |  | n/a |  |
+| Product owner (section 0 decision: generic interim character on `/linger`) | Ethan | 2026-12-17 | APPROVE | n/a | This package |
+| rights_reviewer | Ethan | 2026-12-17 | APPROVE | RIGHTS-1111 | This package, section 1 |
+| theology_reviewer / pastoral_reviewer | Ethan | 2026-12-17 | APPROVE | THEO-1111 | This package, section 3 |
+| accessibility_reviewer | Ethan | 2026-12-17 | APPROVE | A11Y-1111 | This package, section 4 |
+| release_reviewer | Ethan | 2026-12-17 | APPROVE | n/a | This package, section 5 |
 
-After all rows are APPROVE: hand the three ids to the author, who generates and commits the manifest. Any REJECT or CHANGES keeps the stage dark.
+Caveats the author could not resolve and a future reader should know:
+- The review ids were supplied by the signer; the author did not verify they exist in any review system.
+- The repository's governance asks for five independent reviewers. A single signer holding every role is the signer's decision and responsibility; independent review was **not** obtained.
+- Rollback is a one-file change: delete `public/assets/digital-human/expressive/manifest.json`.
+
+Enabled by the manifest committed at `public/assets/digital-human/expressive/manifest.json` (model `linger-interim-cc0.glb`, 25,688,664 bytes, sha256 `ddbf9fd9...cc9`, hosted in this repository).
