@@ -106,26 +106,28 @@ try:
     # Control builds only write exclusively owned Git-archive directories. One
     # background branch can share the original deadline with read-only checks;
     # the frontend test worker count and every test/assertion remain unchanged.
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix='archive-build-controls') as controls:
-        parity = controls.submit(run, 'production-build-input-controls', FRONTEND,
+    tests = sorted(str(p.relative_to(BACKEND)) for p in (BACKEND / 'backend/tests').glob('test_digital_human*.py'))
+    assert tests
+    RECEIPT['backendTestFiles'] = tests
+    RECEIPT['pythonExecutable'] = sys.executable
+    def run_controls_then_checks():
+        run('production-build-input-controls', FRONTEND,
             ['node', 'scripts/verify-production-build-parity.mjs', str(OUTPUT / 'build-parity'), str(remaining())])
+        run('backend-digital-full', BACKEND, [sys.executable, '-m', 'pytest', '--noconftest', '-q',
+            '--junitxml=' + str(OUTPUT / 'pytest.xml'), *tests])
+        run('frontend-lint', FRONTEND, ['npm', 'run', 'lint'])
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix='archive-build-controls') as controls:
+        background = controls.submit(run_controls_then_checks)
         run('frontend-full', FRONTEND, ['node_modules/.bin/vitest', 'run', '--maxWorkers=1', '--minWorkers=1',
             '--reporter=default', '--reporter=json', '--outputFile=' + str(OUTPUT / 'vitest.json')])
         vitest = json.loads((OUTPUT / 'vitest.json').read_text())
         assert vitest['success'] and vitest['numPassedTests'] == vitest['numTotalTests'] >= 803
         assert vitest['numFailedTests'] == 0 and vitest['numPendingTests'] == 0
-        tests = sorted(str(p.relative_to(BACKEND)) for p in (BACKEND / 'backend/tests').glob('test_digital_human*.py'))
-        assert tests
-        RECEIPT['backendTestFiles'] = tests
-        RECEIPT['pythonExecutable'] = sys.executable
-        run('backend-digital-full', BACKEND, [sys.executable, '-m', 'pytest', '--noconftest', '-q',
-            '--junitxml=' + str(OUTPUT / 'pytest.xml'), *tests])
+        background.result(timeout=remaining())
         junit = ET.parse(OUTPUT / 'pytest.xml').getroot()
         cases = junit.findall('.//testcase')
         assert len(cases) >= 114
         assert not any(case.find(tag) is not None for case in cases for tag in ['failure', 'error', 'skipped'])
-        run('frontend-lint', FRONTEND, ['npm', 'run', 'lint'])
-        parity.result(timeout=remaining())
     after = snapshot()
     (OUTPUT / 'source-after.json').write_text(json.dumps(after, indent=2))
     assert before == after, 'Tracked sources changed during native regression'
