@@ -5,7 +5,7 @@ import { useLang } from '../../../i18n/LanguageContext'
 import { stopAllAudio } from '../../../useGlobalAudio'
 import { pickVoiceFor } from '../../../voice'
 import { createMediaElementDriver, warmHeadAudio } from './HeadAudioViseme'
-import { classifyReplyEmotion } from './ReplyEmotion'
+import { replyEmotionFor } from './ReplyEmotion'
 import { EXPRESSIVE_AVATAR_MANIFEST_PATH } from './ExpressiveAvatarManifest'
 import { JdtVoiceSession, rms, SpeechActivity } from './JdtVoiceSession'
 import { classifyCueViseme } from './JdtAvatarGeometry'
@@ -792,7 +792,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     setPlaybackError('')
 
     const gen = ++bubbleGenRef.current
-    emotionRef.current = classifyReplyEmotion(spokenText)
+    emotionRef.current = replyEmotionFor(spokenText, { requiresReview: requiresIndependentSpeechReview(message) })
     warmHeadAudio()
     const controller = new AbortController()
     const loop = createPreviewAnimationLoop(spokenText, {
@@ -1052,7 +1052,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   async function speak(message, index) {
     if (pageHidden || busy || captureBusy || !message.playbackReviewed || !message.speechCandidate?.available) return
     stopBubbleTts()
-    emotionRef.current = classifyReplyEmotion(message.content)
+    emotionRef.current = replyEmotionFor(message.content, { requiresReview: requiresIndependentSpeechReview(message) })
     setPlaybackError('')
     const candidate = message.speechCandidate
     const pendingRelease = initiateInputRelease()

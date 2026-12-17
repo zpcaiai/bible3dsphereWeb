@@ -25,6 +25,14 @@ export function classifyReplyEmotion(text) {
   return REPLY_EMOTIONS.NONE
 }
 
+/**
+ * Cue for a reply that is about to be spoken. A reply that needs independent review (non-draft state,
+ * sensitive/safety content) is never animated expressively: it stays neutral.
+ */
+export function replyEmotionFor(text, { requiresReview = false } = {}) {
+  return requiresReview ? REPLY_EMOTIONS.NONE : classifyReplyEmotion(text)
+}
+
 /** Extra pose weights layered on the rig; amounts stay small so the mouth stays dominant. */
 export function emotionPose(emotion) {
   switch (emotion) {
