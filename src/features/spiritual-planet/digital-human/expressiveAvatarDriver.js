@@ -21,11 +21,27 @@ export function planEmotionCue(previous, next, { reducedMotion = false } = {}) {
   return actions
 }
 
+const SHAPE_TO_VISEME = Object.freeze({
+  OPEN: 'viseme_aa', ROUNDED: 'viseme_O', BILABIAL: 'viseme_PP', DENTAL: 'viseme_E',
+})
+
+/**
+ * Oculus viseme weights for a frame that has none (before HeadAudio is ready, or when it failed and the
+ * text-timeline / RMS mouth drives the avatar). Maps the folded portrait shape to the nearest viseme so a
+ * full rig still moves its mouth whenever the frame says speech is happening. Silence stays at rest.
+ */
+export function visemesFromFrame(frame) {
+  const key = SHAPE_TO_VISEME[frame?.viseme]
+  if (!key || !frame.speaking) return undefined
+  const weight = frame.viseme === 'BILABIAL' ? Number(frame.lipPress) || 0.9 : Math.max(Number(frame.jawOpen) || 0, 0.25)
+  return { [key]: Math.min(1, weight) }
+}
+
 /**
  * Write HeadAudio's raw viseme values into TalkingHead's morph table. Missing visemes are released to 0
  * so a stale mouth shape never sticks. Returns the strongest viseme weight written.
  */
-export function applyVisemes(mtAvatar, visemes, { gain = 1 } = {}) {
+export function applyVisemes(mtAvatar, visemes, { gain = 1, jaw = 0 } = {}) {
   let peak = 0
   for (const key of REQUIRED_VISEMES) {
     const target = mtAvatar?.[key]
@@ -33,6 +49,14 @@ export function applyVisemes(mtAvatar, visemes, { gain = 1 } = {}) {
     const value = Math.max(0, Math.min(1, (Number(visemes?.[key]) || 0) * gain))
     target.newvalue = value
     target.needsUpdate = true
+    peak = Math.max(peak, value)
+  }
+  // The jaw follows loudness so the mouth opens on any audible speech, whatever the classifier decided.
+  const jawTarget = mtAvatar?.jawOpen
+  if (jawTarget) {
+    const value = Math.max(0, Math.min(0.7, (Number(jaw) || 0) * 0.6))
+    jawTarget.newvalue = value
+    jawTarget.needsUpdate = true
     peak = Math.max(peak, value)
   }
   return peak
