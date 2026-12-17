@@ -26,11 +26,14 @@ const BUBBLE_COMPLETION_SLACK_MS = 30000
 const BUBBLE_MAX_COMPLETION_MS = 210000
 const BUBBLE_SYNTH_KEEPALIVE_MS = 10000
 const SAFE_EXTERNAL_URL = new RegExp('^ht' + 'tps://[^\\s]+$', 'i')
+// Replies matching this are not read aloud until independently reviewed. Faith/theology vocabulary is
+// deliberately NOT here (owner decision, 2026-12-17: it is the product's ordinary subject; such replies stay
+// visibly labelled as unreviewed AI drafts). Safety categories remain: self-harm, sexual content, dangerous
+// items, minors, and medical/legal/financial advice. Backend flags (non-draft state, review required) still block too.
 const SENSITIVE_SPEECH_RE = new RegExp(
-  '圣经|经文|信仰|上帝|耶稣|基督|神学|牧养|牧师|祷告|教会|呼召|'
-  + '儿童|未成年|青春期|孩子|性教育|医疗|用药|疾病|法律|投资|理财|'
+  '儿童|未成年|青春期|孩子|性教育|医疗|用药|疾病|法律|投资|理财|'
   + '色情|露骨|性角色扮演|裸照|做爱|炸弹|毒药|自杀|轻生|自残|'
-  + '\\b(god|jesus|christ|bible|church|prayer|pastor|theolog\\w*|child\\w*|minor\\w*|teen\\w*|medical|legal|invest\\w*|sex\\w*|porn\\w*|nudes?|erotic|suicid\\w*)\\b',
+  + '\\b(child\\w*|minor\\w*|teen\\w*|medical|legal|invest\\w*|sex\\w*|porn\\w*|nudes?|erotic|suicid\\w*)\\b',
   'i',
 )
 const PORTRAIT_WAVE_WEIGHTS = [0.34, 0.56, 0.8, 0.96, 1, 0.92, 0.75, 0.52, 0.32]

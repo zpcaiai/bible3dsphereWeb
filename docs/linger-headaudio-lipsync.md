@@ -68,3 +68,13 @@ A `DEV_ONLY` manifest is honoured solely in non-production builds (`import.meta.
 
 ### Rollback
 Delete `manifest.json` (instant, via a normal deploy) or revert the PR. No data, backend or analytics changes.
+
+## Read-aloud review policy (changed 2026-12-17)
+Replies are held back from being read aloud ("朗读需独立人工内容审核。") when any of these is true:
+1. the backend marks the reply non-draft or `INDEPENDENT_REVIEW_REQUIRED` (safety level decided server-side), or
+2. the text matches `SENSITIVE_SPEECH_RE` in `JdtChat.jsx`: minors, medical/legal/financial advice, sexual content, dangerous items, self-harm.
+
+**Faith/theology vocabulary (圣经、上帝、耶稣、祷告、教会 …, Bible, God, Jesus, church, prayer …) no longer triggers the hold.** Decision recorded from the
+product owner (Ethan, acting as theology reviewer) on 2026-12-17: it is the product's ordinary subject, and such replies remain visibly labelled "AI draft · verify before use".
+Self-harm, sexual, minors, medical/legal/financial and backend-flagged replies are unchanged, and a held reply also gets a neutral avatar cue (`replyEmotionFor`).
+Rollback: restore the removed alternatives in `SENSITIVE_SPEECH_RE`.

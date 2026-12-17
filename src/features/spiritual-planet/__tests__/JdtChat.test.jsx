@@ -66,7 +66,7 @@ describe('灵儿 digital-human conversation', () => {
       const gender = scenario === 'guest male playing' ? 'male' : 'female'
       const preparing = scenario === 'guest female preparing'
       const read = scenario !== 'text mode' && scenario !== 'review required'
-      const content = scenario === 'review required' ? '这段回答谈到经文。' : '春天有浅绿的叶子和淡粉的花。'
+      const content = scenario === 'review required' ? '这段回答谈到医疗和用药。' : '春天有浅绿的叶子和淡粉的花。'
       let finishAudio
       const asset = { ok: true, blob: async () => new Blob(['reply audio']) }
       fetchMock.mockImplementation((url, init) => {
@@ -2651,7 +2651,7 @@ describe('灵儿 digital-human conversation', () => {
     },
   )
 
-  it('reads safe message bubbles aloud with 5-viseme lip-sync & facial expressions and blocks unreviewed theological speech', async () => {
+  it('reads safe message bubbles aloud with 5-viseme lip-sync & facial expressions and blocks unreviewed safety-sensitive speech', async () => {
     const persist = vi.spyOn(Storage.prototype, 'setItem')
     let activeUtterance = null
     class FakeUtterance {
@@ -2677,7 +2677,7 @@ describe('灵儿 digital-human conversation', () => {
         turns.push(body)
         const replyText = turns.length === 1
           ? '不把我们啊理念'
-          : '基督信仰提醒我们在教会与祷告中彼此守望。'
+          : '如果有自杀的念头，请立刻联系身边可信的人。'
         return json(answer(replyText))
       }
       return json({ jdtConfigured: true })
@@ -2723,13 +2723,33 @@ describe('灵儿 digital-human conversation', () => {
     expect(document.querySelector('.jdt-avatar').dataset.speaking).toBe('false')
     expect(document.querySelector('.jdt-avatar').dataset.viseme).toBe('REST')
 
+    fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '我很难受' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
+    await screen.findByText('如果有自杀的念头，请立刻联系身边可信的人。')
+    expect(screen.getByText('朗读需独立人工内容审核。')).toBeTruthy()
+    const safetyArticle = screen.getByText('如果有自杀的念头，请立刻联系身边可信的人。').closest('article')
+    expect(safetyArticle.querySelector('.jdt-bubble-tts')).toBeNull()
+    expect(persist).not.toHaveBeenCalled()
+  })
+
+  // Owner decision (2026-12-17): faith vocabulary alone no longer requires independent review before reading
+  // aloud; the reply stays a labelled, unreviewed AI draft. Safety categories (above) still do.
+  it('offers to read faith-vocabulary replies aloud without the independent-review notice', async () => {
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(text) { this.text = text } })
+    vi.stubGlobal('speechSynthesis', { speak: vi.fn(), cancel: vi.fn(), getVoices: () => [{ name: 'Xiaoxiao', lang: 'zh-CN' }] })
+    await start()
+    const faith = '基督信仰提醒我们在教会与祷告中彼此守望。'
+    fetchMock.mockImplementation((url, init) => {
+      if (String(url).endsWith('/tts')) return json({ detail: 'TTS_NOT_CONFIGURED' }, 503)
+      if (String(url).endsWith('/chat')) { turns.push(JSON.parse(init.body)); return json(answer(faith)) }
+      return json({ jdtConfigured: true })
+    })
     fireEvent.change(screen.getByRole('textbox', { name: '发给灵儿的消息' }), { target: { value: '信仰话题' } })
     fireEvent.click(screen.getByRole('button', { name: '发送 ↑' }))
-    await screen.findByText('基督信仰提醒我们在教会与祷告中彼此守望。')
-    expect(screen.getByText('朗读需独立人工内容审核。')).toBeTruthy()
-    const faithArticle = screen.getByText('基督信仰提醒我们在教会与祷告中彼此守望。').closest('article')
-    expect(faithArticle.querySelector('.jdt-bubble-tts')).toBeNull()
-    expect(persist).not.toHaveBeenCalled()
+    await screen.findByText(faith)
+    expect(screen.queryByText('朗读需独立人工内容审核。')).toBeNull()
+    const article = screen.getByText(faith).closest('article')
+    expect(article.querySelector('.jdt-bubble-tts')).not.toBeNull()
   })
 
   it.each([
