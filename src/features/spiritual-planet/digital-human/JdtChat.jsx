@@ -1137,6 +1137,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     if (!text || text.length > DRAFT_LIMIT) return
     const recorded = retry?.recorded ?? draft.recorded
     const readQuickReply = recorded && !readReply && quickVoiceActive && audioConsent
+    if (readReply || readQuickReply) warmHeadAudio()
     const resumeVersion = readReply && resumeRealtime && inputMode === 'livekit' && audioConsent && realtimeState === 'LISTENING'
       ? ++realtimeResumeVersion.current : null
     const requestedTrack = readReply ? getDuplexMicrophone() : null

@@ -33,9 +33,9 @@ Revert the merge commit(s) of PR #100/#101. The text-timeline/RMS mouth is the b
 ## Open blockers
 Licensed rigged avatar (ARKit 52 + Oculus 15 blend shapes) and its rights/theology/accessibility review IDs; human visual review on real devices.
 
-## Expressive avatar (TalkingHead + motion-engine) — shipped dark, off until a reviewed model is committed
+## Expressive avatar (TalkingHead + motion-engine) — enabled on `/linger`
 
-Status: code merged but inactive. No model is shipped; `/linger` renders exactly what it rendered before.
+Status: enabled in production on `holiness.uk/linger` (PR #107 `2ba2ca6`, manifest + CC0 interim model); mouth movement on audible speech hardened in PR #108 (`604163b`, viseme fallback + loudness-lifted jaw); faith-vocabulary read-aloud policy updated in PR #109 (`5c1d9c2`); CI regression worker scheduling parallelized in PR #110 (`79a40f9`).
 
 ### How it turns on
 Commit a manifest at `public/assets/digital-human/expressive/manifest.json` (schema `expressive-avatar/v1`, see
