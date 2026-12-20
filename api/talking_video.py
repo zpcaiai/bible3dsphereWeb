@@ -20,9 +20,33 @@ import os
 import re
 
 MAX_POST_BYTES = 6 * 1024 * 1024  # 6 MB ceiling for multipart audio upload
+MAX_CLIP_BYTES = 20 * 1024 * 1024  # 20 MB ceiling for proxied MP4 clip playback
 DEFAULT_TIMEOUT_SEC = 25
 ALLOWED_MIME_TYPES = {"video/mp4", "video/webm", "video/quicktime"}
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+CLIP_PATH_RE = re.compile(r"^/(?:api/v1/digital-human/talking-video/)?clips/([a-f0-9]{32})\.mp4$")
+
+
+def extract_clip_id(path: str):
+    """Strictly extract a 32-hex clip ID from a clip playback request path."""
+    if not isinstance(path, str):
+        return None
+    clean_path = urlparse(path).path
+    match = CLIP_PATH_RE.match(clean_path)
+    return match.group(1) if match else None
+
+
+def build_clip_upstream_url(endpoint: str, clip_id: str):
+    """Derive the provider clip URL on the same HTTPS origin as the render endpoint."""
+    if not is_safe_https_url(endpoint) or not isinstance(clip_id, str) or not re.match(r"^[a-f0-9]{32}$", clip_id):
+        return None
+    parsed = urlparse(endpoint.strip())
+    base_path = parsed.path.rstrip("/")
+    if base_path.endswith("/render"):
+        base_path = base_path[: -len("/render")]
+    clip_path = f"{base_path}/clips/{clip_id}.mp4" if base_path else f"/clips/{clip_id}.mp4"
+    port_suffix = f":{parsed.port}" if parsed.port and parsed.port != 443 else ""
+    return f"https://{parsed.hostname}{port_suffix}{clip_path}"
 
 
 def is_safe_https_url(value: str) -> bool:
@@ -119,6 +143,30 @@ def _forward_to_provider(config, body_bytes: bytes, content_type: str, timeout_s
         conn.close()
 
 
+def _fetch_provider_clip(config, clip_id: str, timeout_sec=DEFAULT_TIMEOUT_SEC):
+    clip_url = build_clip_upstream_url(config["endpoint"], clip_id)
+    if not clip_url:
+        return 400, "", b""
+    parsed = urlparse(clip_url)
+    port = parsed.port or 443
+    headers = {"Accept": "video/mp4"}
+    if config["api_key"]:
+        headers["Authorization"] = f"Bearer {config['api_key']}"
+    conn = HTTPSConnection(parsed.hostname, port, timeout=timeout_sec)
+    try:
+        conn.request("GET", parsed.path, headers=headers)
+        resp = conn.getresponse()
+        content_type = (resp.headers.get_content_type() or "").lower()
+        if resp.status != 200:
+            return resp.status, content_type, b""
+        raw = resp.read(MAX_CLIP_BYTES + 1)
+        if not raw or len(raw) > MAX_CLIP_BYTES:
+            return 502, content_type, b""
+        return 200, content_type, raw
+    finally:
+        conn.close()
+
+
 class handler(BaseHTTPRequestHandler):
     def _send_json(self, status: int, payload: dict):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -128,6 +176,34 @@ class handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_GET(self):
+        clip_id = extract_clip_id(self.path)
+        if not clip_id:
+            self._send_json(404, {"error": "CLIP_NOT_FOUND"})
+            return
+        config = load_provider_config()
+        if config is None:
+            self._send_json(503, {"error": "TALKING_VIDEO_NOT_CONFIGURED"})
+            return
+        try:
+            status, content_type, data = _fetch_provider_clip(config, clip_id)
+        except Exception:
+            self._send_json(502, {"error": "PROVIDER_UNREACHABLE"})
+            return
+        if status == 404:
+            self._send_json(404, {"error": "CLIP_NOT_FOUND"})
+            return
+        if status != 200 or content_type not in ALLOWED_MIME_TYPES:
+            self._send_json(502, {"error": "PROVIDER_CLIP_ERROR"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "private, max-age=3600")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self):
         config = load_provider_config()
@@ -159,6 +235,9 @@ class handler(BaseHTTPRequestHandler):
             self._send_json(502, {"error": "PROVIDER_UNREACHABLE"})
             return
 
+        if status == 429:
+            self._send_json(429, {"error": "DAILY_QUOTA_REACHED"})
+            return
         if status < 200 or status >= 300:
             self._send_json(502, {"error": "PROVIDER_ERROR", "upstreamStatus": status})
             return

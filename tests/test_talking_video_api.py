@@ -54,6 +54,24 @@ class TalkingVideoAdapterTests(unittest.TestCase):
         self.assertIsNone(tv.validate_provider_response({"videoUrl": "https://ok.example.com/x.mp4", "mimeType": "text/html"}, "fal"))
         self.assertIsNone(tv.validate_provider_response({"videoUrl": "https://ok.example.com/x.mp4", "durationSec": 999}, "fal"))
 
+    def test_clip_id_extraction_and_upstream_url(self):
+        clip_id = "0123456789abcdef0123456789abcdef"
+        self.assertEqual(tv.extract_clip_id(f"/api/v1/digital-human/talking-video/clips/{clip_id}.mp4"), clip_id)
+        self.assertEqual(tv.extract_clip_id(f"/clips/{clip_id}.mp4?foo=1"), clip_id)
+        self.assertIsNone(tv.extract_clip_id("/api/v1/digital-human/talking-video/clips/../../secret.mp4"))
+        self.assertIsNone(tv.extract_clip_id("/api/v1/digital-human/talking-video/clips/not-hex.mp4"))
+
+        self.assertEqual(
+            tv.build_clip_upstream_url("https://ws--linger-ditto.modal.run/render", clip_id),
+            f"https://ws--linger-ditto.modal.run/clips/{clip_id}.mp4",
+        )
+        self.assertEqual(
+            tv.build_clip_upstream_url("https://ws--linger-ditto.modal.run/v1/render", clip_id),
+            f"https://ws--linger-ditto.modal.run/v1/clips/{clip_id}.mp4",
+        )
+        self.assertIsNone(tv.build_clip_upstream_url("http://insecure.example.com/render", clip_id))
+        self.assertIsNone(tv.build_clip_upstream_url("https://ws--linger-ditto.modal.run/render", "bad"))
+
 
 if __name__ == "__main__":
     unittest.main()

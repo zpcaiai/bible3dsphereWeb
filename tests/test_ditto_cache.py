@@ -1,0 +1,136 @@
+import importlib.util
+import json
+import os
+import pathlib
+import tempfile
+import time
+import unittest
+
+MODULE_PATH = (
+    pathlib.Path(__file__).resolve().parents[1]
+    / "scripts"
+    / "talking_video"
+    / "ditto_cache.py"
+)
+spec = importlib.util.spec_from_file_location("ditto_cache", MODULE_PATH)
+dc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dc)
+
+try:
+    import numpy as np  # type: ignore
+except ImportError:  # pragma: no cover
+    np = None
+
+
+class DittoCacheTests(unittest.TestCase):
+    def test_derive_owner_hash_is_opaque_and_deterministic(self):
+        k1 = dc.derive_owner_hash("alice@example.com", salt="pepper")
+        k2 = dc.derive_owner_hash("alice@example.com", salt="pepper")
+        k3 = dc.derive_owner_hash("bob@example.com", salt="pepper")
+        self.assertEqual(k1, k2)
+        self.assertNotEqual(k1, k3)
+        self.assertTrue(dc.is_valid_owner_key(k1))
+        self.assertNotIn("alice", k1)
+        self.assertFalse(dc.is_valid_owner_key("../etc/passwd"))
+        self.assertFalse(dc.is_valid_clip_id("../../secret"))
+        self.assertTrue(dc.is_valid_clip_id("a" * 32))
+
+    def test_audio_and_image_magic_byte_sniffing(self):
+        self.assertEqual(dc.sniff_audio_extension(b"ID3\x04\x00\x00\x00\x00\x00\x00\x00\x00"), ".mp3")
+        self.assertEqual(dc.sniff_audio_extension(b"\xff\xfb\x90\x00" + b"\x00" * 12), ".mp3")
+        self.assertEqual(dc.sniff_audio_extension(b"RIFF\x24\x00\x00\x00WAVEfmt "), ".wav")
+        self.assertEqual(dc.sniff_audio_extension(b"OggS\x00\x02\x00\x00\x00\x00\x00\x00"), ".ogg")
+        self.assertEqual(dc.sniff_audio_extension(b"\x00\x00\x00\x1cftypM4A \x00\x00"), ".m4a")
+        self.assertIsNone(dc.sniff_audio_extension(b"not-audio-payload"))
+
+        self.assertEqual(dc.sniff_image_extension(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01"), ".jpg")
+        self.assertEqual(dc.sniff_image_extension(b"\x89PNG\r\n\x1a\n\x00\x00\x00\r"), ".png")
+        self.assertEqual(dc.sniff_image_extension(b"RIFF\x10\x00\x00\x00WEBPVP8 "), ".webp")
+        self.assertIsNone(dc.sniff_image_extension(b"GIF89a\x01\x00\x01\x00\x00\x00"))
+
+    def test_avatar_cache_dir_rejects_traversal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner = dc.derive_owner_hash("user-1")
+            sha = "a" * 64
+            path = dc.avatar_cache_dir(tmp, owner, sha)
+            self.assertTrue(str(path).endswith(f"/avatars/{owner}/{sha}"))
+            with self.assertRaises(ValueError):
+                dc.avatar_cache_dir(tmp, "../bad", sha)
+            with self.assertRaises(ValueError):
+                dc.avatar_cache_dir(tmp, owner, "not-a-sha")
+
+    @unittest.skipIf(np is None, "numpy not installed in this Python environment")
+    def test_save_load_tamper_and_delete_source_info_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner = dc.derive_owner_hash("user-42")
+            sha = "b" * 64
+            source_info = {
+                "img_rgb_lst": [np.zeros((8, 8, 3), dtype=np.uint8)],
+                "M_c2o_lst": [np.eye(3, dtype=np.float32)],
+                "x_s_info_lst": [{"kp": np.ones((21, 3), dtype=np.float32), "scale": np.float32(1.25)}],
+                "meta": ("static", 1, None, True),
+            }
+            bundle_dir = dc.save_source_info_bundle(tmp, owner, sha, source_info, np_mod=np)
+            loaded = dc.load_source_info_bundle(tmp, owner, sha, np_mod=np)
+            self.assertIsNotNone(loaded)
+            np.testing.assert_array_equal(loaded["img_rgb_lst"][0], source_info["img_rgb_lst"][0])
+            np.testing.assert_array_almost_equal(loaded["M_c2o_lst"][0], source_info["M_c2o_lst"][0])
+            self.assertEqual(loaded["meta"], ("static", 1, None, True))
+            self.assertAlmostEqual(loaded["x_s_info_lst"][0]["scale"], 1.25, places=5)
+
+            # Wrong owner must not access another user's cached avatar.
+            other_owner = dc.derive_owner_hash("user-99")
+            self.assertIsNone(dc.load_source_info_bundle(tmp, other_owner, sha, np_mod=np))
+
+            # Tampered tensors.npz must fail closed.
+            (bundle_dir / "tensors.npz").write_bytes(b"corrupted")
+            self.assertIsNone(dc.load_source_info_bundle(tmp, owner, sha, np_mod=np))
+
+            # Owner deletion cleans up cleanly.
+            self.assertTrue(dc.delete_owner_avatars(tmp, owner))
+            self.assertFalse(dc.delete_owner_avatars(tmp, owner))
+
+    def test_daily_quota_and_clip_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner = dc.derive_owner_hash("user-7")
+            fixed_ts = 1797724800  # 2026-12-20T00:00:00Z
+            self.assertEqual(dc.check_and_record_turn_quota(tmp, owner, daily_limit=2, now_ts=fixed_ts), (True, 1))
+            self.assertEqual(dc.check_and_record_turn_quota(tmp, owner, daily_limit=2, now_ts=fixed_ts), (True, 2))
+            self.assertEqual(dc.check_and_record_turn_quota(tmp, owner, daily_limit=2, now_ts=fixed_ts), (False, 2))
+            # Next UTC day resets quota cleanly.
+            self.assertEqual(dc.check_and_record_turn_quota(tmp, owner, daily_limit=2, now_ts=fixed_ts + 86400), (True, 1))
+
+            clips_dir = pathlib.Path(tmp) / "clips"
+            clips_dir.mkdir(parents=True)
+            old_clip = clips_dir / ("a" * 32 + ".mp4")
+            fresh_clip = clips_dir / ("b" * 32 + ".mp4")
+            old_clip.write_bytes(b"old")
+            fresh_clip.write_bytes(b"fresh")
+            now = time.time()
+            os.utime(old_clip, (now - 7200, now - 7200))
+            os.utime(fresh_clip, (now, now))
+            self.assertEqual(dc.cleanup_expired_clips(tmp, ttl_sec=3600, now_ts=now), 1)
+            self.assertFalse(old_clip.exists())
+            self.assertTrue(fresh_clip.exists())
+
+    def test_source_info_bundle_json_no_pickle_guard_on_object_dtype(self):
+        if np is None:
+            self.skipTest("numpy not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            owner = dc.derive_owner_hash("user-obj")
+            sha = "c" * 64
+            with self.assertRaises(ValueError):
+                dc.save_source_info_bundle(
+                    tmp,
+                    owner,
+                    sha,
+                    {"bad": np.array([object()], dtype=object)},
+                    np_mod=np,
+                )
+            # Confirm no pickle file is ever emitted.
+            files = list(pathlib.Path(tmp).rglob("*.pkl")) + list(pathlib.Path(tmp).rglob("*.pickle"))
+            self.assertEqual(files, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
