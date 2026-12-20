@@ -1,0 +1,59 @@
+import importlib.util
+import pathlib
+import unittest
+
+MODULE_PATH = pathlib.Path(__file__).resolve().parents[1] / "api" / "talking_video.py"
+spec = importlib.util.spec_from_file_location("talking_video", MODULE_PATH)
+tv = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tv)
+
+
+class TalkingVideoAdapterTests(unittest.TestCase):
+    def test_safe_urls(self):
+        self.assertTrue(tv.is_safe_https_url("https://gpu.example.com/v1/render"))
+        self.assertFalse(tv.is_safe_https_url("http://gpu.example.com/v1/render"))
+        self.assertFalse(tv.is_safe_https_url("https://user:pass@gpu.example.com/v1"))
+        self.assertTrue(tv.is_safe_video_url("/api/v1/digital-human/talking-video/123.mp4"))
+        self.assertFalse(tv.is_safe_video_url("//cdn.example.com/a.mp4"))
+        self.assertFalse(tv.is_safe_video_url("javascript:alert(1)"))
+
+    def test_load_provider_config_fail_closed(self):
+        self.assertIsNone(tv.load_provider_config({}))
+        self.assertIsNone(tv.load_provider_config({
+            "TALKING_VIDEO_PROVIDER": "fal",
+            "TALKING_VIDEO_ENDPOINT": "https://fal.run/example",
+        }))  # missing API key
+        self.assertIsNone(tv.load_provider_config({
+            "TALKING_VIDEO_PROVIDER": "fal",
+            "TALKING_VIDEO_ENDPOINT": "http://insecure.example.com",
+            "TALKING_VIDEO_API_KEY": "secret",
+        }))  # insecure HTTP
+        cfg = tv.load_provider_config({
+            "TALKING_VIDEO_PROVIDER": "custom_gpu",
+            "TALKING_VIDEO_ENDPOINT": "https://gpu.internal/render",
+        })
+        self.assertEqual(cfg["provider"], "custom_gpu")
+
+    def test_validate_provider_response(self):
+        valid = tv.validate_provider_response({
+            "video_url": "/api/v1/digital-human/talking-video/ok.mp4",
+            "mime_type": "video/mp4",
+            "duration_sec": 3.5,
+            "sha256": "a" * 64,
+            "cache_hit": True,
+        }, "musetalk")
+        self.assertEqual(valid, {
+            "videoUrl": "/api/v1/digital-human/talking-video/ok.mp4",
+            "mimeType": "video/mp4",
+            "durationSec": 3.5,
+            "sha256": "a" * 64,
+            "provider": "musetalk",
+            "cacheHit": True,
+        })
+        self.assertIsNone(tv.validate_provider_response({"videoUrl": "http://bad.example.com/x.mp4"}, "fal"))
+        self.assertIsNone(tv.validate_provider_response({"videoUrl": "https://ok.example.com/x.mp4", "mimeType": "text/html"}, "fal"))
+        self.assertIsNone(tv.validate_provider_response({"videoUrl": "https://ok.example.com/x.mp4", "durationSec": 999}, "fal"))
+
+
+if __name__ == "__main__":
+    unittest.main()
