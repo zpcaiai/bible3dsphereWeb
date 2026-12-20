@@ -17,8 +17,8 @@ dc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dc)
 
 try:
-    import numpy as np  # type: ignore
-except ImportError:  # pragma: no cover
+    import numpy as np
+except ImportError:
     np = None
 
 
