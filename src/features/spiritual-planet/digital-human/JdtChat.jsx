@@ -11,11 +11,13 @@ import { JdtVoiceSession, rms, SpeechActivity } from './JdtVoiceSession'
 import { classifyCueViseme } from './JdtAvatarGeometry'
 import JdtCapabilitiesPanel from './JdtCapabilitiesPanel'
 import { JDT_PORTRAIT_URL } from './jdtPortrait'
+import { createTalkingVideoCache, requestTalkingVideo } from './JdtTalkingVideo'
 import { NEUTRAL_ANIMATION_FRAME, VISEME_SHAPES, createPreviewAnimationLoop } from './LocalPortraitVisemeAdapter'
 import './jdt.css'
 
 const JdtAvatarStage = lazy(() => import('./JdtAvatarStage'))
 const ExpressiveAvatarStage = lazy(() => import('./ExpressiveAvatarStage'))
+const JdtTalkingVideoPlayer = lazy(() => import('./JdtTalkingVideoPlayer'))
 const JdtRealtimeInput = lazy(() => import('./JdtRealtimeInput'))
 const PORTRAIT_LOOP_URL = '/assets/digital-human/xiaodi/linger-preview-loop.webp'
 const DRAFT_LIMIT = 4000
@@ -387,6 +389,9 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const [pendingRecordingMic, setPendingRecordingMic] = useState(null)
   const [playbackCue, setPlaybackCue] = useState(null)
   const [lipRuntime, setLipRuntime] = useState(null), [lipEnabled, setLipEnabled] = useState(false)
+  const [talkingVideo, setTalkingVideo] = useState(null)
+  const talkingVideoCacheRef = useRef(null)
+  if (!talkingVideoCacheRef.current) talkingVideoCacheRef.current = createTalkingVideoCache({ maxEntries: 16 })
   const lipHost = useRef(null)
   const voice = useRef(null), mouth = useRef(0), options = useRef(null)
   const memoryChange = useRef(null)
@@ -453,6 +458,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     updateAvatarExpression(NEUTRAL_ANIMATION_FRAME)
     setBubbleReadingIndex(null)
     setBubblePlaybackStarted(false)
+    setTalkingVideo(null)
     setRealtimeResumeRequest(null)
     setDuplexTurn(false)
   }, [updateAvatarExpression])
@@ -489,6 +495,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     const active = bubbleTtsRef.current
     bubbleTtsRef.current = null
     cleanupBubbleSession(active)
+    talkingVideoCacheRef.current?.clear()
     voice.current?.dispose(); voice.current = null
   }, [])
   useEffect(() => { endRef.current?.scrollIntoView?.({ block: 'nearest' }) }, [messages, busy])
@@ -1009,6 +1016,20 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
           const blob = await response.blob()
           if (bubbleGenRef.current !== gen || controller.signal.aborted) return
           if (blob && blob.size > 0) {
+            // Fire turn-based HD photo lip-sync video in parallel without delaying audio playback.
+            void requestTalkingVideo({
+              audioBlob: blob,
+              text: spokenText,
+              lang: langCode,
+              portraitUrl: JDT_PORTRAIT_URL,
+              voiceId: voiceName,
+              signal: controller.signal,
+              endpoint: `${API_BASE}/v1/digital-human/talking-video`,
+              cache: talkingVideoCacheRef.current,
+            }).then((video) => {
+              if (!video?.ok || bubbleGenRef.current !== gen || controller.signal.aborted) return
+              setTalkingVideo({ url: video.videoUrl, status: 'READY' })
+            }).catch(() => { /* silently keep portrait/3D fallback */ })
             const source = await toPlayableAudioSource(blob)
             if (bubbleGenRef.current !== gen || controller.signal.aborted) {
               if (source.revoke) URL.revokeObjectURL(source.url)
@@ -1429,7 +1450,19 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
           </div>}
           <div className="jdt-compose-avatar">
             <div className="jdt-compose-avatar-view">
-              {threeD && !lipEnabled ? (
+              {talkingVideo?.url && !lipEnabled ? (
+                <Suspense fallback={animatedPortrait}>
+                  <JdtTalkingVideoPlayer
+                    videoUrl={talkingVideo.url}
+                    posterUrl={JDT_PORTRAIT_URL}
+                    status={talkingVideo.status}
+                    lang={lang}
+                    muted
+                    onEnded={() => setTalkingVideo(null)}
+                    onError={() => setTalkingVideo(null)}
+                  />
+                </Suspense>
+              ) : threeD && !lipEnabled ? (
                 <Suspense fallback={animatedPortrait}>
                   <ExpressiveAvatarStage
                     manifestUrl={EXPRESSIVE_AVATAR_MANIFEST_PATH}

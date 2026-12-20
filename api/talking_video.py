@@ -1,0 +1,177 @@
+"""Fail-closed backend adapter for turn-based HD photo lip-sync video.
+
+Intended for the server-side runtime (HF Space backend or Python serverless) behind
+`POST /api/v1/digital-human/talking-video`.
+
+Required environment variables (never expose in frontend VITE_* variables):
+  - TALKING_VIDEO_PROVIDER: e.g. "custom_gpu", "fal", "replicate", or "aliyun"
+  - TALKING_VIDEO_ENDPOINT: HTTPS URL of the configured GPU lip-sync service
+  - TALKING_VIDEO_API_KEY:  Bearer API key for the provider (optional only if explicitly omitted by custom internal GPU gateway)
+
+If unconfigured, responds with HTTP 503 so the frontend silently falls back to Ling'er's
+photo/3D preview without errors or fake video output.
+"""
+
+from http.server import BaseHTTPRequestHandler
+from http.client import HTTPSConnection
+from urllib.parse import urlparse
+import json
+import os
+import re
+
+MAX_POST_BYTES = 6 * 1024 * 1024  # 6 MB ceiling for multipart audio upload
+DEFAULT_TIMEOUT_SEC = 25
+ALLOWED_MIME_TYPES = {"video/mp4", "video/webm", "video/quicktime"}
+SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+
+
+def is_safe_https_url(value: str) -> bool:
+    if not isinstance(value, str):
+        return False
+    raw = value.strip()
+    if not raw or len(raw) > 4096:
+        return False
+    parsed = urlparse(raw)
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.hostname)
+        and parsed.username is None
+        and parsed.password is None
+    )
+
+
+def is_safe_video_url(value: str) -> bool:
+    if not isinstance(value, str):
+        return False
+    raw = value.strip()
+    if not raw or len(raw) > 4096:
+        return False
+    if raw.startswith("/"):
+        return not raw.startswith("//")
+    return is_safe_https_url(raw)
+
+
+def load_provider_config(env=None):
+    source = os.environ if env is None else env
+    provider = (source.get("TALKING_VIDEO_PROVIDER") or "").strip().lower()
+    endpoint = (source.get("TALKING_VIDEO_ENDPOINT") or "").strip()
+    api_key = (source.get("TALKING_VIDEO_API_KEY") or "").strip()
+    if not provider or not is_safe_https_url(endpoint):
+        return None
+    if provider != "custom_gpu" and not api_key:
+        return None
+    return {
+        "provider": provider,
+        "endpoint": endpoint,
+        "api_key": api_key,
+    }
+
+
+def validate_provider_response(payload, provider_name: str):
+    if not isinstance(payload, dict):
+        return None
+    video_url = payload.get("videoUrl") or payload.get("video_url")
+    if not is_safe_video_url(video_url):
+        return None
+    mime_type = str(payload.get("mimeType") or payload.get("mime_type") or "video/mp4").strip().lower()
+    if mime_type not in ALLOWED_MIME_TYPES:
+        return None
+    duration_raw = payload.get("durationSec", payload.get("duration_sec"))
+    duration_sec = None
+    if duration_raw is not None:
+        try:
+            duration_sec = float(duration_raw)
+        except (TypeError, ValueError):
+            return None
+        if not (0 < duration_sec <= 180):
+            return None
+    sha256_raw = str(payload.get("sha256") or "").strip().lower()
+    sha256 = sha256_raw if SHA256_RE.match(sha256_raw) else None
+    return {
+        "videoUrl": video_url.strip(),
+        "mimeType": mime_type,
+        "durationSec": duration_sec,
+        "sha256": sha256,
+        "provider": provider_name[:64],
+        "cacheHit": bool(payload.get("cacheHit") or payload.get("cache_hit")),
+    }
+
+
+def _forward_to_provider(config, body_bytes: bytes, content_type: str, timeout_sec=DEFAULT_TIMEOUT_SEC):
+    parsed = urlparse(config["endpoint"])
+    port = parsed.port or 443
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    headers = {
+        "Content-Type": content_type or "application/octet-stream",
+        "Accept": "application/json",
+    }
+    if config["api_key"]:
+        headers["Authorization"] = f"Bearer {config['api_key']}"
+    conn = HTTPSConnection(parsed.hostname, port, timeout=timeout_sec)
+    try:
+        conn.request("POST", path, body=body_bytes, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read(2 * 1024 * 1024)
+        return resp.status, raw
+    finally:
+        conn.close()
+
+
+class handler(BaseHTTPRequestHandler):
+    def _send_json(self, status: int, payload: dict):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        config = load_provider_config()
+        if config is None:
+            self._send_json(503, {
+                "error": "TALKING_VIDEO_NOT_CONFIGURED",
+                "message": "Talking video GPU provider is not configured.",
+            })
+            return
+
+        length_header = self.headers.get("Content-Length", "0")
+        try:
+            content_length = int(length_header)
+        except ValueError:
+            self._send_json(400, {"error": "INVALID_CONTENT_LENGTH"})
+            return
+
+        if content_length <= 0 or content_length > MAX_POST_BYTES:
+            self._send_json(413 if content_length > MAX_POST_BYTES else 400, {
+                "error": "INVALID_PAYLOAD_SIZE",
+            })
+            return
+
+        body_bytes = self.rfile.read(content_length)
+        content_type = self.headers.get("Content-Type", "application/json")
+        try:
+            status, raw = _forward_to_provider(config, body_bytes, content_type)
+        except Exception:
+            self._send_json(502, {"error": "PROVIDER_UNREACHABLE"})
+            return
+
+        if status < 200 or status >= 300:
+            self._send_json(502, {"error": "PROVIDER_ERROR", "upstreamStatus": status})
+            return
+
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except Exception:
+            self._send_json(502, {"error": "PROVIDER_INVALID_JSON"})
+            return
+
+        validated = validate_provider_response(parsed, config["provider"])
+        if validated is None:
+            self._send_json(502, {"error": "PROVIDER_INVALID_RESPONSE"})
+            return
+
+        self._send_json(200, validated)
