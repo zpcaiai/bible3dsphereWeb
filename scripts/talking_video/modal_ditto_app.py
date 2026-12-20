@@ -269,7 +269,7 @@ class DittoService:
         if "/app" not in sys.path:
             sys.path.insert(0, "/app")
 
-        from stream_pipeline_offline import StreamSDK  # type: ignore[import-not-found]
+        from stream_pipeline_offline import StreamSDK
 
         self.sdk = StreamSDK(DITTO_CFG_PKL, DITTO_DATA_ROOT)
         self._lock = threading.Lock()
@@ -281,7 +281,7 @@ class DittoService:
         portrait_bytes: bytes | None,
         portrait_sha256: str | None,
     ) -> tuple[str, dict[str, Any], bool]:
-        import ditto_cache as dc  # type: ignore[import-not-found]
+        import ditto_cache as dc
 
         if portrait_bytes is not None:
             digest = dc.hash_bytes_sha256(portrait_bytes)
@@ -352,7 +352,7 @@ class DittoService:
         from fastapi import FastAPI, Header, Request
         from fastapi.responses import FileResponse, JSONResponse
 
-        import ditto_cache as dc  # type: ignore[import-not-found]
+        import ditto_cache as dc
 
         web = FastAPI(title="Ling'er Ditto Talking Video Worker")
 

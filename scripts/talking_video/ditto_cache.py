@@ -157,7 +157,10 @@ def save_source_info_bundle(
 ) -> Path:
     """Atomically persist Ditto `source_info` as manifest.json + tensors.npz (no pickle)."""
     if np_mod is None:
-        import numpy as np_mod  # type: ignore[no-redef]
+        import numpy
+        np_api = numpy
+    else:
+        np_api = np_mod
     target = avatar_cache_dir(volume_root, owner_key, portrait_sha256)
     target.mkdir(parents=True, exist_ok=True)
     arrays: dict[str, Any] = {}
@@ -169,7 +172,7 @@ def save_source_info_bundle(
     tmp_manifest = target / "manifest.tmp.json"
 
     with open(tmp_tensors, "wb") as f:
-        np_mod.savez(f, **arrays)
+        np_api.savez(f, **arrays)
     tensors_sha = hash_bytes_sha256(tmp_tensors.read_bytes())
     manifest = {
         "schema": CACHE_SCHEMA_VERSION,
@@ -195,7 +198,10 @@ def load_source_info_bundle(
 ) -> dict[str, Any] | None:
     """Load and integrity-verify cached `source_info`. Returns None on miss or tampering."""
     if np_mod is None:
-        import numpy as np_mod  # type: ignore[no-redef]
+        import numpy
+        np_api = numpy
+    else:
+        np_api = np_mod
     try:
         target = avatar_cache_dir(volume_root, owner_key, portrait_sha256)
     except ValueError:
@@ -215,10 +221,10 @@ def load_source_info_bundle(
         actual_sha = hash_bytes_sha256(tensors_path.read_bytes())
         if actual_sha != manifest.get("tensorsSha256"):
             return None
-        with np_mod.load(tensors_path, allow_pickle=False) as npz:
-            decoded = _decode_value(manifest["structure"], npz, np_mod)
+        with np_api.load(tensors_path, allow_pickle=False) as npz:
+            decoded = _decode_value(manifest["structure"], npz, np_api)
             return decoded if isinstance(decoded, dict) else None
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
         return None
 
 
@@ -262,7 +268,7 @@ def check_and_record_turn_quota(
             current = json.loads(record_path.read_text(encoding="utf-8"))
             if current.get("day") == day_bucket:
                 count = int(current.get("count", 0))
-        except Exception:
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
             count = 0
     if count >= daily_limit:
         return False, count
