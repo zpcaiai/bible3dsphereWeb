@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { createHeadAudioDriver, createMediaElementDriver, resetMediaElementDriverForTests, warmHeadAudio, visemeValuesToFrame } from '../digital-human/HeadAudioViseme'
+import { SPEECH_ENERGY_FLOOR, createHeadAudioDriver, createMediaElementDriver, resetMediaElementDriverForTests, warmHeadAudio, visemeValuesToFrame } from '../digital-human/HeadAudioViseme'
 import { JdtVoiceSession } from '../digital-human/JdtVoiceSession'
 import { NEUTRAL_ANIMATION_FRAME, VISEME_SHAPES, createPreviewAnimationLoop } from '../digital-human/LocalPortraitVisemeAdapter'
 
@@ -12,6 +12,20 @@ it('maps the strongest HeadAudio viseme to a portrait mouth shape scaled by leve
   expect(visemeValuesToFrame({ viseme_PP: 0.7, viseme_aa: 0.2 })).toMatchObject({ viseme: VISEME_SHAPES.BILABIAL })
   expect(visemeValuesToFrame({ viseme_U: 0.5 }).viseme).toBe(VISEME_SHAPES.ROUNDED)
   expect(visemeValuesToFrame({ viseme_sil: 1, viseme_aa: 0.01 }).viseme).toBe(VISEME_SHAPES.REST)
+})
+
+it('uses real audio energy to drive the jaw when visemes are absent or low, while keeping silence closed', () => {
+  expect(visemeValuesToFrame({}, 0)).toMatchObject({ viseme: VISEME_SHAPES.REST, speaking: false, jawOpen: 0 })
+  expect(visemeValuesToFrame({}, SPEECH_ENERGY_FLOOR * 0.5)).toMatchObject({ viseme: VISEME_SHAPES.REST, speaking: false, jawOpen: 0 })
+  expect(visemeValuesToFrame({ viseme_aa: 0.01 }, 0.005)).toMatchObject({ viseme: VISEME_SHAPES.REST, speaking: false, jawOpen: 0 })
+
+  const active = visemeValuesToFrame({}, 0.1)
+  expect(active).toMatchObject({ viseme: VISEME_SHAPES.OPEN, speaking: true })
+  expect(active.jawOpen).toBeCloseTo(0.375, 3)
+  expect(active.visemes).toBeUndefined()
+
+  const clipped = visemeValuesToFrame({ viseme_aa: 0.02 }, 1)
+  expect(clipped).toMatchObject({ viseme: VISEME_SHAPES.OPEN, speaking: true, jawOpen: 0.75 })
 })
 
 it('creates a driver that forwards HeadAudio values into frames', async () => {
@@ -143,7 +157,7 @@ it('lifts the jaw with loudness for under-classified speech but never opens clos
   expect(loud.viseme).toBe(quiet.viseme) // shape still comes from HeadAudio
   expect(visemeValuesToFrame({ viseme_aa: 0.65 }, 0.2).jawOpen).toBeCloseTo(0.82, 2) // never reduces
   expect(visemeValuesToFrame({ viseme_PP: 0.65 }, 0.3).jawOpen).toBeLessThan(0.1)
-  expect(visemeValuesToFrame({}, 0.5).speaking).toBe(false) // silence stays at rest
+  expect(visemeValuesToFrame({}, 0).speaking).toBe(false) // true silence stays at rest
   expect(visemeValuesToFrame({ viseme_I: 0.3 }, Number.NaN).jawOpen).toBeLessThan(0.2)
 })
 

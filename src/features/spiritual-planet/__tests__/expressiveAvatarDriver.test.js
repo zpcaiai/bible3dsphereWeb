@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { EMOTION_CUES, applyVisemes, planEmotionCue, visemesFromFrame } from '../digital-human/expressiveAvatarDriver'
+import { EMOTION_CUES, applyVisemes, hasActiveViseme, planEmotionCue, visemesFromFrame } from '../digital-human/expressiveAvatarDriver'
 import { REPLY_EMOTIONS } from '../digital-human/ReplyEmotion'
 import { REQUIRED_VISEMES } from '../digital-human/ExpressiveAvatarManifest'
 import faceCatalog from '../../../vendor/motion-engine/facs.json'
@@ -49,6 +49,14 @@ it('derives viseme weights from a folded frame so the mouth moves before HeadAud
   expect(visemesFromFrame({ viseme: 'OPEN', speaking: false, jawOpen: 0.8 })).toBeUndefined() // silence stays at rest
   expect(visemesFromFrame({ viseme: 'REST', speaking: true })).toBeUndefined()
   expect(visemesFromFrame(null)).toBeUndefined()
+})
+
+it('detects whether a raw viseme map carries any positive weight', () => {
+  expect(hasActiveViseme(null)).toBe(false)
+  expect(hasActiveViseme({})).toBe(false)
+  expect(hasActiveViseme({ viseme_aa: 0, viseme_O: 0 })).toBe(false)
+  expect(hasActiveViseme({ viseme_aa: 0.05 })).toBe(true)
+  expect(hasActiveViseme({ viseme_sil: 1 })).toBe(false)
 })
 
 it('opens the jaw with loudness independently of the classifier, capped and released at rest', () => {

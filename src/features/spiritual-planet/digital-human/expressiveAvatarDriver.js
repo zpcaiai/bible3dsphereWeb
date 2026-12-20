@@ -25,6 +25,12 @@ const SHAPE_TO_VISEME = Object.freeze({
   OPEN: 'viseme_aa', ROUNDED: 'viseme_O', BILABIAL: 'viseme_PP', DENTAL: 'viseme_E',
 })
 
+/** True when a raw Oculus viseme map carries at least one positive weight. */
+export function hasActiveViseme(visemes) {
+  if (!visemes || typeof visemes !== 'object') return false
+  return REQUIRED_VISEMES.some((key) => (Number(visemes[key]) || 0) > 0)
+}
+
 /**
  * Oculus viseme weights for a frame that has none (before HeadAudio is ready, or when it failed and the
  * text-timeline / RMS mouth drives the avatar). Maps the folded portrait shape to the nearest viseme so a

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { missingMorphTargets, validateExpressiveAvatarManifest } from './ExpressiveAvatarManifest'
-import { applyVisemes, planEmotionCue, visemesFromFrame } from './expressiveAvatarDriver'
+import { applyVisemes, hasActiveViseme, planEmotionCue, visemesFromFrame } from './expressiveAvatarDriver'
 
 const LOAD_TIMEOUT_MS = 45000
 
@@ -90,7 +90,8 @@ export default function ExpressiveAvatarStage({ manifestUrl, expressionRef, fall
       // Set before MotionEngine so the engine wraps it and keeps it running.
       head.opt.update = () => {
         const expr = expressionRef?.current
-        const peak = applyVisemes(head.mtAvatar, expr?.visemes || visemesFromFrame(expr), { jaw: expr?.speaking ? expr.jawOpen : 0 })
+        const visemes = hasActiveViseme(expr?.visemes) ? expr.visemes : visemesFromFrame(expr)
+        const peak = applyVisemes(head.mtAvatar, visemes, { jaw: expr?.speaking ? expr.jawOpen : 0 })
         const emotion = expr?.emotion || 'NONE'
         for (const action of planEmotionCue(lastEmotion, emotion, { reducedMotion: reduced })) {
           if (action.channel === 'face') engine.face.play(action.name)
@@ -98,6 +99,7 @@ export default function ExpressiveAvatarStage({ manifestUrl, expressionRef, fall
         }
         lastEmotion = emotion
         host.dataset.peak = String(Math.round(peak * 100))
+        host.dataset.speaking = expr?.speaking ? 'true' : 'false'
         host.dataset.emotion = emotion
       }
       engine = new MotionEngine(head, {})
