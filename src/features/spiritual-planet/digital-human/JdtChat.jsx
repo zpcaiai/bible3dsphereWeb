@@ -11,7 +11,7 @@ import { JdtVoiceSession, rms, SpeechActivity } from './JdtVoiceSession'
 import { classifyCueViseme } from './JdtAvatarGeometry'
 import JdtCapabilitiesPanel from './JdtCapabilitiesPanel'
 import { JDT_PORTRAIT_URL } from './jdtPortrait'
-import { createTalkingVideoCache, requestTalkingVideo } from './JdtTalkingVideo'
+import { createTalkingVideoCache, loadPortraitAsset, requestTalkingVideo } from './JdtTalkingVideo'
 import { NEUTRAL_ANIMATION_FRAME, VISEME_SHAPES, createPreviewAnimationLoop } from './LocalPortraitVisemeAdapter'
 import './jdt.css'
 
@@ -391,6 +391,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const [lipRuntime, setLipRuntime] = useState(null), [lipEnabled, setLipEnabled] = useState(false)
   const [talkingVideo, setTalkingVideo] = useState(null)
   const talkingVideoCacheRef = useRef(null)
+  const portraitAssetRef = useRef(null)
   if (!talkingVideoCacheRef.current) talkingVideoCacheRef.current = createTalkingVideoCache({ maxEntries: 16 })
   const lipHost = useRef(null)
   const voice = useRef(null), mouth = useRef(0), options = useRef(null)
@@ -1016,20 +1017,6 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
           const blob = await response.blob()
           if (bubbleGenRef.current !== gen || controller.signal.aborted) return
           if (blob && blob.size > 0) {
-            // Fire turn-based HD photo lip-sync video in parallel without delaying audio playback.
-            void requestTalkingVideo({
-              audioBlob: blob,
-              text: spokenText,
-              lang: langCode,
-              portraitUrl: JDT_PORTRAIT_URL,
-              voiceId: voiceName,
-              signal: controller.signal,
-              endpoint: `${API_BASE}/v1/digital-human/talking-video`,
-              cache: talkingVideoCacheRef.current,
-            }).then((video) => {
-              if (!video?.ok || bubbleGenRef.current !== gen || controller.signal.aborted) return
-              setTalkingVideo({ url: video.videoUrl, status: 'READY' })
-            }).catch(() => { /* silently keep portrait/3D fallback */ })
             const source = await toPlayableAudioSource(blob)
             if (bubbleGenRef.current !== gen || controller.signal.aborted) {
               if (source.revoke) URL.revokeObjectURL(source.url)
@@ -1039,6 +1026,29 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
             session.revoke = source.revoke
             const audio = new globalThis.Audio(source.url)
             session.audio = audio
+            // Fire turn-based HD photo lip-sync video in parallel without delaying audio playback.
+            void (async () => {
+              if (!portraitAssetRef.current) {
+                portraitAssetRef.current = await loadPortraitAsset(JDT_PORTRAIT_URL, { signal: controller.signal }).catch(() => null)
+              }
+              if (bubbleGenRef.current !== gen || controller.signal.aborted) return
+              const asset = portraitAssetRef.current
+              const video = await requestTalkingVideo({
+                audioBlob: blob,
+                portraitBlob: asset?.blob || null,
+                portraitSha256: asset?.sha256 || '',
+                ownerId: user?.id || user?.email || '',
+                text: spokenText,
+                lang: langCode,
+                portraitUrl: JDT_PORTRAIT_URL,
+                voiceId: voiceName,
+                signal: controller.signal,
+                endpoint: `${API_BASE}/v1/digital-human/talking-video`,
+                cache: talkingVideoCacheRef.current,
+              })
+              if (!video?.ok || bubbleGenRef.current !== gen || controller.signal.aborted || audio.ended) return
+              setTalkingVideo({ url: video.videoUrl, status: 'READY', mediaElement: audio })
+            })().catch(() => { /* silently keep portrait/3D fallback */ })
             audio.onended = () => {
               finishPlayback(session.mediaStarted)
             }
@@ -1455,6 +1465,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
                   <JdtTalkingVideoPlayer
                     videoUrl={talkingVideo.url}
                     posterUrl={JDT_PORTRAIT_URL}
+                    mediaElement={talkingVideo.mediaElement || null}
                     status={talkingVideo.status}
                     lang={lang}
                     muted

@@ -47,13 +47,48 @@ describe('JdtTalkingVideo', () => {
     expect(validateTalkingVideoResponse(null).ok).toBe(false)
   })
 
-  it('produces deterministic cache keys without storing raw reply text', () => {
-    const k1 = talkingVideoCacheKey({ text: '你好   灵儿', voiceId: 'v1', lang: 'ZH', portraitUrl: '/linger.webp' })
-    const k2 = talkingVideoCacheKey({ text: '你好 灵儿', voiceId: 'v1', lang: 'zh', portraitUrl: '/linger.webp' })
-    const k3 = talkingVideoCacheKey({ text: '另一句话', voiceId: 'v1', lang: 'zh', portraitUrl: '/linger.webp' })
+  it('produces deterministic cache keys without storing raw reply text and isolates owners/portraits', () => {
+    const k1 = talkingVideoCacheKey({ text: '你好   灵儿', voiceId: 'v1', lang: 'ZH', portraitUrl: '/linger.webp', ownerId: 'u1', portraitSha256: 'a'.repeat(64) })
+    const k2 = talkingVideoCacheKey({ text: '你好 灵儿', voiceId: 'v1', lang: 'zh', portraitUrl: '/linger.webp', ownerId: 'u1', portraitSha256: 'a'.repeat(64) })
+    const k3 = talkingVideoCacheKey({ text: '另一句话', voiceId: 'v1', lang: 'zh', portraitUrl: '/linger.webp', ownerId: 'u1', portraitSha256: 'a'.repeat(64) })
+    const kOtherOwner = talkingVideoCacheKey({ text: '你好 灵儿', voiceId: 'v1', lang: 'zh', portraitUrl: '/linger.webp', ownerId: 'u2', portraitSha256: 'a'.repeat(64) })
+    const kOtherPortrait = talkingVideoCacheKey({ text: '你好 灵儿', voiceId: 'v1', lang: 'zh', portraitUrl: '/linger.webp', ownerId: 'u1', portraitSha256: 'b'.repeat(64) })
     expect(k1).toBe(k2)
     expect(k1).not.toBe(k3)
+    expect(k1).not.toBe(kOtherOwner)
+    expect(k1).not.toBe(kOtherPortrait)
     expect(k1).not.toContain('你好')
+  })
+
+  it('sends ownerId, portraitSha256, and portrait blob when posting audio FormData', async () => {
+    let capturedBody = null
+    const fetchImpl = vi.fn(async (_url, init) => {
+      capturedBody = init.body
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ videoUrl: '/api/v1/digital-human/talking-video/clips/0123456789abcdef0123456789abcdef.mp4', mimeType: 'video/mp4' }),
+      }
+    })
+    const audioBlob = new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/wav' })
+    const portraitBlob = new Blob([new Uint8Array([4, 5, 6])], { type: 'image/webp' })
+    const sha = 'c'.repeat(64)
+    const result = await requestTalkingVideo({
+      audioBlob,
+      portraitBlob,
+      portraitSha256: sha,
+      ownerId: 'user-42',
+      text: '平安',
+      lang: 'zh',
+      portraitUrl: '/linger.webp',
+      fetchImpl,
+    })
+    expect(result.ok).toBe(true)
+    expect(capturedBody).toBeInstanceOf(FormData)
+    expect(capturedBody.get('ownerId')).toBe('user-42')
+    expect(capturedBody.get('portraitSha256')).toBe(sha)
+    expect(capturedBody.get('portrait')).toBeTruthy()
+    expect(capturedBody.get('audio')).toBeTruthy()
   })
 
   it('evicts least-recently-used entries and revokes blob URLs', () => {
