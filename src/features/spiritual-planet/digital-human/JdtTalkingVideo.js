@@ -1,0 +1,222 @@
+// Fail-closed frontend client and bounded LRU cache for turn-based photo lip-sync video.
+// Expects an authenticated backend endpoint that invokes a Chinese-capable audio-driven
+// video generator (e.g. MuseTalk/Ditto/EchoMimic on GPU or a managed provider API).
+// No provider keys or secrets belong in browser source.
+
+export const DEFAULT_TALKING_VIDEO_ENDPOINT = '/api/v1/digital-human/talking-video'
+export const DEFAULT_TALKING_VIDEO_TIMEOUT_MS = 15000
+const ALLOWED_MIME_TYPES = new Set(['video/mp4', 'video/webm', 'video/quicktime'])
+const MAX_DURATION_SEC = 180
+
+/** Allows same-origin relative paths, https URLs, or blob URLs without embedded credentials. */
+export function isValidVideoUrl(value) {
+  if (typeof value !== 'string') return false
+  const raw = value.trim()
+  if (!raw || raw.length > 4096) return false
+  if (raw.startsWith('/')) return !raw.startsWith('//')
+  if (raw.startsWith('blob:')) {
+    try {
+      const parsed = new URL(raw)
+      return parsed.protocol === 'blob:'
+    } catch {
+      return false
+    }
+  }
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'https:') return false
+    if (parsed.username || parsed.password) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Strict validation of backend talking-video response payloads. */
+export function validateTalkingVideoResponse(payload) {
+  if (!payload || typeof payload !== 'object') {
+    return { ok: false, reason: 'INVALID', error: 'Response must be an object' }
+  }
+  if (!isValidVideoUrl(payload.videoUrl)) {
+    return { ok: false, reason: 'INVALID', error: 'Invalid videoUrl' }
+  }
+  const mimeType = typeof payload.mimeType === 'string' ? payload.mimeType.toLowerCase().trim() : 'video/mp4'
+  if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+    return { ok: false, reason: 'INVALID', error: 'Unsupported video mimeType' }
+  }
+  const durationSec = payload.durationSec === undefined ? null : Number(payload.durationSec)
+  if (durationSec !== null && (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > MAX_DURATION_SEC)) {
+    return { ok: false, reason: 'INVALID', error: 'Invalid durationSec' }
+  }
+  const sha256 = typeof payload.sha256 === 'string' && /^[a-f0-9]{64}$/.test(payload.sha256)
+    ? payload.sha256
+    : null
+  const provider = typeof payload.provider === 'string' && payload.provider.trim()
+    ? payload.provider.trim().slice(0, 64)
+    : null
+  return {
+    ok: true,
+    videoUrl: payload.videoUrl.trim(),
+    mimeType,
+    durationSec,
+    sha256,
+    provider,
+    cacheHit: payload.cacheHit === true,
+  }
+}
+
+function fnv1aHex(input) {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+/**
+ * Deterministic, bounded cache key that avoids storing raw reply text directly.
+ */
+export function talkingVideoCacheKey({ text = '', voiceId = '', lang = 'zh', portraitUrl = '' } = {}) {
+  const normalized = [
+    String(lang || 'zh').trim().toLowerCase(),
+    String(voiceId || '').trim(),
+    String(portraitUrl || '').trim(),
+    String(text || '').trim().replace(/\s+/g, ' '),
+  ].join('\u001f')
+  return `tv:${normalized.length}:${fnv1aHex(normalized)}:${fnv1aHex(normalized.split('').reverse().join(''))}`
+}
+
+/**
+ * Bounded LRU cache for generated talking videos. Revokes evicted/cleared blob URLs.
+ */
+export function createTalkingVideoCache({ maxEntries = 24, revokeObjectUrl = (u) => globalThis.URL?.revokeObjectURL?.(u) } = {}) {
+  const limit = Math.max(1, Math.floor(maxEntries))
+  const entries = new Map()
+
+  const revokeIfBlob = (entry) => {
+    if (entry?.videoUrl?.startsWith('blob:')) {
+      try { revokeObjectUrl(entry.videoUrl) } catch { /* ignore */ }
+    }
+  }
+
+  return {
+    get(key) {
+      if (!entries.has(key)) return null
+      const entry = entries.get(key)
+      entries.delete(key)
+      entries.set(key, entry)
+      return entry
+    },
+    set(key, entry) {
+      if (!key || !entry || !isValidVideoUrl(entry.videoUrl)) return false
+      if (entries.has(key)) {
+        const previous = entries.get(key)
+        entries.delete(key)
+        if (previous.videoUrl !== entry.videoUrl) revokeIfBlob(previous)
+      }
+      entries.set(key, entry)
+      while (entries.size > limit) {
+        const oldestKey = entries.keys().next().value
+        const oldest = entries.get(oldestKey)
+        entries.delete(oldestKey)
+        revokeIfBlob(oldest)
+      }
+      return true
+    },
+    delete(key) {
+      if (!entries.has(key)) return false
+      const entry = entries.get(key)
+      entries.delete(key)
+      revokeIfBlob(entry)
+      return true
+    },
+    clear() {
+      for (const entry of entries.values()) revokeIfBlob(entry)
+      entries.clear()
+    },
+    get size() {
+      return entries.size
+    },
+  }
+}
+
+/**
+ * Request a turn-based talking video from the backend endpoint.
+ * Fails closed to { ok: false, reason } so callers always fall back cleanly to the portrait or 3D preview.
+ */
+export async function requestTalkingVideo({
+  audioBlob = null,
+  text = '',
+  lang = 'zh',
+  portraitUrl = '',
+  voiceId = '',
+  signal,
+  timeoutMs = DEFAULT_TALKING_VIDEO_TIMEOUT_MS,
+  endpoint = DEFAULT_TALKING_VIDEO_ENDPOINT,
+  cache = null,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (signal?.aborted) return { ok: false, reason: 'ABORTED' }
+  if (typeof fetchImpl !== 'function') return { ok: false, reason: 'UNAVAILABLE' }
+  if (!isValidVideoUrl(endpoint)) return { ok: false, reason: 'INVALID' }
+
+  const key = talkingVideoCacheKey({ text, voiceId, lang, portraitUrl })
+  const cached = cache?.get(key)
+  if (cached) return { ...cached, ok: true, cacheHit: true, cacheKey: key }
+
+  const controller = new AbortController()
+  let timedOut = false
+  const onAbort = () => controller.abort()
+  if (signal) signal.addEventListener('abort', onAbort, { once: true })
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+
+  try {
+    let body
+    let headers
+    if (audioBlob) {
+      const form = new FormData()
+      form.append('audio', audioBlob, 'reply.wav')
+      form.append('lang', String(lang || 'zh'))
+      if (portraitUrl) form.append('portraitUrl', String(portraitUrl))
+      if (voiceId) form.append('voiceId', String(voiceId))
+      if (text) form.append('text', String(text))
+      body = form
+    } else {
+      headers = { 'Content-Type': 'application/json' }
+      body = JSON.stringify({ text, lang, portraitUrl, voiceId })
+    }
+
+    const response = await fetchImpl(endpoint, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body,
+      signal: controller.signal,
+    })
+
+    if (response.status === 404 || response.status === 501 || response.status === 503) {
+      return { ok: false, reason: 'UNAVAILABLE', status: response.status }
+    }
+    if (!response.ok) {
+      return { ok: false, reason: 'ERROR', status: response.status }
+    }
+
+    const data = await response.json().catch(() => null)
+    const validated = validateTalkingVideoResponse(data)
+    if (!validated.ok) return validated
+
+    cache?.set(key, validated)
+    return { ...validated, cacheKey: key }
+  } catch (error) {
+    if (timedOut) return { ok: false, reason: 'TIMEOUT' }
+    if (signal?.aborted || error?.name === 'AbortError') return { ok: false, reason: 'ABORTED' }
+    return { ok: false, reason: 'ERROR' }
+  } finally {
+    clearTimeout(timer)
+    if (signal) signal.removeEventListener('abort', onAbort)
+  }
+}
