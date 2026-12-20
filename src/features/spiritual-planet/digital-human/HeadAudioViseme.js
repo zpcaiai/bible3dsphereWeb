@@ -22,10 +22,15 @@ const PEAK = 0.65 // HeadAudio's default per-viseme maximum
 const MIN_ACTIVE = 0.04
 const ENERGY_GAIN = 5 // RMS of speech is ~0.05-0.2
 const ENERGY_JAW_CAP = 0.75
+// RMS speech floor (~-36 dBFS). Below this is silence/noise floor and must stay closed.
+export const SPEECH_ENERGY_FLOOR = 0.015
 
 /**
  * Pure mapping from HeadAudio blend-shape values ({ viseme_aa: 0..PEAK, ... }) to a portrait frame.
  * The strongest viseme wins; its value scales the jaw so soft speech opens less.
+ * When HeadAudio has not yet emitted a viseme (startup latency) or dips below threshold on
+ * non-English speech while real audio energy is present, fall back to a loudness-scaled jaw.
+ * Silence (energy below SPEECH_ENERGY_FLOOR) always returns the closed neutral frame.
  */
 export function visemeValuesToFrame(values, energy = 0) {
   let best = null
@@ -34,12 +39,22 @@ export function visemeValuesToFrame(values, energy = 0) {
     const value = Number(values?.[key]) || 0
     if (value > bestValue) { best = key; bestValue = value }
   }
-  if (!best || bestValue < MIN_ACTIVE) return { ...NEUTRAL_ANIMATION_FRAME }
+  const rms = Math.max(0, Number(energy) || 0)
+  const energyJaw = Math.min(1, rms * ENERGY_GAIN) * ENERGY_JAW_CAP
+  if (!best || bestValue < MIN_ACTIVE) {
+    if (rms < SPEECH_ENERGY_FLOOR) return { ...NEUTRAL_ANIMATION_FRAME }
+    return {
+      ...NEUTRAL_ANIMATION_FRAME,
+      viseme: VISEME_SHAPES.OPEN,
+      jawOpen: Number(energyJaw.toFixed(3)),
+      speaking: true,
+    }
+  }
   const [viseme, jaw, round, press] = VISEME_FOLD[best]
   const level = Math.min(1, bestValue / PEAK)
   // The classifier is trained on English, so other languages under-open the jaw. Loudness is
   // language-independent: let it lift the jaw (never for closed lips) while the shape stays HeadAudio's.
-  const loudJaw = viseme === VISEME_SHAPES.BILABIAL ? 0 : Math.min(1, Math.max(0, Number(energy) || 0) * ENERGY_GAIN) * ENERGY_JAW_CAP
+  const loudJaw = viseme === VISEME_SHAPES.BILABIAL ? 0 : energyJaw
   return {
     ...NEUTRAL_ANIMATION_FRAME,
     viseme,
