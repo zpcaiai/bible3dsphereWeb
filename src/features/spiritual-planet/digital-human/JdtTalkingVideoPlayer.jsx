@@ -1,12 +1,17 @@
 import { useEffect, useRef } from 'react'
 
+const SYNC_DRIFT_SEC = 0.12
+
 /**
  * Accessible turn-based talking video player for Ling'er's photo lip-sync clip.
+ * When `mediaElement` (the active TTS <audio>) is provided, aligns `video.currentTime`
+ * to the live audio clock, mirrors play/pause/ended, and bails out if audio already ended.
  * Always falls back cleanly via `onError` if playback or decoding fails.
  */
 export default function JdtTalkingVideoPlayer({
   videoUrl,
   posterUrl,
+  mediaElement = null,
   status = 'READY',
   lang = 'zh',
   muted = false,
@@ -20,22 +25,89 @@ export default function JdtTalkingVideoPlayer({
     const node = videoRef.current
     if (!node || !videoUrl) return undefined
     let cancelled = false
-    node.currentTime = 0
-    const playPromise = node.play?.()
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch((error) => {
-        if (!cancelled) onError?.(error)
-      })
+
+    const alignTime = () => {
+      if (!mediaElement) return
+      const target = Number(mediaElement.currentTime)
+      if (!Number.isFinite(target) || target < 0) return
+      const duration = Number(node.duration)
+      const clamped = Number.isFinite(duration) && duration > 0
+        ? Math.min(target, Math.max(0, duration - 0.05))
+        : target
+      if (Math.abs((Number(node.currentTime) || 0) - clamped) > SYNC_DRIFT_SEC) {
+        try {
+          node.currentTime = clamped
+        } catch {
+          /* ignore seek before metadata is ready */
+        }
+      }
     }
+
+    const startPlayback = () => {
+      if (cancelled) return
+      if (mediaElement?.ended) {
+        onEnded?.()
+        return
+      }
+      alignTime()
+      if (mediaElement?.paused) {
+        try { node.pause?.() } catch { /* ignore */ }
+        return
+      }
+      const playPromise = node.play?.()
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch((error) => {
+          if (!cancelled) onError?.(error)
+        })
+      }
+    }
+
+    const onAudioPlay = () => startPlayback()
+    const onAudioPause = () => {
+      if (!cancelled) {
+        try { node.pause?.() } catch { /* ignore */ }
+      }
+    }
+    const onAudioSeeked = () => alignTime()
+    const onAudioEnded = () => {
+      if (!cancelled) onEnded?.()
+    }
+    const onLoadedMetadata = () => startPlayback()
+
+    if (mediaElement?.ended) {
+      onEnded?.()
+      return undefined
+    }
+
+    node.addEventListener?.('loadedmetadata', onLoadedMetadata)
+    if (mediaElement) {
+      mediaElement.addEventListener?.('play', onAudioPlay)
+      mediaElement.addEventListener?.('pause', onAudioPause)
+      mediaElement.addEventListener?.('seeked', onAudioSeeked)
+      mediaElement.addEventListener?.('ended', onAudioEnded)
+    }
+
+    if (!mediaElement) {
+      try { node.currentTime = 0 } catch { /* ignore */ }
+    }
+    startPlayback()
+
     return () => {
       cancelled = true
+      node.removeEventListener?.('loadedmetadata', onLoadedMetadata)
+      if (mediaElement) {
+        mediaElement.removeEventListener?.('play', onAudioPlay)
+        mediaElement.removeEventListener?.('pause', onAudioPause)
+        mediaElement.removeEventListener?.('seeked', onAudioSeeked)
+        mediaElement.removeEventListener?.('ended', onAudioEnded)
+      }
       try {
         node.pause?.()
       } catch {
         /* ignore */
       }
     }
-  }, [videoUrl, onError])
+  }, [videoUrl, mediaElement, onEnded, onError])
 
   if (!videoUrl && status !== 'GENERATING') return null
 

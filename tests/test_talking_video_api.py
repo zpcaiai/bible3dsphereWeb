@@ -72,6 +72,27 @@ class TalkingVideoAdapterTests(unittest.TestCase):
         self.assertIsNone(tv.build_clip_upstream_url("http://insecure.example.com/render", clip_id))
         self.assertIsNone(tv.build_clip_upstream_url("https://ws--linger-ditto.modal.run/render", "bad"))
 
+    def test_avatar_bake_and_delete_helpers(self):
+        owner_key = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        self.assertTrue(tv.is_avatar_bake_path("/api/v1/digital-human/talking-video/avatars/bake"))
+        self.assertTrue(tv.is_avatar_bake_path("/avatars/bake?retry=1"))
+        self.assertFalse(tv.is_avatar_bake_path("/avatars/other"))
+
+        self.assertEqual(tv.extract_owner_key(f"/api/v1/digital-human/talking-video/avatars/{owner_key}"), owner_key)
+        self.assertEqual(tv.extract_owner_key(f"/avatars/{owner_key}"), owner_key)
+        self.assertIsNone(tv.extract_owner_key("/avatars/../../etc/passwd"))
+        self.assertIsNone(tv.extract_owner_key("/avatars/short"))
+
+        self.assertEqual(
+            tv.build_avatar_upstream_url("https://ws--linger-ditto.modal.run/render"),
+            "https://ws--linger-ditto.modal.run/avatars/bake",
+        )
+        self.assertEqual(
+            tv.build_avatar_upstream_url("https://ws--linger-ditto.modal.run/v1/render", owner_key),
+            f"https://ws--linger-ditto.modal.run/v1/avatars/{owner_key}",
+        )
+        self.assertIsNone(tv.build_avatar_upstream_url("https://ws--linger-ditto.modal.run/render", "not-hex"))
+
 
 if __name__ == "__main__":
     unittest.main()

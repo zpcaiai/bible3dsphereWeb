@@ -76,15 +76,37 @@ function fnv1aHex(input) {
 
 /**
  * Deterministic, bounded cache key that avoids storing raw reply text directly.
+ * Scoped by ownerId and portraitSha256 so different users/portraits never collide.
  */
-export function talkingVideoCacheKey({ text = '', voiceId = '', lang = 'zh', portraitUrl = '' } = {}) {
+export function talkingVideoCacheKey({ text = '', voiceId = '', lang = 'zh', portraitUrl = '', portraitSha256 = '', ownerId = '' } = {}) {
   const normalized = [
+    String(ownerId || '').trim(),
+    String(portraitSha256 || '').trim().toLowerCase(),
     String(lang || 'zh').trim().toLowerCase(),
     String(voiceId || '').trim(),
     String(portraitUrl || '').trim(),
     String(text || '').trim().replace(/\s+/g, ' '),
   ].join('\u001f')
   return `tv:${normalized.length}:${fnv1aHex(normalized)}:${fnv1aHex(normalized.split('').reverse().join(''))}`
+}
+
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/
+
+/** Load a same-origin portrait image blob and compute its SHA-256 hex digest once. */
+export async function loadPortraitAsset(portraitUrl, { signal, fetchImpl = globalThis.fetch } = {}) {
+  if (!isValidVideoUrl(portraitUrl) || typeof fetchImpl !== 'function') return null
+  if (signal?.aborted) return null
+  const response = await fetchImpl(portraitUrl, { signal, cache: 'force-cache' })
+  if (!response?.ok || typeof response.blob !== 'function') return null
+  const blob = await response.blob()
+  if (!blob || !blob.size) return null
+  let sha256 = ''
+  if (typeof blob.arrayBuffer === 'function' && globalThis.crypto?.subtle?.digest) {
+    const bytes = await blob.arrayBuffer()
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+    sha256 = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+  }
+  return { blob, sha256 }
 }
 
 /**
@@ -147,6 +169,9 @@ export function createTalkingVideoCache({ maxEntries = 24, revokeObjectUrl = (u)
  */
 export async function requestTalkingVideo({
   audioBlob = null,
+  portraitBlob = null,
+  portraitSha256 = '',
+  ownerId = '',
   text = '',
   lang = 'zh',
   portraitUrl = '',
@@ -161,7 +186,11 @@ export async function requestTalkingVideo({
   if (typeof fetchImpl !== 'function') return { ok: false, reason: 'UNAVAILABLE' }
   if (!isValidVideoUrl(endpoint)) return { ok: false, reason: 'INVALID' }
 
-  const key = talkingVideoCacheKey({ text, voiceId, lang, portraitUrl })
+  const safeOwnerId = String(ownerId || '').trim()
+  const rawSha = String(portraitSha256 || '').trim().toLowerCase()
+  const safePortraitSha = SHA256_HEX_RE.test(rawSha) ? rawSha : ''
+
+  const key = talkingVideoCacheKey({ text, voiceId, lang, portraitUrl, portraitSha256: safePortraitSha, ownerId: safeOwnerId })
   const cached = cache?.get(key)
   if (cached) return { ...cached, ok: true, cacheHit: true, cacheKey: key }
 
@@ -181,13 +210,23 @@ export async function requestTalkingVideo({
       const form = new FormData()
       form.append('audio', audioBlob, 'reply.wav')
       form.append('lang', String(lang || 'zh'))
+      if (safeOwnerId) form.append('ownerId', safeOwnerId)
+      if (safePortraitSha) form.append('portraitSha256', safePortraitSha)
+      if (portraitBlob) form.append('portrait', portraitBlob, 'portrait.webp')
       if (portraitUrl) form.append('portraitUrl', String(portraitUrl))
       if (voiceId) form.append('voiceId', String(voiceId))
       if (text) form.append('text', String(text))
       body = form
     } else {
       headers = { 'Content-Type': 'application/json' }
-      body = JSON.stringify({ text, lang, portraitUrl, voiceId })
+      body = JSON.stringify({
+        text,
+        lang,
+        portraitUrl,
+        voiceId,
+        ...(safeOwnerId ? { ownerId: safeOwnerId } : {}),
+        ...(safePortraitSha ? { portraitSha256: safePortraitSha } : {}),
+      })
     }
 
     const response = await fetchImpl(endpoint, {
