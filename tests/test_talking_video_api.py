@@ -1,3 +1,4 @@
+import json
 import importlib.util
 import pathlib
 import unittest
@@ -73,25 +74,74 @@ class TalkingVideoAdapterTests(unittest.TestCase):
         self.assertIsNone(tv.build_clip_upstream_url("https://ws--linger-ditto.modal.run/render", "bad"))
 
     def test_avatar_bake_and_delete_helpers(self):
-        owner_key = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
         self.assertTrue(tv.is_avatar_bake_path("/api/v1/digital-human/talking-video/avatars/bake"))
         self.assertTrue(tv.is_avatar_bake_path("/avatars/bake?retry=1"))
         self.assertFalse(tv.is_avatar_bake_path("/avatars/other"))
 
-        self.assertEqual(tv.extract_owner_key(f"/api/v1/digital-human/talking-video/avatars/{owner_key}"), owner_key)
-        self.assertEqual(tv.extract_owner_key(f"/avatars/{owner_key}"), owner_key)
-        self.assertIsNone(tv.extract_owner_key("/avatars/../../etc/passwd"))
-        self.assertIsNone(tv.extract_owner_key("/avatars/short"))
+        # Delete only targets the caller's own data; an owner key in the URL is no longer accepted.
+        self.assertTrue(tv.is_avatar_delete_path("/api/v1/digital-human/talking-video/avatars/me"))
+        self.assertTrue(tv.is_avatar_delete_path("/avatars/me"))
+        self.assertFalse(tv.is_avatar_delete_path("/avatars/a1b2c3d4e5f60718293a4b5c6d7e8f90"))
+        self.assertFalse(tv.is_avatar_delete_path("/avatars/../../etc/passwd"))
+
+        # The Modal worker exposes POST /bake and DELETE /avatars/me.
+        self.assertEqual(
+            tv.build_avatar_upstream_url("https://ws--linger-ditto.modal.run/render", "bake"),
+            "https://ws--linger-ditto.modal.run/bake",
+        )
+        self.assertEqual(
+            tv.build_avatar_upstream_url("https://ws--linger-ditto.modal.run/v1/render", "me"),
+            "https://ws--linger-ditto.modal.run/v1/avatars/me",
+        )
+        self.assertIsNone(tv.build_avatar_upstream_url("https://ws--linger-ditto.modal.run/render", "other"))
+        self.assertIsNone(tv.build_avatar_upstream_url("http://insecure.example.com/render", "bake"))
+
+    def test_parse_identity_payload(self):
+        self.assertEqual(tv.parse_identity_payload({"ok": True, "user": {"id": 42, "email": "a@b.c"}}), "42")
+        self.assertEqual(tv.parse_identity_payload({"ok": True, "user": {"email": "a@b.c"}}), "a@b.c")
+        self.assertIsNone(tv.parse_identity_payload({"ok": False, "user": {"id": 42}}))
+        self.assertIsNone(tv.parse_identity_payload({"ok": True, "user": None}))
+        self.assertIsNone(tv.parse_identity_payload({"ok": True, "user": {"id": True}}))
+        self.assertIsNone(tv.parse_identity_payload({"ok": True, "user": {"id": "x" * 300}}))
+        self.assertIsNone(tv.parse_identity_payload({"ok": True, "user": {"id": "a\nb"}}))
+        self.assertIsNone(tv.parse_identity_payload([]))
+
+    def test_resolve_owner_identity_verifies_session_and_rejects_guests(self):
+        calls = []
+
+        def fake_fetch(url, cookie, authorization):
+            calls.append((url, cookie, authorization))
+            return 200, json.dumps({"ok": True, "user": {"id": "user-7"}}).encode("utf-8")
+
+        # Guest: no cookie, no bearer -> never calls the auth service.
+        self.assertIsNone(tv.resolve_owner_identity("", "", env={}, fetch=fake_fetch))
+        self.assertEqual(calls, [])
 
         self.assertEqual(
-            tv.build_avatar_upstream_url("https://ws--linger-ditto.modal.run/render"),
-            "https://ws--linger-ditto.modal.run/avatars/bake",
+            tv.resolve_owner_identity("session=abc", "Bearer t", env={}, fetch=fake_fetch),
+            "user-7",
         )
-        self.assertEqual(
-            tv.build_avatar_upstream_url("https://ws--linger-ditto.modal.run/v1/render", owner_key),
-            f"https://ws--linger-ditto.modal.run/v1/avatars/{owner_key}",
-        )
-        self.assertIsNone(tv.build_avatar_upstream_url("https://ws--linger-ditto.modal.run/render", "not-hex"))
+        self.assertEqual(calls[-1], (tv.DEFAULT_AUTH_ME_URL, "session=abc", "Bearer t"))
+
+        def rejecting_fetch(url, cookie, authorization):
+            return 401, b'{"ok": false}'
+
+        self.assertIsNone(tv.resolve_owner_identity("session=expired", "", env={}, fetch=rejecting_fetch))
+
+        def html_fetch(url, cookie, authorization):
+            return 200, b"<html>login</html>"
+
+        self.assertIsNone(tv.resolve_owner_identity("session=abc", "", env={}, fetch=html_fetch))
+
+        def broken_fetch(url, cookie, authorization):
+            raise OSError("connection reset")
+
+        self.assertIsNone(tv.resolve_owner_identity("session=abc", "", env={}, fetch=broken_fetch))
+
+        # An insecure auth URL is refused rather than leaking session cookies over plain HTTP.
+        self.assertIsNone(tv.resolve_owner_identity(
+            "session=abc", "", env={"TALKING_VIDEO_AUTH_ME_URL": "http://evil.example.com/me"}, fetch=fake_fetch,
+        ))
 
 
 if __name__ == "__main__":

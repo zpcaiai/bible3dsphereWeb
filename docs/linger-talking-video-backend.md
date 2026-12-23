@@ -10,9 +10,14 @@ Configure on the backend host (`https://stephenzao-biblesphere.hf.space` — **n
 - `TALKING_VIDEO_PROVIDER`: `custom_gpu` | `fal` | `replicate` | `aliyun`
 - `TALKING_VIDEO_ENDPOINT`: HTTPS URL of the Chinese-capable audio-driven lip-sync GPU service (no embedded credentials)
 - `TALKING_VIDEO_API_KEY`: Bearer token for the provider (required for hosted APIs)
+- `TALKING_VIDEO_AUTH_ME_URL` (optional): HTTPS session-verification endpoint; defaults to `https://stephenzao-biblesphere.hf.space/api/auth/me`
 
 ## API Contract (`POST /api/v1/digital-human/talking-video`)
-Request: `multipart/form-data` (`audio`, `lang`, `portraitUrl`, `voiceId`, `text`) or JSON metadata (max `6 MB`).
+Request: `multipart/form-data` (`audio`, `lang`, `portrait`, `portraitSha256`, `portraitUrl`, `voiceId`, `text`) or JSON metadata (max `6 MB`). Requires a signed-in session (cookie or `Authorization: Bearer`); the owner is derived server-side and never accepted from the request body. Guests receive `401 SIGN_IN_REQUIRED`.
+
+Other routes: `POST .../avatars/bake` (pre-bake portrait), `DELETE .../avatars/me` (delete the caller’s cached portrait data), `GET .../clips/<32-hex>.mp4` (same-origin clip proxy).
+
+Timeout: the browser allows 15 s plus ~3x the estimated spoken duration of the reply, capped at 90 s.
 
 Response (`200 OK`):
 ```json

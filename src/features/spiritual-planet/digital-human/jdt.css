@@ -48,6 +48,13 @@
   object-fit: cover;
 }
 
+.jdt-talking-video-status {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  opacity: 0.75;
+  text-align: center;
+}
+
 .jdt-compose-avatar-actions {
   display: flex;
   min-width: 0;

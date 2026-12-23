@@ -10,10 +10,16 @@ Required environment variables (never expose in frontend VITE_* variables):
 
 If unconfigured, responds with HTTP 503 so the frontend silently falls back to Ling'er's
 photo/3D preview without errors or fake video output.
+
+Owner identity is never taken from the browser. Render, bake and delete require a signed-in
+session, verified against TALKING_VIDEO_AUTH_ME_URL (default: the HF Space /api/auth/me), and the
+verified user id is forwarded to the GPU worker in the X-Linger-Owner header. Guests get 401.
 """
 
+from __future__ import annotations
+
 from http.server import BaseHTTPRequestHandler
-from http.client import HTTPSConnection
+from http.client import HTTPException, HTTPSConnection
 from urllib.parse import urlparse
 import json
 import os
@@ -21,21 +27,23 @@ import re
 
 MAX_POST_BYTES = 6 * 1024 * 1024  # 6 MB ceiling for multipart audio upload
 MAX_CLIP_BYTES = 20 * 1024 * 1024  # 20 MB ceiling for proxied MP4 clip playback
+MAX_OWNER_ID_CHARS = 256
 DEFAULT_TIMEOUT_SEC = 25
+AUTH_TIMEOUT_SEC = 8
+DEFAULT_AUTH_ME_URL = "https://stephenzao-biblesphere.hf.space/api/auth/me"
+OWNER_HEADER = "X-Linger-Owner"
 ALLOWED_MIME_TYPES = {"video/mp4", "video/webm", "video/quicktime"}
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 CLIP_PATH_RE = re.compile(r"^/(?:api/v1/digital-human/talking-video/)?clips/([a-f0-9]{32})\.mp4$")
 AVATAR_BAKE_PATH_RE = re.compile(r"^/(?:api/v1/digital-human/talking-video/)?avatars/bake$")
-AVATAR_DELETE_PATH_RE = re.compile(r"^/(?:api/v1/digital-human/talking-video/)?avatars/([a-f0-9]{16,64})$")
+AVATAR_DELETE_PATH_RE = re.compile(r"^/(?:api/v1/digital-human/talking-video/)?avatars/me$")
 
 
-def extract_owner_key(path: str):
-    """Strictly extract an opaque hex owner key from an avatar delete request path."""
+def is_avatar_delete_path(path: str) -> bool:
+    """Only the caller's own data can be deleted; there is no owner key in the URL to spoof."""
     if not isinstance(path, str):
-        return None
-    clean_path = urlparse(path).path
-    match = AVATAR_DELETE_PATH_RE.match(clean_path)
-    return match.group(1) if match else None
+        return False
+    return bool(AVATAR_DELETE_PATH_RE.match(urlparse(path).path))
 
 
 def is_avatar_bake_path(path: str) -> bool:
@@ -44,20 +52,70 @@ def is_avatar_bake_path(path: str) -> bool:
     return bool(AVATAR_BAKE_PATH_RE.match(urlparse(path).path))
 
 
-def build_avatar_upstream_url(endpoint: str, owner_key: str | None = None):
-    """Derive the provider /avatars/bake or /avatars/<owner_key> URL on the same HTTPS origin."""
-    if not is_safe_https_url(endpoint):
+def parse_identity_payload(payload) -> str | None:
+    """Extract a bounded user identity from an /auth/me response ({ok, user: {id|email}})."""
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        return None
+    user = payload.get("user")
+    if not isinstance(user, dict):
+        return None
+    for field in ("id", "email"):
+        value = user.get(field)
+        if isinstance(value, (str, int)) and not isinstance(value, bool):
+            text = str(value).strip()
+            if text and len(text) <= MAX_OWNER_ID_CHARS and all(ord(ch) >= 32 for ch in text):
+                return text
+    return None
+
+
+def _fetch_auth_me(auth_me_url: str, cookie: str, authorization: str, timeout_sec=AUTH_TIMEOUT_SEC):
+    parsed = urlparse(auth_me_url)
+    headers = {"Accept": "application/json"}
+    if cookie:
+        headers["Cookie"] = cookie
+    if authorization:
+        headers["Authorization"] = authorization
+    conn = HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=timeout_sec)
+    try:
+        conn.request("GET", parsed.path or "/", headers=headers)
+        resp = conn.getresponse()
+        return resp.status, resp.read(64 * 1024)
+    finally:
+        conn.close()
+
+
+def resolve_owner_identity(cookie, authorization, *, env=None, fetch=_fetch_auth_me) -> str | None:
+    """Verify the caller's session against the auth service. None for guests or any failure."""
+    cookie = cookie.strip() if isinstance(cookie, str) else ""
+    authorization = authorization.strip() if isinstance(authorization, str) else ""
+    if not cookie and not authorization:
+        return None
+    source = os.environ if env is None else env
+    auth_me_url = (source.get("TALKING_VIDEO_AUTH_ME_URL") or DEFAULT_AUTH_ME_URL).strip()
+    if not is_safe_https_url(auth_me_url):
+        return None
+    try:
+        status, raw = fetch(auth_me_url, cookie, authorization)
+    except (OSError, HTTPException):
+        return None
+    if status != 200:
+        return None
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return parse_identity_payload(payload)
+
+
+def build_avatar_upstream_url(endpoint: str, action: str):
+    """Derive the worker's POST /bake or DELETE /avatars/me URL on the same HTTPS origin."""
+    if not is_safe_https_url(endpoint) or action not in ("bake", "me"):
         return None
     parsed = urlparse(endpoint.strip())
     base_path = parsed.path.rstrip("/")
     if base_path.endswith("/render"):
         base_path = base_path[: -len("/render")]
-    if owner_key is None:
-        sub_path = f"{base_path}/avatars/bake" if base_path else "/avatars/bake"
-    else:
-        if not isinstance(owner_key, str) or not re.match(r"^[a-f0-9]{16,64}$", owner_key):
-            return None
-        sub_path = f"{base_path}/avatars/{owner_key}" if base_path else f"/avatars/{owner_key}"
+    sub_path = f"{base_path}/bake" if action == "bake" else f"{base_path}/avatars/me"
     port_suffix = f":{parsed.port}" if parsed.port and parsed.port != 443 else ""
     return f"https://{parsed.hostname}{port_suffix}{sub_path}"
 
@@ -156,7 +214,7 @@ def validate_provider_response(payload, provider_name: str):
     }
 
 
-def _forward_to_provider(config, body_bytes: bytes, content_type: str, timeout_sec=DEFAULT_TIMEOUT_SEC):
+def _forward_to_provider(config, body_bytes: bytes, content_type: str, owner: str, timeout_sec=DEFAULT_TIMEOUT_SEC):
     parsed = urlparse(config["endpoint"])
     port = parsed.port or 443
     path = parsed.path or "/"
@@ -165,6 +223,7 @@ def _forward_to_provider(config, body_bytes: bytes, content_type: str, timeout_s
     headers = {
         "Content-Type": content_type or "application/octet-stream",
         "Accept": "application/json",
+        OWNER_HEADER: owner,
     }
     if config["api_key"]:
         headers["Authorization"] = f"Bearer {config['api_key']}"
@@ -202,13 +261,13 @@ def _fetch_provider_clip(config, clip_id: str, timeout_sec=DEFAULT_TIMEOUT_SEC):
         conn.close()
 
 
-def _delete_provider_avatar(config, owner_key: str, timeout_sec=DEFAULT_TIMEOUT_SEC):
-    target_url = build_avatar_upstream_url(config["endpoint"], owner_key)
+def _delete_provider_avatar(config, owner: str, timeout_sec=DEFAULT_TIMEOUT_SEC):
+    target_url = build_avatar_upstream_url(config["endpoint"], "me")
     if not target_url:
         return 400, b""
     parsed = urlparse(target_url)
     port = parsed.port or 443
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", OWNER_HEADER: owner}
     if config["api_key"]:
         headers["Authorization"] = f"Bearer {config['api_key']}"
     conn = HTTPSConnection(parsed.hostname, port, timeout=timeout_sec)
@@ -231,6 +290,9 @@ class handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _resolve_owner(self):
+        return resolve_owner_identity(self.headers.get("Cookie"), self.headers.get("Authorization"))
+
     def do_GET(self):
         clip_id = extract_clip_id(self.path)
         if not clip_id:
@@ -242,7 +304,7 @@ class handler(BaseHTTPRequestHandler):
             return
         try:
             status, content_type, data = _fetch_provider_clip(config, clip_id)
-        except Exception:
+        except (OSError, HTTPException):
             self._send_json(502, {"error": "PROVIDER_UNREACHABLE"})
             return
         if status == 404:
@@ -260,17 +322,20 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_DELETE(self):
-        owner_key = extract_owner_key(self.path)
-        if not owner_key:
+        if not is_avatar_delete_path(self.path):
             self._send_json(404, {"error": "AVATAR_NOT_FOUND"})
             return
         config = load_provider_config()
         if config is None:
             self._send_json(503, {"error": "TALKING_VIDEO_NOT_CONFIGURED"})
             return
+        owner = self._resolve_owner()
+        if owner is None:
+            self._send_json(401, {"error": "SIGN_IN_REQUIRED"})
+            return
         try:
-            status, _ = _delete_provider_avatar(config, owner_key)
-        except OSError:
+            status, _ = _delete_provider_avatar(config, owner)
+        except (OSError, HTTPException):
             self._send_json(502, {"error": "PROVIDER_UNREACHABLE"})
             return
         if status == 404:
@@ -305,15 +370,19 @@ class handler(BaseHTTPRequestHandler):
 
         body_bytes = self.rfile.read(content_length)
         content_type = self.headers.get("Content-Type", "application/json")
+        owner = self._resolve_owner()
+        if owner is None:
+            self._send_json(401, {"error": "SIGN_IN_REQUIRED"})
+            return
         if is_avatar_bake_path(self.path):
-            bake_url = build_avatar_upstream_url(config["endpoint"])
+            bake_url = build_avatar_upstream_url(config["endpoint"], "bake")
             if not bake_url:
                 self._send_json(503, {"error": "TALKING_VIDEO_NOT_CONFIGURED"})
                 return
             bake_config = {**config, "endpoint": bake_url}
             try:
-                status, raw = _forward_to_provider(bake_config, body_bytes, content_type)
-            except OSError:
+                status, raw = _forward_to_provider(bake_config, body_bytes, content_type, owner)
+            except (OSError, HTTPException):
                 self._send_json(502, {"error": "PROVIDER_UNREACHABLE"})
                 return
             if status < 200 or status >= 300:
@@ -330,8 +399,8 @@ class handler(BaseHTTPRequestHandler):
             self._send_json(200, parsed)
             return
         try:
-            status, raw = _forward_to_provider(config, body_bytes, content_type)
-        except Exception:
+            status, raw = _forward_to_provider(config, body_bytes, content_type, owner)
+        except (OSError, HTTPException):
             self._send_json(502, {"error": "PROVIDER_UNREACHABLE"})
             return
 
@@ -344,7 +413,7 @@ class handler(BaseHTTPRequestHandler):
 
         try:
             parsed = json.loads(raw.decode("utf-8"))
-        except Exception:
+        except (UnicodeDecodeError, json.JSONDecodeError):
             self._send_json(502, {"error": "PROVIDER_INVALID_JSON"})
             return
 

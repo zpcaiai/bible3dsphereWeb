@@ -166,12 +166,15 @@ export function createTalkingVideoCache({ maxEntries = 24, revokeObjectUrl = (u)
 /**
  * Request a turn-based talking video from the backend endpoint.
  * Fails closed to { ok: false, reason } so callers always fall back cleanly to the portrait or 3D preview.
+ * The owner is derived server-side from the session; `cacheScope` only partitions the local cache and is
+ * never sent. `headers` carries the session's Authorization header when bearer auth is in use.
  */
 export async function requestTalkingVideo({
   audioBlob = null,
   portraitBlob = null,
   portraitSha256 = '',
-  ownerId = '',
+  cacheScope = '',
+  headers: authHeaders = {},
   text = '',
   lang = 'zh',
   portraitUrl = '',
@@ -186,11 +189,11 @@ export async function requestTalkingVideo({
   if (typeof fetchImpl !== 'function') return { ok: false, reason: 'UNAVAILABLE' }
   if (!isValidVideoUrl(endpoint)) return { ok: false, reason: 'INVALID' }
 
-  const safeOwnerId = String(ownerId || '').trim()
+  const scope = String(cacheScope || '').trim()
   const rawSha = String(portraitSha256 || '').trim().toLowerCase()
   const safePortraitSha = SHA256_HEX_RE.test(rawSha) ? rawSha : ''
 
-  const key = talkingVideoCacheKey({ text, voiceId, lang, portraitUrl, portraitSha256: safePortraitSha, ownerId: safeOwnerId })
+  const key = talkingVideoCacheKey({ text, voiceId, lang, portraitUrl, portraitSha256: safePortraitSha, ownerId: scope })
   const cached = cache?.get(key)
   if (cached) return { ...cached, ok: true, cacheHit: true, cacheKey: key }
 
@@ -205,12 +208,11 @@ export async function requestTalkingVideo({
 
   try {
     let body
-    let headers
+    let headers = { ...authHeaders }
     if (audioBlob) {
       const form = new FormData()
       form.append('audio', audioBlob, 'reply.wav')
       form.append('lang', String(lang || 'zh'))
-      if (safeOwnerId) form.append('ownerId', safeOwnerId)
       if (safePortraitSha) form.append('portraitSha256', safePortraitSha)
       if (portraitBlob) form.append('portrait', portraitBlob, 'portrait.webp')
       if (portraitUrl) form.append('portraitUrl', String(portraitUrl))
@@ -218,13 +220,12 @@ export async function requestTalkingVideo({
       if (text) form.append('text', String(text))
       body = form
     } else {
-      headers = { 'Content-Type': 'application/json' }
+      headers = { ...headers, 'Content-Type': 'application/json' }
       body = JSON.stringify({
         text,
         lang,
         portraitUrl,
         voiceId,
-        ...(safeOwnerId ? { ownerId: safeOwnerId } : {}),
         ...(safePortraitSha ? { portraitSha256: safePortraitSha } : {}),
       })
     }
@@ -239,6 +240,12 @@ export async function requestTalkingVideo({
 
     if (response.status === 404 || response.status === 501 || response.status === 503) {
       return { ok: false, reason: 'UNAVAILABLE', status: response.status }
+    }
+    if (response.status === 401 || response.status === 403) {
+      return { ok: false, reason: 'SIGN_IN_REQUIRED', status: response.status }
+    }
+    if (response.status === 429) {
+      return { ok: false, reason: 'QUOTA', status: response.status }
     }
     if (!response.ok) {
       return { ok: false, reason: 'ERROR', status: response.status }
@@ -257,5 +264,55 @@ export async function requestTalkingVideo({
   } finally {
     clearTimeout(timer)
     if (signal) signal.removeEventListener('abort', onAbort)
+  }
+}
+
+export const MIN_TALKING_VIDEO_TIMEOUT_MS = 15000
+export const MAX_TALKING_VIDEO_TIMEOUT_MS = 90000
+const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/g
+
+/** Rough spoken duration: ~4.5 CJK characters or ~2.5 Latin words per second. */
+export function estimateSpeechSeconds(text = '') {
+  const value = String(text || '')
+  const cjk = (value.match(CJK_CHAR_RE) || []).length
+  const words = value.replace(CJK_CHAR_RE, ' ').split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length
+  return cjk / 4.5 + words / 2.5
+}
+
+/**
+ * Generation time grows with the reply length, so a fixed 15 s cut-off silently dropped video for long
+ * replies. Allow a fixed start-up budget plus ~3x the spoken duration, bounded to 15-90 s.
+ */
+export function talkingVideoTimeoutMs(text = '') {
+  const seconds = estimateSpeechSeconds(text)
+  const budget = 15000 + Math.round(seconds * 3000)
+  return Math.min(MAX_TALKING_VIDEO_TIMEOUT_MS, Math.max(MIN_TALKING_VIDEO_TIMEOUT_MS, budget))
+}
+
+/**
+ * Delete the signed-in user's cached portrait bundle on the GPU worker. The server deletes only the
+ * caller's own data (owner derived from the session); there is no owner id in the request.
+ */
+export async function deleteMyTalkingVideoData({
+  endpoint = DEFAULT_TALKING_VIDEO_ENDPOINT,
+  headers = {},
+  signal,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (typeof fetchImpl !== 'function' || !isValidVideoUrl(endpoint)) return { ok: false, reason: 'UNAVAILABLE' }
+  try {
+    const response = await fetchImpl(`${endpoint.replace(/\/+$/, '')}/avatars/me`, {
+      method: 'DELETE',
+      credentials: 'same-origin',
+      headers: { ...headers },
+      signal,
+    })
+    if (response.ok) return { ok: true }
+    if (response.status === 404 || response.status === 501 || response.status === 503) return { ok: false, reason: 'UNAVAILABLE' }
+    if (response.status === 401 || response.status === 403) return { ok: false, reason: 'SIGN_IN_REQUIRED' }
+    return { ok: false, reason: 'ERROR', status: response.status }
+  } catch (error) {
+    if (signal?.aborted || error?.name === 'AbortError') return { ok: false, reason: 'ABORTED' }
+    return { ok: false, reason: 'ERROR' }
   }
 }

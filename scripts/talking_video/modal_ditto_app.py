@@ -137,6 +137,19 @@ def _is_safe_public_https_url(url: str) -> bool:
     return True
 
 
+MAX_OWNER_ID_CHARS = 256
+
+
+def _trusted_owner(header_value: str | None) -> str | None:
+    """Owner identity set by the authenticated gateway proxy (X-Linger-Owner). Required, bounded."""
+    if not isinstance(header_value, str):
+        return None
+    value = header_value.strip()
+    if not value or len(value) > MAX_OWNER_ID_CHARS or any(ord(ch) < 32 for ch in value):
+        return None
+    return value
+
+
 def _verify_bearer(auth_header: str | None) -> bool:
     expected = (os.environ.get("TALKING_VIDEO_API_KEY") or "").strip()
     if not expected:
@@ -379,12 +392,17 @@ class DittoService:
                 headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"},
             )
 
-        @web.delete("/avatars/{owner_key}")
-        async def delete_avatar(owner_key: str, authorization: str | None = Header(default=None)):
+        @web.delete("/avatars/me")
+        async def delete_avatar(
+            authorization: str | None = Header(default=None),
+            x_linger_owner: str | None = Header(default=None),
+        ):
             if not _verify_bearer(authorization):
                 return JSONResponse(status_code=401, content={"error": "UNAUTHORIZED"})
-            if not dc.is_valid_owner_key(owner_key):
-                return JSONResponse(status_code=400, content={"error": "INVALID_OWNER_KEY"})
+            raw_owner = _trusted_owner(x_linger_owner)
+            if raw_owner is None:
+                return JSONResponse(status_code=401, content={"error": "OWNER_REQUIRED"})
+            owner_key = dc.derive_owner_hash(raw_owner, salt=os.environ.get("OWNER_HASH_SALT", ""))
             with self._lock:
                 for key in [k for k in self._mem_cache if k.startswith(f"{owner_key}:")]:
                     self._mem_cache.pop(key, None)
@@ -395,14 +413,20 @@ class DittoService:
             return {"ok": True, "deleted": deleted}
 
         @web.post("/bake")
-        async def bake_avatar(request: Request, authorization: str | None = Header(default=None)):
+        async def bake_avatar(
+            request: Request,
+            authorization: str | None = Header(default=None),
+            x_linger_owner: str | None = Header(default=None),
+        ):
             if not _verify_bearer(authorization):
                 return JSONResponse(status_code=401, content={"error": "UNAUTHORIZED"})
+            raw_owner = _trusted_owner(x_linger_owner)
+            if raw_owner is None:
+                return JSONResponse(status_code=401, content={"error": "OWNER_REQUIRED"})
             salt = os.environ.get("OWNER_HASH_SALT", "")
             form = await request.form()
-            raw_owner = str(form.get("ownerId") or "").strip()
             portrait_upload = form.get("portrait")
-            if not raw_owner or portrait_upload is None:
+            if portrait_upload is None:
                 return JSONResponse(status_code=400, content={"error": "MISSING_OWNER_OR_PORTRAIT"})
             portrait_bytes = await portrait_upload.read()
             if not portrait_bytes or len(portrait_bytes) > dc.MAX_PORTRAIT_BYTES:
@@ -423,9 +447,16 @@ class DittoService:
             }
 
         @web.post("/render")
-        async def render(request: Request, authorization: str | None = Header(default=None)):
+        async def render(
+            request: Request,
+            authorization: str | None = Header(default=None),
+            x_linger_owner: str | None = Header(default=None),
+        ):
             if not _verify_bearer(authorization):
                 return JSONResponse(status_code=401, content={"error": "UNAUTHORIZED"})
+            trusted_owner = _trusted_owner(x_linger_owner)
+            if trusted_owner is None:
+                return JSONResponse(status_code=401, content={"error": "OWNER_REQUIRED"})
 
             salt = os.environ.get("OWNER_HASH_SALT", "")
             content_type = (request.headers.get("content-type") or "").lower()
@@ -445,7 +476,8 @@ class DittoService:
                     portrait_bytes = await portrait_part.read()
                 portrait_url = str(form.get("portraitUrl") or "").strip()
                 portrait_sha256 = str(form.get("portraitSha256") or "").strip() or None
-                raw_owner = str(form.get("ownerId") or form.get("userId") or "default").strip()
+                # Never trust a browser-supplied ownerId: the gateway proxy derives it from the session.
+                raw_owner = trusted_owner
             else:
                 return JSONResponse(status_code=400, content={"error": "MULTIPART_AUDIO_REQUIRED"})
 
