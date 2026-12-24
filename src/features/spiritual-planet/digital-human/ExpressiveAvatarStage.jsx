@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { missingMorphTargets, validateExpressiveAvatarManifest } from './ExpressiveAvatarManifest'
+import { MODEL_DOWNLOAD_IDLE_TIMEOUT_MS, missingMorphTargets, readBytesWithIdleTimeout, validateExpressiveAvatarManifest } from './ExpressiveAvatarManifest'
 import { applyVisemes, hasActiveViseme, planEmotionCue, visemesFromFrame } from './expressiveAvatarDriver'
 
+// Budget for the manifest check and, separately, for parsing/initialising the model. The model
+// download itself is bounded by stalls (no bytes for MODEL_DOWNLOAD_IDLE_TIMEOUT_MS), not by this.
 const LOAD_TIMEOUT_MS = 45000
 
-async function verifiedBytes(url, { bytes, sha256 }, signal) {
+async function verifiedBytes(url, { bytes, sha256 }, signal, onProgress) {
   const response = await fetch(url, { signal })
   if (!response.ok) throw new Error('Asset unavailable')
-  const data = new Uint8Array(await response.arrayBuffer())
-  if (data.byteLength !== bytes) throw new Error('Asset length mismatch')
+  const data = await readBytesWithIdleTimeout(response, { expectedBytes: bytes, idleMs: MODEL_DOWNLOAD_IDLE_TIMEOUT_MS, signal, onProgress })
   const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), (b) => b.toString(16).padStart(2, '0')).join('')
   if (digest !== sha256) throw new Error('Asset digest mismatch')
   return data
@@ -25,6 +26,7 @@ export default function ExpressiveAvatarStage({ manifestUrl, expressionRef, fall
   const container = useRef(null)
   const [state, setState] = useState('CHECKING') // CHECKING and ABSENT render exactly the fallback
   const [attempt, setAttempt] = useState(0)
+  const [progress, setProgress] = useState(0) // 0-100 while the model downloads
   const english = lang === 'en'
 
   useEffect(() => {
@@ -50,7 +52,7 @@ export default function ExpressiveAvatarStage({ manifestUrl, expressionRef, fall
       cleanup()
       setState(absent ? 'ABSENT' : 'ERROR')
     }
-    const timer = setTimeout(fail, LOAD_TIMEOUT_MS)
+    let timer = setTimeout(fail, LOAD_TIMEOUT_MS)
 
     async function load() {
       const secure = location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname)
@@ -62,8 +64,16 @@ export default function ExpressiveAvatarStage({ manifestUrl, expressionRef, fall
       if (!checked.ok) throw new Error(`Manifest rejected: ${checked.errors.join('; ')}`)
       const { manifest } = checked
       setState('LOADING') // only now is anything user-visible
-      const bytes = await verifiedBytes(manifest.modelUrl, { bytes: manifest.modelBytes, sha256: manifest.modelSha256 }, controller.signal)
+      setProgress(0)
+      clearTimeout(timer) // the download is bounded by stalls instead (see verifiedBytes)
+      let lastPct = -1
+      const bytes = await verifiedBytes(manifest.modelUrl, { bytes: manifest.modelBytes, sha256: manifest.modelSha256 }, controller.signal, (received, expected) => {
+        // 10% steps: the status line is a live region, so finer updates would flood screen readers.
+        const pct = Math.floor((10 * received) / expected) * 10
+        if (pct !== lastPct && !controller.signal.aborted) { lastPct = pct; setProgress(pct) }
+      })
       if (controller.signal.aborted) return
+      timer = setTimeout(fail, LOAD_TIMEOUT_MS) // fresh budget for parsing and initialising the model
       const [{ TalkingHead }, { MotionEngine }] = await Promise.all([
         import('../../../vendor/talkinghead/talkinghead.mjs'),
         import('../../../vendor/motion-engine/index.js'),
@@ -138,7 +148,9 @@ export default function ExpressiveAvatarStage({ manifestUrl, expressionRef, fall
           ? { aspectRatio: '1', width: '100%', maxWidth: 320, marginInline: 'auto', overflow: 'hidden', borderRadius: 16 }
           : { position: 'absolute', left: -10000, top: 0, width: 320, height: 320, overflow: 'hidden', pointerEvents: 'none' }}
       />
-      {state === 'LOADING' && <p role="status">{english ? 'Loading expressive avatar…' : '正在加载表情数字人…'}</p>}
+      {state === 'LOADING' && <p role="status">{english
+        ? `Loading expressive avatar…${progress > 0 && progress < 100 ? ` ${progress}%` : ''}`
+        : `正在加载表情数字人…${progress > 0 && progress < 100 ? ` ${progress}%` : ''}`}</p>}
       {state === 'ERROR' && <p role="status">{english ? 'Expressive avatar unavailable. Using the standard preview.' : '表情数字人暂不可用，已使用标准预览。'}</p>}
       {state === 'ERROR' && (
         <button type="button" className="jdt-quiet" onClick={() => setAttempt((value) => value + 1)}>
