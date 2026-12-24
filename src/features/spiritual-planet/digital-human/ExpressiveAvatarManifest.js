@@ -67,3 +67,55 @@ export function missingMorphTargets(names) {
  * reviewable pull request (manifest + model), not an environment toggle.
  */
 export const EXPRESSIVE_AVATAR_MANIFEST_PATH = '/assets/digital-human/expressive/manifest.json'
+
+export const MODEL_DOWNLOAD_IDLE_TIMEOUT_MS = 20000
+
+/**
+ * Read a fetch Response body to a Uint8Array, aborting only when no bytes arrive for `idleMs`.
+ * A 17 MB model on a slow phone connection can legitimately take longer than any fixed total
+ * budget, so the download is bounded by stalls, not by wall-clock time. `onProgress(received,
+ * expected)` reports progress. Rejects on a size mismatch with `expectedBytes`, on overflow past it,
+ * on abort, or on a stall. Falls back to arrayBuffer() when the body is not streamable.
+ */
+export async function readBytesWithIdleTimeout(response, { expectedBytes, idleMs = MODEL_DOWNLOAD_IDLE_TIMEOUT_MS, signal, onProgress } = {}) {
+  if (!Number.isInteger(expectedBytes) || expectedBytes <= 0) throw new Error('expectedBytes required')
+  const reader = response?.body?.getReader?.()
+  if (!reader) {
+    const whole = new Uint8Array(await response.arrayBuffer())
+    if (whole.byteLength !== expectedBytes) throw new Error('Asset length mismatch')
+    onProgress?.(whole.byteLength, expectedBytes)
+    return whole
+  }
+  const out = new Uint8Array(expectedBytes)
+  let received = 0
+  let idleTimer = null
+  let rejectStall = null
+  const stall = new Promise((_, reject) => { rejectStall = reject })
+  const arm = () => {
+    clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => rejectStall(new Error('Asset download stalled')), idleMs)
+  }
+  const onAbort = () => rejectStall(new DOMException('Cancelled', 'AbortError'))
+  if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
+  signal?.addEventListener('abort', onAbort, { once: true })
+  arm()
+  try {
+    for (;;) {
+      const { done, value } = await Promise.race([reader.read(), stall])
+      if (done) break
+      if (received + value.byteLength > expectedBytes) throw new Error('Asset length mismatch')
+      out.set(value, received)
+      received += value.byteLength
+      onProgress?.(received, expectedBytes)
+      arm()
+    }
+  } catch (error) {
+    try { await reader.cancel() } catch { /* stream already closed */ }
+    throw error
+  } finally {
+    clearTimeout(idleTimer)
+    signal?.removeEventListener('abort', onAbort)
+  }
+  if (received !== expectedBytes) throw new Error('Asset length mismatch')
+  return out
+}

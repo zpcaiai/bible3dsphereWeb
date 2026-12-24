@@ -124,6 +124,81 @@ it('routes media through the context only when running and the driver loaded', a
   resetMediaElementDriverForTests()
 })
 
+function analyserContext() {
+  const ctx = fakeContext()
+  ctx.level = 0
+  ctx.analyser = { fftSize: 0, getFloatTimeDomainData: vi.fn((buf) => buf.fill(ctx.level)) }
+  ctx.createAnalyser = vi.fn(() => ctx.analyser)
+  return ctx
+}
+
+it('drives the jaw from real loudness while HeadAudio is still loading, then upgrades to it', async () => {
+  resetMediaElementDriverForTests()
+  const ctx = analyserContext()
+  let finishLoading
+  const inner = { node: { id: 'headaudio' }, tick: vi.fn(() => ({ viseme: 'ROUNDED', speaking: true })), reset: vi.fn() }
+  const driver = await createMediaElementDriver({}, {
+    createContext: () => ctx,
+    createDriver: () => new Promise((resolve) => { finishLoading = () => resolve(inner) }),
+  })
+  // Routed immediately: audible output plus the analyser, but not yet HeadAudio.
+  expect(driver).not.toBeNull()
+  expect(ctx.source.connect).toHaveBeenCalledWith(ctx.destination)
+  expect(ctx.source.connect).toHaveBeenCalledWith(ctx.analyser)
+  expect(ctx.source.connect).not.toHaveBeenCalledWith(inner.node)
+
+  ctx.level = 0.1 // loud speech
+  const speaking = driver.tick(20)
+  expect(speaking).toMatchObject({ viseme: VISEME_SHAPES.OPEN, speaking: true })
+  expect(speaking.jawOpen).toBeCloseTo(0.375, 3)
+  ctx.level = 0 // true silence stays closed
+  expect(driver.tick(20)).toMatchObject({ viseme: VISEME_SHAPES.REST, speaking: false, jawOpen: 0 })
+  expect(inner.tick).not.toHaveBeenCalled()
+
+  finishLoading()
+  await Promise.resolve(); await Promise.resolve()
+  expect(ctx.source.connect).toHaveBeenCalledWith(inner.node)
+  ctx.level = 0.1
+  expect(driver.tick(20)).toEqual({ viseme: 'ROUNDED', speaking: true })
+  expect(inner.tick).toHaveBeenCalledWith(20, expect.closeTo(0.1, 5))
+  driver.dispose()
+  expect(ctx.source.disconnect).toHaveBeenCalledWith(inner.node)
+  expect(ctx.source.disconnect).toHaveBeenCalledWith(ctx.analyser)
+  resetMediaElementDriverForTests()
+})
+
+it('keeps energy-driven mouth movement (and audible output) when HeadAudio fails to load', async () => {
+  resetMediaElementDriverForTests()
+  const ctx = analyserContext()
+  const createDriver = vi.fn(async () => { throw new Error('worklet blocked') })
+  const driver = await createMediaElementDriver({}, { createContext: () => ctx, createDriver })
+  await Promise.resolve(); await Promise.resolve()
+  expect(driver).not.toBeNull()
+  expect(ctx.source.connect).toHaveBeenCalledWith(ctx.destination) // never silenced
+  ctx.level = 0.08
+  expect(driver.tick(20)).toMatchObject({ viseme: VISEME_SHAPES.OPEN, speaking: true })
+  // The failed load is forgotten so the next reply retries HeadAudio instead of reusing the rejection.
+  await createMediaElementDriver({}, { createContext: () => ctx, createDriver })
+  expect(createDriver).toHaveBeenCalledTimes(2)
+  resetMediaElementDriverForTests()
+})
+
+it('does not connect a HeadAudio node that finishes loading after the reply was disposed', async () => {
+  resetMediaElementDriverForTests()
+  const ctx = analyserContext()
+  let finishLoading
+  const inner = { node: { id: 'late' }, tick: vi.fn(), reset: vi.fn() }
+  const driver = await createMediaElementDriver({}, {
+    createContext: () => ctx,
+    createDriver: () => new Promise((resolve) => { finishLoading = () => resolve(inner) }),
+  })
+  driver.dispose()
+  finishLoading()
+  await Promise.resolve(); await Promise.resolve()
+  expect(ctx.source.connect).not.toHaveBeenCalledWith(inner.node)
+  resetMediaElementDriverForTests()
+})
+
 it('preview loop uses the audio driver while media plays and falls back to the text timeline', async () => {
   vi.useFakeTimers()
   try {
