@@ -119,6 +119,18 @@ export function warmHeadAudio({ createContext = null, createDriver = createHeadA
   } catch { /* warm-up is optional */ }
 }
 
+/**
+ * Audio-driven visemes for an <audio> element (ordinary TTS playback).
+ *
+ * Energy first: as soon as the shared AudioContext is running, the element is routed through an
+ * AnalyserNode and the jaw follows its real loudness (silence below SPEECH_ENERGY_FLOOR stays
+ * closed). HeadAudio's model can take seconds to load on a slow connection; until it does, the old
+ * fallback was a text-character timeline that drifted from the audio and left whole seconds of loud
+ * speech with a closed mouth. When HeadAudio finishes loading, the same source is connected to it and
+ * its visemes take over. If no AnalyserNode is available, routing waits for HeadAudio as before.
+ * Routing only ever happens while the context is running, so the reply can never be silenced.
+ * Resolves to null when unavailable (callers then use the text timeline).
+ */
 export async function createMediaElementDriver(mediaElement, { createContext = null, createDriver = createHeadAudioDriver } = {}) {
   const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext
   if (!mediaElement || (!createContext && !Ctor)) return null
@@ -130,33 +142,56 @@ export async function createMediaElementDriver(mediaElement, { createContext = n
   await context.resume()
   if (context.state !== 'running') return null
   if (!sharedDriver) sharedDriver = createDriver(context)
-  let driver
-  try { driver = await sharedDriver } catch { sharedDriver = null; return null }
-  const source = context.createMediaElementSource(mediaElement)
-  source.connect(context.destination)
-  source.connect(driver.node)
+  const pending = sharedDriver
+  // Handle a failed load right away: anything below may throw before we get to await or chain on
+  // `pending`, and an unobserved rejection would surface as an unhandled error. A failed load is
+  // forgotten so the next reply retries HeadAudio instead of reusing the rejection.
+  pending.catch(() => { if (sharedDriver === pending) sharedDriver = null })
+
   let analyser = null
   let samples = null
-  try {
+  if (typeof context.createAnalyser === 'function') {
     analyser = context.createAnalyser()
     analyser.fftSize = 1024
     samples = new Float32Array(1024)
-    source.connect(analyser)
-  } catch { analyser = null } // energy lift is optional
+  }
+
+  let driver = null
+  if (!analyser) {
+    // No loudness source: keep the element on its normal output unless HeadAudio actually loads.
+    try { driver = await pending } catch { return null }
+  }
+
+  const source = context.createMediaElementSource(mediaElement)
+  source.connect(context.destination)
+  if (analyser) source.connect(analyser)
+  let disposed = false
+  if (driver) {
+    source.connect(driver.node)
+  } else {
+    pending.then((loaded) => {
+      if (disposed) return
+      source.connect(loaded.node)
+      driver = loaded
+    }, () => { /* energy-only for this reply; the reset happens in the catch above */ })
+  }
+
+  const energyNow = () => {
+    if (!analyser) return 0
+    analyser.getFloatTimeDomainData(samples)
+    let sum = 0
+    for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i]
+    return Math.sqrt(sum / samples.length)
+  }
   return {
     tick: (dtMs) => {
-      let energy = 0
-      if (analyser) {
-        analyser.getFloatTimeDomainData(samples)
-        let sum = 0
-        for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i]
-        energy = Math.sqrt(sum / samples.length)
-      }
-      return driver.tick(dtMs, energy)
+      const energy = energyNow()
+      return driver ? driver.tick(dtMs, energy) : visemeValuesToFrame({}, energy)
     },
-    reset: () => driver.reset(),
+    reset: () => driver?.reset(),
     dispose: () => {
-      try { source.disconnect(driver.node) } catch { /* gone */ }
+      disposed = true
+      try { if (driver) source.disconnect(driver.node) } catch { /* gone */ }
       try { if (analyser) source.disconnect(analyser) } catch { /* gone */ }
     },
   }
