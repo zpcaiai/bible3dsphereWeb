@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  MAX_TALKING_VIDEO_TIMEOUT_MS,
+  MIN_TALKING_VIDEO_TIMEOUT_MS,
   createTalkingVideoCache,
+  deleteMyTalkingVideoData,
+  estimateSpeechSeconds,
   isValidVideoUrl,
   requestTalkingVideo,
   talkingVideoCacheKey,
+  talkingVideoTimeoutMs,
   validateTalkingVideoResponse,
 } from '../digital-human/JdtTalkingVideo'
 
@@ -60,10 +65,10 @@ describe('JdtTalkingVideo', () => {
     expect(k1).not.toContain('你好')
   })
 
-  it('sends ownerId, portraitSha256, and portrait blob when posting audio FormData', async () => {
-    let capturedBody = null
+  it('never sends a browser-chosen owner id; sends session auth, portrait hash and blob instead', async () => {
+    let capturedInit = null
     const fetchImpl = vi.fn(async (_url, init) => {
-      capturedBody = init.body
+      capturedInit = init
       return {
         ok: true,
         status: 200,
@@ -77,18 +82,62 @@ describe('JdtTalkingVideo', () => {
       audioBlob,
       portraitBlob,
       portraitSha256: sha,
-      ownerId: 'user-42',
+      cacheScope: 'user-42',
+      headers: { Authorization: 'Bearer session-token' },
       text: '平安',
       lang: 'zh',
       portraitUrl: '/linger.webp',
       fetchImpl,
     })
     expect(result.ok).toBe(true)
-    expect(capturedBody).toBeInstanceOf(FormData)
-    expect(capturedBody.get('ownerId')).toBe('user-42')
-    expect(capturedBody.get('portraitSha256')).toBe(sha)
-    expect(capturedBody.get('portrait')).toBeTruthy()
-    expect(capturedBody.get('audio')).toBeTruthy()
+    const body = capturedInit.body
+    expect(body).toBeInstanceOf(FormData)
+    expect(body.get('ownerId')).toBeNull()
+    expect(body.get('userId')).toBeNull()
+    expect(body.get('portraitSha256')).toBe(sha)
+    expect(body.get('portrait')).toBeTruthy()
+    expect(body.get('audio')).toBeTruthy()
+    expect(capturedInit.headers).toEqual({ Authorization: 'Bearer session-token' })
+    expect(capturedInit.credentials).toBe('same-origin')
+  })
+
+  it('maps 401/403 to SIGN_IN_REQUIRED and 429 to QUOTA', async () => {
+    for (const [status, reason] of [[401, 'SIGN_IN_REQUIRED'], [403, 'SIGN_IN_REQUIRED'], [429, 'QUOTA']]) {
+      const fetchImpl = vi.fn(async () => ({ ok: false, status }))
+      expect(await requestTalkingVideo({ text: '测试', fetchImpl })).toEqual({ ok: false, reason, status })
+    }
+  })
+
+  it('scales the generation timeout with reply length within 15-90 s', () => {
+    expect(estimateSpeechSeconds('')).toBe(0)
+    expect(estimateSpeechSeconds('平安喜乐')).toBeCloseTo(4 / 4.5, 5)
+    expect(estimateSpeechSeconds('peace be with you')).toBeCloseTo(4 / 2.5, 5)
+    expect(talkingVideoTimeoutMs('')).toBe(MIN_TALKING_VIDEO_TIMEOUT_MS)
+    // 45 CJK chars ~ 10 s of speech -> 15 s + 30 s
+    expect(talkingVideoTimeoutMs('灵'.repeat(45))).toBe(45000)
+    expect(talkingVideoTimeoutMs('灵'.repeat(2000))).toBe(MAX_TALKING_VIDEO_TIMEOUT_MS)
+  })
+
+  it('deletes only the caller\'s own data via DELETE /avatars/me with session auth', async () => {
+    let captured = null
+    const fetchImpl = vi.fn(async (url, init) => {
+      captured = { url, init }
+      return { ok: true, status: 200 }
+    })
+    const ok = await deleteMyTalkingVideoData({
+      endpoint: '/api/v1/digital-human/talking-video/',
+      headers: { Authorization: 'Bearer t' },
+      fetchImpl,
+    })
+    expect(ok).toEqual({ ok: true })
+    expect(captured.url).toBe('/api/v1/digital-human/talking-video/avatars/me')
+    expect(captured.init).toMatchObject({ method: 'DELETE', credentials: 'same-origin', headers: { Authorization: 'Bearer t' } })
+
+    for (const [status, reason] of [[503, 'UNAVAILABLE'], [404, 'UNAVAILABLE'], [401, 'SIGN_IN_REQUIRED'], [500, 'ERROR']]) {
+      const result = await deleteMyTalkingVideoData({ fetchImpl: vi.fn(async () => ({ ok: false, status })) })
+      expect(result.reason).toBe(reason)
+    }
+    expect((await deleteMyTalkingVideoData({ fetchImpl: vi.fn(async () => { throw new TypeError('offline') }) })).reason).toBe('ERROR')
   })
 
   it('evicts least-recently-used entries and revokes blob URLs', () => {

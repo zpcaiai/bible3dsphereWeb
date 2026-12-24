@@ -12,7 +12,7 @@ Target scale: **~500 registered users**, each with their own static Ling’er po
 - **GPU Worker (`scripts/talking_video/modal_ditto_app.py`)**:
   - Model: **Ant Group `ditto-talkinghead`** (`ditto_trt_Ampere_Plus` + `v0.4_hubert_cfg_trt.pkl`) on **NVIDIA L4**.
   - Per-user pre-baked `source_info` stored in Modal Volume `linger-ditto-avatars` via `scripts/talking_video/ditto_cache.py` (`manifest.json` + `tensors.npz`, **no `pickle.load`**).
-  - Opaque owner key: `u_<sha256(salt + ownerId)[:24]>`; `DELETE /avatars/<ownerKey>` wipes all cached data for a user.
+  - Opaque owner key: `u_<sha256(salt + owner)[:24]>`, where `owner` comes only from the `X-Linger-Owner` header set by the authenticated gateway proxy (`api/talking_video.py` verifies the session via `TALKING_VIDEO_AUTH_ME_URL`). Browser-supplied `ownerId` form fields are ignored. `DELETE /avatars/me` wipes all cached data for the calling user.
   - Audio normalization: magic-byte sniffing handles `edge-tts` MP3 even when uploaded as `reply.wav`, transcoding to 16 kHz mono PCM WAV via `ffmpeg`.
   - Video delivery: H.264 `yuv420p` + `+faststart` MP4 (Safari/iOS/Chrome ready). Uploads to Cloudflare R2 (`cdn.holiness.uk`) if `R2_*` vars are configured, otherwise stores TTL-bounded clips (`DITTO_CLIP_TTL_SEC`, default `3600s`) in Modal Volume.
 
@@ -49,10 +49,10 @@ Target scale: **~500 registered users**, each with their own static Ling’er po
    ```bash
    curl -X POST "https://<modal-url>/bake" \
      -H "Authorization: Bearer $API_KEY" \
-     -F "ownerId=default" \
+     -H "X-Linger-Owner: default" \
      -F "portrait=@public/assets/digital-human/xiaodi/linger.webp"
    ```
-   For each user’s custom portrait, call `POST /bake` once upon upload/update with their authenticated `ownerId` and image file; call `DELETE /avatars/<ownerKey>` on portrait replacement or account deletion.
+   For each user’s custom portrait, the gateway calls `POST /bake` once upon upload/update (owner from the verified session via `X-Linger-Owner`) with the image file, and `DELETE /avatars/me` on portrait replacement, account deletion, or when the user presses “删除我的口型视频数据” on `/linger`.
 5. Configure the backend host (`stephenzao-biblesphere.hf.space` secrets):
    ```env
    TALKING_VIDEO_PROVIDER=custom_gpu
@@ -69,7 +69,8 @@ Target scale: **~500 registered users**, each with their own static Ling’er po
 
 - Raw user IDs, portrait URLs, reply text, and confessions are **never** stored in the volume cache or logged.
 - Per-user cached tensors are keyed by `(owner_key, portrait_sha256)` and integrity-verified with SHA-256 on every load.
-- Account deletion calls `DELETE /avatars/<ownerKey>` (server-side only, bearer-authenticated).
+- Deletion calls `DELETE /avatars/me` through the gateway (signed-in session required; the worker is bearer-authenticated and trusts only the gateway’s `X-Linger-Owner`).
+- Guests are not served: the gateway returns `401 SIGN_IN_REQUIRED` without a verified session.
 
 ## Rollback
 
