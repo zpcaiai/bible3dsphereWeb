@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import JdtChat from '../digital-human/JdtChat'
 import { DEFAULT_TALKING_VIDEO_STORAGE_KEY } from '../digital-human/JdtTalkingVideo'
+import { useJdtTalkingVideo } from '../digital-human/useJdtTalkingVideo'
 import { setRuntimeLang } from '../../../i18n/runtime'
 
 function setupAudioAndMediaMocks() {
@@ -176,5 +177,68 @@ describe('JdtChat talking-video end-to-end integration', () => {
     await screen.findByText('已删除你的口型视频数据。')
     expect(deleteCalls).toBe(1)
     expect(sessionStorage.getItem(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).toBeNull()
+  })
+
+  it('useJdtTalkingVideo skips guests/lipEnabled and circuit-breaks after a 503 UNAVAILABLE response', async () => {
+    let posts = 0
+    const fetchMock = vi.fn(async (input, init = {}) => {
+      const url = typeof input === 'string' ? input : input?.url || ''
+      const method = (init.method || 'GET').toUpperCase()
+      if (url.endsWith('.webp')) {
+        return new Response(new Uint8Array([82, 73, 70, 70]), { status: 200, headers: { 'Content-Type': 'image/webp' } })
+      }
+      if (url.endsWith('/v1/digital-human/talking-video') && method === 'POST') {
+        posts += 1
+        return new Response(JSON.stringify({ code: 'UNAVAILABLE', detail: 'disabled' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    // Guest / lipEnabled skips network requests entirely
+    const guestHook = renderHook(() => useJdtTalkingVideo({ signedIn: false, user: null, lang: 'zh', lipEnabled: false }))
+    act(() => {
+      guestHook.result.current.launchTurnTalkingVideo({
+        text: '测试访客跳过',
+        langCode: 'zh-CN',
+        mediaElement: { ended: false },
+      })
+    })
+    expect(posts).toBe(0)
+
+    const lipHook = renderHook(() => useJdtTalkingVideo({ signedIn: true, user: { id: 'u1' }, lang: 'zh', lipEnabled: true }))
+    act(() => {
+      lipHook.result.current.launchTurnTalkingVideo({
+        text: '测试第三方口型互斥',
+        langCode: 'zh-CN',
+        mediaElement: { ended: false },
+      })
+    })
+    expect(posts).toBe(0)
+
+    // Signed-in hook circuit-breaks on 503 UNAVAILABLE so subsequent turns stop spamming failed requests
+    const activeHook = renderHook(() => useJdtTalkingVideo({ signedIn: true, user: { id: 'u1' }, lang: 'zh', lipEnabled: false }))
+    act(() => {
+      activeHook.result.current.launchTurnTalkingVideo({
+        text: '第一句触发探测',
+        langCode: 'zh-CN',
+        mediaElement: { ended: false },
+      })
+    })
+    await waitFor(() => expect(posts).toBe(1))
+    expect(activeHook.result.current.talkingVideo).toBeNull()
+
+    act(() => {
+      activeHook.result.current.launchTurnTalkingVideo({
+        text: '第二句不再重复请求',
+        langCode: 'zh-CN',
+        mediaElement: { ended: false },
+      })
+    })
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(posts).toBe(1)
   })
 })

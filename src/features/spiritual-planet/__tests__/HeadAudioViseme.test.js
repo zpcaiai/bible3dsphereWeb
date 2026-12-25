@@ -1,7 +1,14 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { SPEECH_ENERGY_FLOOR, createHeadAudioDriver, createMediaElementDriver, resetMediaElementDriverForTests, warmHeadAudio, visemeValuesToFrame } from '../digital-human/HeadAudioViseme'
 import { JdtVoiceSession } from '../digital-human/JdtVoiceSession'
-import { NEUTRAL_ANIMATION_FRAME, VISEME_SHAPES, createPreviewAnimationLoop } from '../digital-human/LocalPortraitVisemeAdapter'
+import {
+  CHINESE_ASSIST_CONFIDENCE_CEIL,
+  NEUTRAL_ANIMATION_FRAME,
+  VISEME_SHAPES,
+  assistVisemeWithTextCue,
+  classifyCharacterViseme,
+  createPreviewAnimationLoop,
+} from '../digital-human/LocalPortraitVisemeAdapter'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
@@ -338,4 +345,81 @@ it('exposes the raw viseme values for full rigs without changing the folded fiel
   expect(frame.visemes.viseme_sil).toBeUndefined()
   expect(visemeValuesToFrame({}).visemes).toBeUndefined() // rest frames carry none
   expect(frame.viseme).toBe('OPEN')
+})
+
+it('refines Chinese mouth shape during audible speech while keeping silence closed and strong HeadAudio authoritative', () => {
+  // 1. Silence invariant: never open or move the mouth when audioFrame.speaking is false.
+  const silent = visemeValuesToFrame({}, 0)
+  expect(assistVisemeWithTextCue(silent, { character: '啊', speaking: true })).toEqual(silent)
+  expect(assistVisemeWithTextCue(silent, { viseme: VISEME_SHAPES.ROUNDED, hasCjk: true, jawOpen: 0.42 })).toEqual(silent)
+
+  // 2. Energy-only frame (HeadAudio loading or below threshold) adopts Chinese rounded & bilabial shapes.
+  const energyOnly = visemeValuesToFrame({}, 0.1)
+  expect(energyOnly).toMatchObject({ viseme: VISEME_SHAPES.OPEN, speaking: true })
+
+  const rounded = assistVisemeWithTextCue(energyOnly, { character: '主', speaking: true })
+  expect(rounded).toMatchObject({ viseme: VISEME_SHAPES.ROUNDED, speaking: true })
+  expect(rounded.lipRound).toBeGreaterThan(0.5)
+  expect(rounded.visemes.viseme_O).toBeGreaterThan(0.5)
+
+  const bilabial = assistVisemeWithTextCue(energyOnly, { character: '平', speaking: true })
+  expect(bilabial).toMatchObject({ viseme: VISEME_SHAPES.BILABIAL, speaking: true })
+  expect(bilabial.jawOpen).toBeLessThanOrEqual(0.08)
+  expect(bilabial.lipPress).toBeGreaterThan(0.5)
+  expect(bilabial.visemes.viseme_PP).toBeGreaterThan(0.5)
+
+  // 3. Low-confidence HeadAudio (< CHINESE_ASSIST_CONFIDENCE_CEIL) is refined; strong HeadAudio is preserved.
+  const weakHeadAudio = visemeValuesToFrame({ viseme_E: CHINESE_ASSIST_CONFIDENCE_CEIL * 0.5 }, 0.12)
+  expect(assistVisemeWithTextCue(weakHeadAudio, '说').viseme).toBe(VISEME_SHAPES.ROUNDED)
+
+  const strongHeadAudio = visemeValuesToFrame({ viseme_PP: 0.45 }, 0.12)
+  expect(assistVisemeWithTextCue(strongHeadAudio, '啊')).toBe(strongHeadAudio)
+
+  // 4. Non-CJK text cues and malformed/partial object cues never emit NaN or bogus viseme names.
+  expect(assistVisemeWithTextCue(energyOnly, { character: 'hello', speaking: true })).toBe(energyOnly)
+  expect(assistVisemeWithTextCue(energyOnly, { hasCjk: true, viseme: 'BOGUS' })).toBe(energyOnly)
+  const partialOpen = assistVisemeWithTextCue(energyOnly, { hasCjk: true, viseme: VISEME_SHAPES.OPEN })
+  expect(Number.isFinite(partialOpen.jawOpen)).toBe(true)
+  expect(partialOpen.jawOpen).toBeGreaterThan(0.2)
+  expect(Number.isFinite(partialOpen.visemes.viseme_aa)).toBe(true)
+  const nanAudio = assistVisemeWithTextCue({ ...energyOnly, jawOpen: Number.NaN }, { hasCjk: true, viseme: VISEME_SHAPES.DENTAL })
+  expect(Number.isFinite(nanAudio.jawOpen)).toBe(true)
+  expect(Number.isFinite(nanAudio.visemes.viseme_E)).toBe(true)
+  expect(classifyCharacterViseme('赎').viseme).toBe(VISEME_SHAPES.ROUNDED)
+  expect(classifyCharacterViseme('必').viseme).toBe(VISEME_SHAPES.BILABIAL)
+})
+
+it('applies Chinese timeline viseme refinement inside createPreviewAnimationLoop without breaking silence', async () => {
+  vi.useFakeTimers()
+  try {
+    const frames = []
+    let speakingNow = true
+    const media = { currentTime: 0.05, duration: 1, paused: false, ended: false, seeking: false, readyState: 4 }
+    const driver = {
+      tick: vi.fn(() => (speakingNow
+        ? visemeValuesToFrame({}, 0.12)
+        : visemeValuesToFrame({}, 0))),
+      dispose: vi.fn(),
+      reset: vi.fn(),
+    }
+    const loop = createPreviewAnimationLoop('主平', {
+      onAnimationFrame: (f) => frames.push(f),
+      createAudioDriver: async () => driver,
+    })
+    loop.start({ mediaElement: media })
+    await vi.advanceTimersByTimeAsync(60) // '主' -> ROUNDED
+    expect(frames.at(-1)).toMatchObject({ viseme: VISEME_SHAPES.ROUNDED, speaking: true })
+
+    media.currentTime = 0.75
+    await vi.advanceTimersByTimeAsync(60) // '平' -> BILABIAL
+    expect(frames.at(-1)).toMatchObject({ viseme: VISEME_SHAPES.BILABIAL, speaking: true })
+    expect(frames.at(-1).jawOpen).toBeLessThanOrEqual(0.08)
+
+    speakingNow = false
+    await vi.advanceTimersByTimeAsync(60) // audio silent during '平' -> stays REST
+    expect(frames.at(-1)).toMatchObject({ viseme: VISEME_SHAPES.REST, speaking: false, jawOpen: 0 })
+    loop.stop()
+  } finally {
+    vi.useRealTimers()
+  }
 })

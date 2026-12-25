@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { MODEL_DOWNLOAD_IDLE_TIMEOUT_MS, missingMorphTargets, readBytesWithIdleTimeout, validateExpressiveAvatarManifest } from './ExpressiveAvatarManifest'
+import {
+  MODEL_DOWNLOAD_IDLE_TIMEOUT_MS,
+  missingMorphTargets,
+  readBytesWithIdleTimeout,
+  selectExpressiveModelVariant,
+  validateExpressiveAvatarManifest,
+} from './ExpressiveAvatarManifest'
 import { applyVisemes, hasActiveViseme, planEmotionCue, visemesFromFrame } from './expressiveAvatarDriver'
 
 // Budget for the manifest check and, separately, for parsing/initialising the model. The model
@@ -25,6 +31,7 @@ async function verifiedBytes(url, { bytes, sha256 }, signal, onProgress) {
 export default function ExpressiveAvatarStage({ manifestUrl, expressionRef, fallback, lang = 'zh', allowDevOnly = false }) {
   const container = useRef(null)
   const [state, setState] = useState('CHECKING') // CHECKING and ABSENT render exactly the fallback
+  const [tier, setTier] = useState('default')
   const [attempt, setAttempt] = useState(0)
   const [progress, setProgress] = useState(0) // 0-100 while the model downloads
   const english = lang === 'en'
@@ -63,11 +70,23 @@ export default function ExpressiveAvatarStage({ manifestUrl, expressionRef, fall
       const checked = validateExpressiveAvatarManifest(await response.json(), { allowDevOnly })
       if (!checked.ok) throw new Error(`Manifest rejected: ${checked.errors.join('; ')}`)
       const { manifest } = checked
+      const connection = globalThis.navigator?.connection
+      const variant = selectExpressiveModelVariant(manifest, {
+        isMobileViewport: Boolean(globalThis.matchMedia?.('(max-width: 768px)')?.matches),
+        saveData: connection?.saveData === true,
+        effectiveType: connection?.effectiveType || '',
+      })
+      if (!variant) {
+        absent = true
+        setTier('save-data')
+        throw new Error('Skipped on save-data connection')
+      }
+      setTier(variant.tier)
       setState('LOADING') // only now is anything user-visible
       setProgress(0)
       clearTimeout(timer) // the download is bounded by stalls instead (see verifiedBytes)
       let lastPct = -1
-      const bytes = await verifiedBytes(manifest.modelUrl, { bytes: manifest.modelBytes, sha256: manifest.modelSha256 }, controller.signal, (received, expected) => {
+      const bytes = await verifiedBytes(variant.url, { bytes: variant.bytes, sha256: variant.sha256 }, controller.signal, (received, expected) => {
         // 10% steps: the status line is a live region, so finer updates would flood screen readers.
         const pct = Math.floor((10 * received) / expected) * 10
         if (pct !== lastPct && !controller.signal.aborted) { lastPct = pct; setProgress(pct) }
@@ -79,14 +98,14 @@ export default function ExpressiveAvatarStage({ manifestUrl, expressionRef, fall
         import('../../../vendor/motion-engine/index.js'),
       ])
       if (controller.signal.aborted) return
-      const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+      const reduced = Boolean(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches)
       head = new TalkingHead(host, {
         cameraView: 'head', cameraRotateEnable: false, showProgressBar: false, modelFPS: 30,
         // Reduced motion: flatten TalkingHead's idle body sway toward the reference pose (gestures are already off).
         modelMovementFactor: reduced ? 0 : 1,
         dracoEnabled: false, lipsyncModules: [], avatarMood: 'neutral',
       })
-      await head.showAvatar({ url: manifest.modelUrl, buffer: bytes.slice().buffer, body: manifest.body === 'M' ? 'M' : 'F', avatarMood: 'neutral', lipsyncLang: 'en' })
+      await head.showAvatar({ url: variant.url, buffer: bytes.slice().buffer, body: manifest.body === 'M' ? 'M' : 'F', avatarMood: 'neutral', lipsyncLang: 'en' })
       if (controller.signal.aborted) { cleanup(); return }
       const missing = missingMorphTargets(Object.keys(head.mtAvatar || {}))
       if (missing.length) throw new Error(`Model lacks morph targets: ${missing.slice(0, 6).join(', ')}`)
@@ -137,7 +156,7 @@ export default function ExpressiveAvatarStage({ manifestUrl, expressionRef, fall
   return (
     <>
       {state !== 'READY' && fallback}
-      <figure className="jdt-3d-stage" data-expressive-avatar={state} hidden={state === 'CHECKING' || state === 'ABSENT'}>
+      <figure className="jdt-3d-stage" data-expressive-avatar={state} data-expressive-tier={tier} hidden={state === 'CHECKING' || state === 'ABSENT'}>
       <div
         ref={container}
         className="jdt-3d-canvas"
