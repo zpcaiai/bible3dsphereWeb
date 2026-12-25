@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  DEFAULT_TALKING_VIDEO_STORAGE_KEY,
   MAX_TALKING_VIDEO_TIMEOUT_MS,
   MIN_TALKING_VIDEO_TIMEOUT_MS,
+  createSyntheticMediaClock,
   createTalkingVideoCache,
   deleteMyTalkingVideoData,
   estimateSpeechSeconds,
@@ -99,6 +101,27 @@ describe('JdtTalkingVideo', () => {
     expect(body.get('audio')).toBeTruthy()
     expect(capturedInit.headers).toEqual({ Authorization: 'Bearer session-token' })
     expect(capturedInit.credentials).toBe('same-origin')
+
+    // Cross-realm Blob-like objects (e.g. Node 20 undici Response.blob() under jsdom FormData) are normalized cleanly.
+    const crossRealmAudio = {
+      size: 3,
+      type: 'audio/wav',
+      arrayBuffer: async () => new Uint8Array([9, 8, 7]).buffer,
+    }
+    const crossRealmPortrait = {
+      size: 2,
+      type: 'image/webp',
+      arrayBuffer: async () => new Uint8Array([4, 5]).buffer,
+    }
+    const crossResult = await requestTalkingVideo({
+      audioBlob: crossRealmAudio,
+      portraitBlob: crossRealmPortrait,
+      text: '跨上下文测试',
+      fetchImpl,
+    })
+    expect(crossResult.ok).toBe(true)
+    expect(capturedInit.body.get('audio')).toBeInstanceOf(Blob)
+    expect(capturedInit.body.get('portrait')).toBeInstanceOf(Blob)
   })
 
   it('maps 401/403 to SIGN_IN_REQUIRED and 429 to QUOTA', async () => {
@@ -154,6 +177,92 @@ describe('JdtTalkingVideo', () => {
     expect(cache.size).toBe(0)
     expect(revoke).toHaveBeenCalledWith('blob:https://holiness.uk/1')
     expect(revoke).toHaveBeenCalledWith('blob:https://holiness.uk/3')
+  })
+
+  it('persists non-blob entries in sessionStorage with TTL, excludes blobs, and wipes storage on clear', () => {
+    const store = new Map()
+    const storage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, v),
+      removeItem: (k) => store.delete(k),
+    }
+    let clock = 1_000_000
+    const revoke = vi.fn()
+    const keyHttps = talkingVideoCacheKey({ text: '平安', lang: 'zh', ownerId: 'u1' })
+    const keyBlob = talkingVideoCacheKey({ text: '临时', lang: 'zh', ownerId: 'u1' })
+
+    const first = createTalkingVideoCache({
+      maxEntries: 8,
+      storage,
+      ttlMs: 10_000,
+      now: () => clock,
+      revokeObjectUrl: revoke,
+    })
+    first.set(keyHttps, { videoUrl: '/api/v1/digital-human/talking-video/clips/0123456789abcdef0123456789abcdef.mp4', mimeType: 'video/mp4', durationSec: 3.2 })
+    first.set(keyBlob, { videoUrl: 'blob:https://holiness.uk/temp-1', mimeType: 'video/mp4' })
+    expect(store.get(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).toBeTruthy()
+    expect(store.get(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).not.toContain('blob:')
+    expect(store.get(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).not.toContain('平安')
+
+    // Unmount revokes in-memory blobs without wiping persisted sessionStorage entries.
+    first.revokeBlobs()
+    expect(revoke).toHaveBeenCalledWith('blob:https://holiness.uk/temp-1')
+    expect(first.get(keyBlob)).toBeNull()
+    expect(store.has(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).toBe(true)
+
+    // Reload within TTL restores the replayable clip URL.
+    clock += 4_000
+    const reloaded = createTalkingVideoCache({
+      maxEntries: 8,
+      storage,
+      ttlMs: 10_000,
+      now: () => clock,
+    })
+    expect(reloaded.get(keyHttps)).toMatchObject({
+      videoUrl: '/api/v1/digital-human/talking-video/clips/0123456789abcdef0123456789abcdef.mp4',
+      mimeType: 'video/mp4',
+      durationSec: 3.2,
+    })
+
+    // Past TTL: entry expires and storage is pruned.
+    clock += 20_000
+    expect(reloaded.get(keyHttps)).toBeNull()
+    expect(store.has(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).toBe(false)
+
+    // Corrupt or unsafe stored payloads are ignored safely, and clear() wipes storage.
+    store.set(DEFAULT_TALKING_VIDEO_STORAGE_KEY, JSON.stringify([[keyHttps, clock, { videoUrl: 'javascript:alert(1)' }]]))
+    const afterCorrupt = createTalkingVideoCache({ storage, now: () => clock })
+    expect(afterCorrupt.size).toBe(0)
+    afterCorrupt.set(keyHttps, { videoUrl: 'https://cdn.holiness.uk/clip.mp4', mimeType: 'video/mp4' })
+    expect(store.has(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).toBe(true)
+    afterCorrupt.clear()
+    expect(store.has(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).toBe(false)
+  })
+
+  it('provides an HTMLMediaElement-compatible synthetic clock for Web Audio and speechSynthesis', () => {
+    let audioCtxTime = 0
+    const events = []
+    const clock = createSyntheticMediaClock({ getTimeSec: () => audioCtxTime })
+    clock.addEventListener('play', () => events.push('play'))
+    clock.addEventListener('pause', () => events.push('pause'))
+    clock.addEventListener('ended', () => events.push('ended'))
+
+    expect(clock.paused).toBe(true)
+    expect(clock.ended).toBe(false)
+    expect(clock.currentTime).toBe(0)
+
+    clock.notifyPlay()
+    audioCtxTime = 1.75
+    expect(clock.paused).toBe(false)
+    expect(clock.currentTime).toBeCloseTo(1.75, 3)
+
+    clock.notifyPause()
+    expect(clock.paused).toBe(true)
+
+    clock.notifyEnded()
+    expect(clock.ended).toBe(true)
+    expect(clock.paused).toBe(true)
+    expect(events).toEqual(['play', 'pause', 'ended'])
   })
 
   it('fetches, caches, and serves cached talking-video responses', async () => {

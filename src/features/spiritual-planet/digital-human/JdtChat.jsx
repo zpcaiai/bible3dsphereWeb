@@ -11,7 +11,14 @@ import { JdtVoiceSession, rms, SpeechActivity } from './JdtVoiceSession'
 import { classifyCueViseme } from './JdtAvatarGeometry'
 import JdtCapabilitiesPanel from './JdtCapabilitiesPanel'
 import { JDT_PORTRAIT_URL } from './jdtPortrait'
-import { createTalkingVideoCache, deleteMyTalkingVideoData, loadPortraitAsset, requestTalkingVideo, talkingVideoTimeoutMs } from './JdtTalkingVideo'
+import {
+  createSyntheticMediaClock,
+  createTalkingVideoCache,
+  deleteMyTalkingVideoData,
+  loadPortraitAsset,
+  requestTalkingVideo,
+  talkingVideoTimeoutMs,
+} from './JdtTalkingVideo'
 import { NEUTRAL_ANIMATION_FRAME, VISEME_SHAPES, createPreviewAnimationLoop } from './LocalPortraitVisemeAdapter'
 import './jdt.css'
 
@@ -133,7 +140,12 @@ function releaseBubbleAudio(session) {
     audio.onended = null
     audio.onerror = null
     audio.pause?.()
-    audio.src = ''
+    if (typeof audio.removeAttribute === 'function') {
+      audio.removeAttribute('src')
+      audio.load?.()
+    } else {
+      audio.src = ''
+    }
   }
   if (revoke && objectUrl) URL.revokeObjectURL?.(objectUrl)
 }
@@ -146,6 +158,8 @@ function cleanupBubbleSession(active, { cancelSynth = true } = {}) {
   clearTimeout(active.completionTimer)
   clearInterval(active.keepaliveTimer)
   active.controller?.abort()
+  active.synthVideoController?.abort()
+  active.utteranceClock?.notifyEnded()
   releaseBubbleAudio(active)
   active.loop?.stop()
   if (cancelSynth && active.utteranceActive) {
@@ -396,7 +410,11 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   // serve this session (unconfigured, signed out) so we stop sending requests that will only fail.
   const talkingVideoServiceRef = useRef('unknown')
   const [talkingVideoDeleteState, setTalkingVideoDeleteState] = useState('')
-  if (!talkingVideoCacheRef.current) talkingVideoCacheRef.current = createTalkingVideoCache({ maxEntries: 16 })
+  if (!talkingVideoCacheRef.current) {
+    let sessionStore = null
+    try { sessionStore = globalThis.sessionStorage || null } catch { sessionStore = null }
+    talkingVideoCacheRef.current = createTalkingVideoCache({ maxEntries: 16, storage: sessionStore })
+  }
   const lipHost = useRef(null)
   const voice = useRef(null), mouth = useRef(0), options = useRef(null)
   const memoryChange = useRef(null)
@@ -500,7 +518,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     const active = bubbleTtsRef.current
     bubbleTtsRef.current = null
     cleanupBubbleSession(active)
-    talkingVideoCacheRef.current?.clear()
+    talkingVideoCacheRef.current?.revokeBlobs()
     voice.current?.dispose(); voice.current = null
   }, [])
   useEffect(() => { endRef.current?.scrollIntoView?.({ block: 'nearest' }) }, [messages, busy])
@@ -591,8 +609,58 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     setVoiceGender(gender)
   }
 
+  function launchTurnTalkingVideo({
+    audioBlob = null,
+    text,
+    langCode,
+    voiceName = '',
+    signal,
+    mediaElement,
+    isCurrent = () => true,
+  }) {
+    if (!signedIn || talkingVideoServiceRef.current === 'off' || lipEnabled) return
+    void (async () => {
+      if (talkingVideoServiceRef.current === 'available') {
+        setTalkingVideo({ url: null, status: 'GENERATING', mediaElement })
+      }
+      if (!portraitAssetRef.current) {
+        portraitAssetRef.current = await loadPortraitAsset(JDT_PORTRAIT_URL, { signal }).catch(() => null)
+      }
+      if (!isCurrent() || signal?.aborted) return
+      const asset = portraitAssetRef.current
+      const video = await requestTalkingVideo({
+        audioBlob,
+        portraitBlob: asset?.blob || null,
+        portraitSha256: asset?.sha256 || '',
+        cacheScope: user?.id || user?.email || '',
+        headers: bearerHeaders(getToken()),
+        text,
+        lang: langCode,
+        portraitUrl: JDT_PORTRAIT_URL,
+        voiceId: voiceName,
+        signal,
+        timeoutMs: talkingVideoTimeoutMs(text),
+        endpoint: `${API_BASE}/v1/digital-human/talking-video`,
+        cache: talkingVideoCacheRef.current,
+      })
+      if (video?.reason === 'UNAVAILABLE' || video?.reason === 'SIGN_IN_REQUIRED') talkingVideoServiceRef.current = 'off'
+      if (video?.ok) talkingVideoServiceRef.current = 'available'
+      if (!isCurrent()) return
+      if (!video?.ok || signal?.aborted || mediaElement?.ended) {
+        setTalkingVideo((current) => (current?.mediaElement === mediaElement && !current.url ? null : current))
+        return
+      }
+      setTalkingVideo({ url: video.videoUrl, status: 'READY', mediaElement })
+    })().catch(() => {
+      setTalkingVideo((current) => (current?.mediaElement === mediaElement && !current.url ? null : current))
+    })
+  }
+
   function voiceSession() {
-    if (!voice.current) voice.current = new JdtVoiceSession({ onState: setVoiceState, onCaptureState: (next) => {
+    if (!voice.current) voice.current = new JdtVoiceSession({ onState: (next) => {
+      setVoiceState(next)
+      if (next === 'IDLE' || next === 'ERROR') setTalkingVideo(null)
+    }, onCaptureState: (next) => {
       if (next === 'LISTENING' && heldRecording.current) heldRecording.current.started = true
       if ((next === 'IDLE' || next === 'ERROR') && bubbleTtsRef.current) {
         bubbleTtsRef.current.listeningForInterrupt = false
@@ -951,11 +1019,25 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
       utterance.lang = matchedVoice?.lang || langCode
       utterance.rate = 0.95
       utterance.pitch = 1.02
+      const utteranceClock = createSyntheticMediaClock()
+      const synthVideoController = new AbortController()
+      session.utteranceClock = utteranceClock
+      session.synthVideoController = synthVideoController
+      launchTurnTalkingVideo({
+        audioBlob: null,
+        text: spokenText,
+        langCode: utterance.lang,
+        voiceName: matchedVoice?.name || voiceName,
+        signal: synthVideoController.signal,
+        mediaElement: utteranceClock,
+        isCurrent: () => bubbleGenRef.current === gen,
+      })
       utterance.onstart = () => {
         if (bubbleGenRef.current !== gen || session.utteranceStarted) return
         session.utteranceStarted = true
         clearTimeout(session.synthStartupTimer)
         setBubblePlaybackStarted(true)
+        utteranceClock.notifyPlay()
         loop.start()
         session.keepaliveTimer = setInterval(() => {
           if (bubbleGenRef.current === gen && synth.speaking && !synth.paused) {
@@ -975,9 +1057,11 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
         }
       }
       utterance.onend = () => {
+        utteranceClock.notifyEnded()
         finishPlayback(session.utteranceStarted)
       }
       utterance.onerror = (event) => {
+        utteranceClock.notifyEnded()
         if (bubbleGenRef.current !== gen) return
         const code = event?.error
         stopBubbleTts({ cancelSynth: false })
@@ -1031,43 +1115,14 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
             const audio = new globalThis.Audio(source.url)
             session.audio = audio
             // Fire turn-based HD photo lip-sync video in parallel without delaying audio playback.
-            // Signed-in users only: the server derives the owner from the session, guests are not served.
-            if (signedIn && talkingVideoServiceRef.current !== 'off') void (async () => {
-              // Only announce generation once the service has proven it works, so an unconfigured
-              // backend never flashes a status line on every reply.
-              if (talkingVideoServiceRef.current === 'available') {
-                setTalkingVideo({ url: null, status: 'GENERATING', mediaElement: audio })
-              }
-              if (!portraitAssetRef.current) {
-                portraitAssetRef.current = await loadPortraitAsset(JDT_PORTRAIT_URL, { signal: controller.signal }).catch(() => null)
-              }
-              if (bubbleGenRef.current !== gen || controller.signal.aborted) return
-              const asset = portraitAssetRef.current
-              const video = await requestTalkingVideo({
-                audioBlob: blob,
-                portraitBlob: asset?.blob || null,
-                portraitSha256: asset?.sha256 || '',
-                cacheScope: user?.id || user?.email || '',
-                headers: bearerHeaders(getToken()),
-                text: spokenText,
-                lang: langCode,
-                portraitUrl: JDT_PORTRAIT_URL,
-                voiceId: voiceName,
-                signal: controller.signal,
-                timeoutMs: talkingVideoTimeoutMs(spokenText),
-                endpoint: `${API_BASE}/v1/digital-human/talking-video`,
-                cache: talkingVideoCacheRef.current,
-              })
-              if (video?.reason === 'UNAVAILABLE' || video?.reason === 'SIGN_IN_REQUIRED') talkingVideoServiceRef.current = 'off'
-              if (video?.ok) talkingVideoServiceRef.current = 'available'
-              if (bubbleGenRef.current !== gen) return
-              if (!video?.ok || controller.signal.aborted || audio.ended) {
-                setTalkingVideo((current) => (current?.mediaElement === audio && !current.url ? null : current))
-                return
-              }
-              setTalkingVideo({ url: video.videoUrl, status: 'READY', mediaElement: audio })
-            })().catch(() => {
-              setTalkingVideo((current) => (current?.mediaElement === audio && !current.url ? null : current))
+            launchTurnTalkingVideo({
+              audioBlob: blob,
+              text: spokenText,
+              langCode,
+              voiceName,
+              signal: controller.signal,
+              mediaElement: audio,
+              isCurrent: () => bubbleGenRef.current === gen,
             })
             audio.onended = () => {
               finishPlayback(session.mediaStarted)
@@ -1155,7 +1210,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
         throw new Error(typeof data?.detail === 'string' && data.detail.trim() ? data.detail : c.error)
       }
       const contentType = response.headers.get('content-type') || ''
-      if (contentType.startsWith('audio/')) return response.arrayBuffer()
+      if (contentType.startsWith('audio/')) return { bytes: await response.arrayBuffer(), contentType: contentType.split(';')[0].trim() }
       if (!contentType.startsWith('application/json')) throw new Error(c.invalid)
       const bundle = await response.json().catch((caught) => {
         if (signal.aborted || caught?.name === 'AbortError') throw caught
@@ -1177,8 +1232,22 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
       }
       const timing = bundle.originalTiming ?? bundle.timing
       if (!timing) throw new Error(c.invalid)
-      return { bytes, timing }
-    }, { presenter })
+      return { bytes, timing, contentType: bundle.contentType }
+    }, {
+      presenter,
+      onAudioLoaded: ({ bytes: copiedBytes, contentType, signal: playSignal, clock }) => {
+        const { langCode, voiceName } = detectSpeechLocale(message.content, lang)
+        launchTurnTalkingVideo({
+          audioBlob: new Blob([copiedBytes], { type: contentType || 'audio/mpeg' }),
+          text: message.content,
+          langCode,
+          voiceName,
+          signal: playSignal,
+          mediaElement: clock,
+          isCurrent: () => !playSignal.aborted,
+        })
+      },
+    })
   }
 
   async function send(retry = null, { readReply = false, resumeRealtime = false } = {}) {

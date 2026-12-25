@@ -1,0 +1,144 @@
+import { expect, test } from '@playwright/test'
+
+function buildSilentWavBytes(durationMs = 800, sampleRate = 8000) {
+  const numSamples = Math.floor((sampleRate * durationMs) / 1000)
+  const dataSize = numSamples * 2
+  const buf = Buffer.alloc(44 + dataSize)
+  buf.write('RIFF', 0)
+  buf.writeUInt32LE(36 + dataSize, 4)
+  buf.write('WAVE', 8)
+  buf.write('fmt ', 12)
+  buf.writeUInt32LE(16, 16)
+  buf.writeUInt16LE(1, 20)
+  buf.writeUInt16LE(1, 22)
+  buf.writeUInt32LE(sampleRate, 24)
+  buf.writeUInt32LE(sampleRate * 2, 28)
+  buf.writeUInt16LE(2, 32)
+  buf.writeUInt16LE(16, 34)
+  buf.write('data', 36)
+  buf.writeUInt32LE(dataSize, 40)
+  return buf
+}
+
+test.describe('Ling’er turn-based talking video', () => {
+  test('plays synced talking video for signed-in reply, caches in sessionStorage, and deletes user data', async ({ page }) => {
+    test.setTimeout(120_000)
+    let talkingVideoPosts = 0
+    let deleteCalls = 0
+    const clipPath = '/api/v1/digital-human/talking-video/clips/0123456789abcdef0123456789abcdef.mp4'
+
+    await page.addInitScript(() => {
+      localStorage.setItem('app-lang', 'zh')
+      localStorage.setItem('bible-sphere-user', JSON.stringify({
+        id: 'u-e2e-1',
+        email: 'e2e@example.com',
+        username: 'E2E',
+        lastLoginAt: new Date().toISOString(),
+      }))
+    })
+
+    // Hide heavy 3D GLB so this test focuses deterministically on the talking-video lifecycle.
+    await page.route('**/assets/digital-human/expressive/manifest.json', (r) =>
+      r.fulfill({ status: 404, contentType: 'text/plain', body: 'hidden' }))
+    await page.route('**/api/auth/me', (r) =>
+      r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, user: { id: 'u-e2e-1', email: 'e2e@example.com' } }) }))
+    await page.route('**/api/agent/meta', (r) =>
+      r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ jdtConfigured: true, jdt: { voiceSelection: false } }) }))
+    await page.route('**/api/agent/chat', (r) =>
+      r.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          agent: 'jdt',
+          reply: '愿恩惠与平安常与你同在。',
+          state: 'DRAFT',
+          sources: [],
+          contentReviewState: 'UNREVIEWED_AI_DRAFT',
+          speechApproved: false,
+        }),
+      }))
+    await page.route('**/api/tts', (r) =>
+      r.fulfill({ status: 200, contentType: 'audio/wav', body: buildSilentWavBytes(2200) }))
+
+    await page.goto('/linger', { waitUntil: 'domcontentloaded' })
+
+    // Generate a genuine browser-decodable WebM clip in-page so <video> truly decodes & plays it.
+    const webmBase64 = await page.evaluate(async () => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 64
+      canvas.height = 64
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = '#334155'
+      ctx.fillRect(0, 0, 64, 64)
+      const stream = canvas.captureStream(10)
+      const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' })
+      const chunks = []
+      recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data) }
+      const done = new Promise((resolve) => { recorder.onstop = resolve })
+      recorder.start()
+      await new Promise((r) => setTimeout(r, 350))
+      ctx.fillStyle = '#475569'
+      ctx.fillRect(0, 0, 64, 64)
+      await new Promise((r) => setTimeout(r, 350))
+      recorder.stop()
+      await done
+      const blob = new Blob(chunks, { type: 'video/webm' })
+      const bytes = new Uint8Array(await blob.arrayBuffer())
+      let binary = ''
+      for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i])
+      return btoa(binary)
+    })
+    const webmBuffer = Buffer.from(webmBase64, 'base64')
+
+    await page.route(`**${clipPath}`, (r) =>
+      r.fulfill({ status: 200, contentType: 'video/webm', body: webmBuffer }))
+    await page.route('**/api/v1/digital-human/talking-video/avatars/me', (r) => {
+      if (r.request().method() === 'DELETE') {
+        deleteCalls += 1
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, deleted: true }) })
+      }
+      return r.continue()
+    })
+    await page.route('**/api/v1/digital-human/talking-video', (r) => {
+      if (r.request().method() === 'POST') {
+        talkingVideoPosts += 1
+        return r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ videoUrl: clipPath, mimeType: 'video/webm', durationSec: 0.7, provider: 'ditto' }),
+        })
+      }
+      return r.continue()
+    })
+
+    await page.getByRole('checkbox').first().check()
+    const input = page.getByLabel('发给灵儿的消息')
+    await input.fill('你好')
+    await input.evaluate((el) => el.closest('form').requestSubmit())
+
+    await expect(page.getByRole('button', { name: /朗读/ })).toHaveCount(2)
+    const readBtn = page.getByRole('button', { name: /朗读/ }).last()
+    await readBtn.click()
+
+    const video = page.getByLabel('灵儿说话视频')
+    await expect(video).toBeVisible({ timeout: 15_000 })
+    expect(talkingVideoPosts).toBe(1)
+
+    // Wait for natural completion -> returns cleanly to portrait/3D preview
+    await expect(video).toBeHidden({ timeout: 15_000 })
+
+    // Verify opaque sessionStorage persistence without raw reply text
+    const stored = await page.evaluate(() => sessionStorage.getItem('sp:linger:talking-video:v1'))
+    expect(stored).toBeTruthy()
+    expect(stored).toContain(clipPath)
+    expect(stored).not.toContain('愿恩惠与平安')
+
+    // Delete talking-video data from voice settings panel
+    page.once('dialog', (d) => d.accept())
+    await page.getByRole('button', { name: '设置语音、记忆与工具' }).click()
+    await page.getByRole('button', { name: '删除我的口型视频数据' }).click()
+    await expect(page.getByText('已删除你的口型视频数据。')).toBeVisible()
+    expect(deleteCalls).toBe(1)
+    expect(await page.evaluate(() => sessionStorage.getItem('sp:linger:talking-video:v1'))).toBeNull()
+  })
+})
