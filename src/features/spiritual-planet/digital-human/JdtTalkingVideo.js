@@ -109,12 +109,25 @@ export async function loadPortraitAsset(portraitUrl, { signal, fetchImpl = globa
   return { blob, sha256 }
 }
 
+export const DEFAULT_TALKING_VIDEO_STORAGE_KEY = 'sp:linger:talking-video:v1'
+export const DEFAULT_TALKING_VIDEO_TTL_MS = 45 * 60 * 1000
+
 /**
  * Bounded LRU cache for generated talking videos. Revokes evicted/cleared blob URLs.
+ * When `storage` (e.g. `sessionStorage`) is supplied, persists non-blob validated entries across
+ * page reloads and route switches with a bounded TTL (`ttlMs`), storing only opaque `tv:...` keys.
  */
-export function createTalkingVideoCache({ maxEntries = 24, revokeObjectUrl = (u) => globalThis.URL?.revokeObjectURL?.(u) } = {}) {
+export function createTalkingVideoCache({
+  maxEntries = 24,
+  storage = null,
+  storageKey = DEFAULT_TALKING_VIDEO_STORAGE_KEY,
+  ttlMs = DEFAULT_TALKING_VIDEO_TTL_MS,
+  now = () => Date.now(),
+  revokeObjectUrl = (u) => globalThis.URL?.revokeObjectURL?.(u),
+} = {}) {
   const limit = Math.max(1, Math.floor(maxEntries))
-  const entries = new Map()
+  const maxAgeMs = Math.max(1000, Number(ttlMs) || DEFAULT_TALKING_VIDEO_TTL_MS)
+  const entries = new Map() // key -> { entry, savedAt }
 
   const revokeIfBlob = (entry) => {
     if (entry?.videoUrl?.startsWith('blob:')) {
@@ -122,43 +135,181 @@ export function createTalkingVideoCache({ maxEntries = 24, revokeObjectUrl = (u)
     }
   }
 
+  const isPersistable = (entry) => Boolean(entry?.videoUrl && !entry.videoUrl.startsWith('blob:'))
+
+  const persist = () => {
+    if (!storage || typeof storage.setItem !== 'function') return
+    const currentNow = now()
+    const rows = []
+    for (const [key, record] of entries.entries()) {
+      if (!isPersistable(record.entry)) continue
+      if (currentNow - record.savedAt >= maxAgeMs) continue
+      rows.push([key, record.savedAt, record.entry])
+    }
+    try {
+      if (rows.length === 0) {
+        storage.removeItem?.(storageKey)
+      } else {
+        storage.setItem(storageKey, JSON.stringify(rows))
+      }
+    } catch {
+      /* quota or private-mode storage error */
+    }
+  }
+
+  if (storage && typeof storage.getItem === 'function') {
+    try {
+      const raw = storage.getItem(storageKey)
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        const currentNow = now()
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (!Array.isArray(item) || item.length !== 3) continue
+            const [key, savedAt, payload] = item
+            if (typeof key !== 'string' || !key.startsWith('tv:')) continue
+            if (!Number.isFinite(savedAt) || currentNow - savedAt >= maxAgeMs) continue
+            if (payload?.videoUrl?.startsWith?.('blob:')) continue
+            const validated = validateTalkingVideoResponse(payload)
+            if (!validated.ok) continue
+            entries.set(key, { entry: validated, savedAt })
+          }
+          while (entries.size > limit) {
+            const oldestKey = entries.keys().next().value
+            entries.delete(oldestKey)
+          }
+        }
+      }
+    } catch {
+      /* ignore corrupt storage payload */
+    }
+  }
+
   return {
     get(key) {
       if (!entries.has(key)) return null
-      const entry = entries.get(key)
+      const record = entries.get(key)
+      if (now() - record.savedAt >= maxAgeMs) {
+        entries.delete(key)
+        revokeIfBlob(record.entry)
+        persist()
+        return null
+      }
       entries.delete(key)
-      entries.set(key, entry)
-      return entry
+      entries.set(key, record)
+      persist()
+      return record.entry
     },
     set(key, entry) {
       if (!key || !entry || !isValidVideoUrl(entry.videoUrl)) return false
       if (entries.has(key)) {
         const previous = entries.get(key)
         entries.delete(key)
-        if (previous.videoUrl !== entry.videoUrl) revokeIfBlob(previous)
+        if (previous.entry.videoUrl !== entry.videoUrl) revokeIfBlob(previous.entry)
       }
-      entries.set(key, entry)
+      entries.set(key, { entry, savedAt: now() })
       while (entries.size > limit) {
         const oldestKey = entries.keys().next().value
         const oldest = entries.get(oldestKey)
         entries.delete(oldestKey)
-        revokeIfBlob(oldest)
+        revokeIfBlob(oldest.entry)
       }
+      persist()
       return true
     },
     delete(key) {
       if (!entries.has(key)) return false
-      const entry = entries.get(key)
+      const record = entries.get(key)
       entries.delete(key)
-      revokeIfBlob(entry)
+      revokeIfBlob(record.entry)
+      persist()
       return true
     },
+    revokeBlobs() {
+      for (const [key, record] of [...entries.entries()]) {
+        if (record.entry?.videoUrl?.startsWith('blob:')) {
+          entries.delete(key)
+          revokeIfBlob(record.entry)
+        }
+      }
+    },
     clear() {
-      for (const entry of entries.values()) revokeIfBlob(entry)
+      for (const record of entries.values()) revokeIfBlob(record.entry)
       entries.clear()
+      try { storage?.removeItem?.(storageKey) } catch { /* ignore */ }
     },
     get size() {
       return entries.size
+    },
+  }
+}
+
+/**
+ * HTMLMediaElement-compatible playback clock for audio sources without an <audio> element
+ * (e.g. Web Audio BufferSource in JdtVoiceSession or browser SpeechSynthesisUtterance).
+ */
+export function createSyntheticMediaClock({ getTimeSec = null } = {}) {
+  const listeners = new Map()
+  let startedAtMs = null
+  let accumulatedSec = 0
+  let paused = true
+  let ended = false
+
+  const emit = (type) => {
+    for (const fn of [...(listeners.get(type) || [])]) {
+      try { fn() } catch { /* listener error must not break playback */ }
+    }
+  }
+
+  return {
+    get currentTime() {
+      if (typeof getTimeSec === 'function') {
+        const t = Number(getTimeSec())
+        return Number.isFinite(t) && t >= 0 ? t : 0
+      }
+      if (paused || startedAtMs === null) return accumulatedSec
+      return accumulatedSec + Math.max(0, (performance.now() - startedAtMs) / 1000)
+    },
+    get paused() {
+      return paused
+    },
+    get ended() {
+      return ended
+    },
+    addEventListener(type, fn) {
+      if (typeof fn !== 'function') return
+      if (!listeners.has(type)) listeners.set(type, new Set())
+      listeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn)
+    },
+    notifyPlay() {
+      if (ended) return
+      if (paused) {
+        startedAtMs = performance.now()
+        paused = false
+      }
+      emit('play')
+    },
+    notifyPause() {
+      if (ended || paused) return
+      if (startedAtMs !== null) {
+        accumulatedSec += Math.max(0, (performance.now() - startedAtMs) / 1000)
+        startedAtMs = null
+      }
+      paused = true
+      emit('pause')
+    },
+    notifyEnded() {
+      if (ended) return
+      if (!paused && startedAtMs !== null) {
+        accumulatedSec += Math.max(0, (performance.now() - startedAtMs) / 1000)
+        startedAtMs = null
+      }
+      paused = true
+      ended = true
+      emit('ended')
     },
   }
 }
