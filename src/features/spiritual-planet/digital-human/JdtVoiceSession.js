@@ -3,6 +3,7 @@ import { createHeadAudioDriver } from './HeadAudioViseme'
 import { getToken } from '../../../auth'
 import { getRuntimeLang } from '../../../i18n/runtime'
 import { cueAt, validateSpeechTiming } from './JdtSpeechTiming'
+import { createSyntheticMediaClock } from './JdtTalkingVideo'
 
 const PLAYBACK_PREPARATION_TIMEOUT_MS = 35000
 const PLAYBACK_COMPLETION_SLACK_MS = 30000
@@ -389,6 +390,7 @@ export class JdtVoiceSession {
     clearTimeout(this.playbackStartupTimer); this.playbackStartupTimer = null
     clearTimeout(this.playbackCompletionTimer); this.playbackCompletionTimer = null
     ++this.playRevision; this.playbackRequest?.abort(); this.playbackRequest = null
+    const clock = this.playbackClock; this.playbackClock = null; clock?.notifyEnded()
     const presenter = this.presenter; this.presenter = null; presenter?.stop()
     cancelAnimationFrame(this.mouthFrame)
     if (this.source) { this.source.onended = null; this.source.stop(); this.source.disconnect(); this.source = null }
@@ -401,7 +403,7 @@ export class JdtVoiceSession {
 
   failPlayback(error) { this.stopPlayback(); this.onState('ERROR'); this.onError(error) }
 
-  async play(loadAudio, { presenter = null } = {}) {
+  async play(loadAudio, { presenter = null, onAudioLoaded = null } = {}) {
     if (this.disposed) return
     this.stopPlayback()
     const revision = this.playRevision
@@ -421,11 +423,31 @@ export class JdtVoiceSession {
       if (controller.signal.aborted || revision !== this.playRevision || this.disposed) return
       const bytes = loaded?.bytes || loaded
       const timing = loaded?.timing ? validateSpeechTiming(loaded.timing) : null
+      const usePresenter = Boolean(presenter && loaded?.skipPresenter !== true)
+      let started = false
+      let clock = null
+      if (!usePresenter) {
+        clock = createSyntheticMediaClock({
+          getTimeSec: () => (started && revision === this.playRevision
+            ? Math.max(0, context.currentTime - this.playbackStartedAt)
+            : 0),
+        })
+        this.playbackClock = clock
+        if (typeof onAudioLoaded === 'function' && bytes instanceof ArrayBuffer && bytes.byteLength > 0) {
+          // Copy before decodeAudioData detaches `bytes` in real browsers.
+          onAudioLoaded({
+            bytes: bytes.slice(0),
+            contentType: loaded?.contentType || 'audio/mpeg',
+            signal: controller.signal,
+            clock,
+          })
+        }
+      }
       const buffer = await context.decodeAudioData(bytes)
       if (controller.signal.aborted || revision !== this.playRevision || this.disposed) return
       clearTimeout(this.playbackStartupTimer); this.playbackStartupTimer = null
       this.timing = timing ? validateSpeechTiming(timing, buffer.duration) : null
-      if (presenter && loaded?.skipPresenter !== true) {
+      if (usePresenter) {
         this.presenter = presenter; this.timing = null
         await presenter.play(buffer, controller.signal, { onState: (next) => {
           if (!controller.signal.aborted && revision === this.playRevision && !this.disposed) this.reportPlaybackState(next)
@@ -462,6 +484,8 @@ export class JdtVoiceSession {
       this.source.onended = () => { if (revision === this.playRevision) { this.stopPlayback(); this.reportPlaybackState('IDLE') } }
       this.playbackStartedAt = context.currentTime
       this.source.start()
+      started = true
+      clock?.notifyPlay()
       this.mouthFrame = requestAnimationFrame(animate)
       const english = this.runtimeEnglish()
       this.playbackCompletionTimer = setTimeout(() => {

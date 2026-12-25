@@ -75,6 +75,53 @@ it('drives the avatar from the HeadAudio driver while playing and skips the RMS 
   session.interrupt()
 })
 
+it('notifies onAudioLoaded with a cloned buffer and an AudioContext-synced playback clock', async () => {
+  let ctxInstance = null
+  const source = { connect: vi.fn(), disconnect: vi.fn(), start: vi.fn(), stop: vi.fn(), onended: null }
+  class DetachingContext {
+    currentTime = 10
+    constructor() { ctxInstance = this }
+    resume() { return Promise.resolve() }
+    decodeAudioData(buf) {
+      // Simulate browser decodeAudioData detaching the input buffer by zeroing/inspecting it.
+      new Uint8Array(buf).fill(0)
+      return Promise.resolve({ duration: 4 })
+    }
+    createBufferSource() { return source }
+    createAnalyser() { return { fftSize: 0, connect: vi.fn(), disconnect: vi.fn(), getFloatTimeDomainData: vi.fn() } }
+    close = vi.fn()
+    destination = {}
+  }
+  vi.stubGlobal('AudioContext', DetachingContext)
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+
+  let loadedHook = null
+  const events = []
+  const session = new JdtVoiceSession({ createVisemeDriver: async () => null })
+  const original = new Uint8Array([7, 8, 9, 10]).buffer
+  await session.play(async () => ({ bytes: original, contentType: 'audio/wav' }), {
+    onAudioLoaded: (payload) => {
+      loadedHook = payload
+      payload.clock.addEventListener('play', () => events.push('play'))
+      payload.clock.addEventListener('ended', () => events.push('ended'))
+    },
+  })
+
+  expect(loadedHook).toBeTruthy()
+  expect(loadedHook.contentType).toBe('audio/wav')
+  // Cloned before decodeAudioData mutated `original`:
+  expect(Array.from(new Uint8Array(loadedHook.bytes))).toEqual([7, 8, 9, 10])
+  expect(loadedHook.clock.paused).toBe(false)
+  expect(loadedHook.clock.ended).toBe(false)
+  ctxInstance.currentTime = 12.4
+  expect(loadedHook.clock.currentTime).toBeCloseTo(2.4, 3)
+
+  session.interrupt()
+  expect(loadedHook.clock.ended).toBe(true)
+  expect(events).toEqual(['play', 'ended'])
+})
+
 it('falls back to RMS mouth movement when the driver cannot load', async () => {
   const { run } = setupPlayback()
   const onVisemeFrame = vi.fn(), onMouth = vi.fn()
