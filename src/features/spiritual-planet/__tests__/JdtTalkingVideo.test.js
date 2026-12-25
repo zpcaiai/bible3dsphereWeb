@@ -101,6 +101,27 @@ describe('JdtTalkingVideo', () => {
     expect(body.get('audio')).toBeTruthy()
     expect(capturedInit.headers).toEqual({ Authorization: 'Bearer session-token' })
     expect(capturedInit.credentials).toBe('same-origin')
+
+    // Cross-realm Blob-like objects (e.g. Node 20 undici Response.blob() under jsdom FormData) are normalized cleanly.
+    const crossRealmAudio = {
+      size: 3,
+      type: 'audio/wav',
+      arrayBuffer: async () => new Uint8Array([9, 8, 7]).buffer,
+    }
+    const crossRealmPortrait = {
+      size: 2,
+      type: 'image/webp',
+      arrayBuffer: async () => new Uint8Array([4, 5]).buffer,
+    }
+    const crossResult = await requestTalkingVideo({
+      audioBlob: crossRealmAudio,
+      portraitBlob: crossRealmPortrait,
+      text: '跨上下文测试',
+      fetchImpl,
+    })
+    expect(crossResult.ok).toBe(true)
+    expect(capturedInit.body.get('audio')).toBeInstanceOf(Blob)
+    expect(capturedInit.body.get('portrait')).toBeInstanceOf(Blob)
   })
 
   it('maps 401/403 to SIGN_IN_REQUIRED and 429 to QUOTA', async () => {

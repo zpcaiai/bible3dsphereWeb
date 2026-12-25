@@ -314,6 +314,16 @@ export function createSyntheticMediaClock({ getTimeSec = null } = {}) {
   }
 }
 
+async function toFormDataBlob(candidate, fallbackType = 'application/octet-stream') {
+  if (!candidate) return null
+  if (typeof Blob === 'function' && candidate instanceof Blob) return candidate
+  if (typeof Blob === 'function' && typeof candidate.arrayBuffer === 'function') {
+    const bytes = await candidate.arrayBuffer()
+    return new Blob([bytes], { type: candidate.type || fallbackType })
+  }
+  return candidate
+}
+
 /**
  * Request a turn-based talking video from the backend endpoint.
  * Fails closed to { ok: false, reason } so callers always fall back cleanly to the portrait or 3D preview.
@@ -362,10 +372,12 @@ export async function requestTalkingVideo({
     let headers = { ...authHeaders }
     if (audioBlob) {
       const form = new FormData()
-      form.append('audio', audioBlob, 'reply.wav')
+      const normalizedAudio = await toFormDataBlob(audioBlob, 'audio/wav')
+      const normalizedPortrait = portraitBlob ? await toFormDataBlob(portraitBlob, 'image/webp') : null
+      form.append('audio', normalizedAudio, 'reply.wav')
       form.append('lang', String(lang || 'zh'))
       if (safePortraitSha) form.append('portraitSha256', safePortraitSha)
-      if (portraitBlob) form.append('portrait', portraitBlob, 'portrait.webp')
+      if (normalizedPortrait) form.append('portrait', normalizedPortrait, 'portrait.webp')
       if (portraitUrl) form.append('portraitUrl', String(portraitUrl))
       if (voiceId) form.append('voiceId', String(voiceId))
       if (text) form.append('text', String(text))

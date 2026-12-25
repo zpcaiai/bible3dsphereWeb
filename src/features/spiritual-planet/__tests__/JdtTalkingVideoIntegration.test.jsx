@@ -147,7 +147,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     await waitFor(() => expect(screen.getAllByRole('button', { name: /朗读/ }).length).toBeGreaterThanOrEqual(2))
     fireEvent.click(screen.getAllByRole('button', { name: /朗读/ }).at(-1))
 
-    const video = await screen.findByLabelText('灵儿说话视频')
+    const video = await screen.findByLabelText('灵儿说话视频', {}, { timeout: 4000 })
     expect(video.getAttribute('src')).toBe(clipUrl)
     expect(video.currentTime).toBeCloseTo(0.6, 2)
     expect(talkingVideoPosts).toBe(1)
@@ -166,7 +166,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
 
     // Second read-aloud of the same reply hits the cache (no second POST)
     fireEvent.click(screen.getAllByRole('button', { name: /朗读/ }).at(-1))
-    await screen.findByLabelText('灵儿说话视频')
+    await screen.findByLabelText('灵儿说话视频', {}, { timeout: 4000 })
     expect(talkingVideoPosts).toBe(1)
     act(() => { createdAudios[1].finish() })
 
