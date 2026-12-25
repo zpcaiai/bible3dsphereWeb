@@ -1,5 +1,6 @@
 import { transcribeAudioBlob } from '../../../api'
 import { createHeadAudioDriver } from './HeadAudioViseme'
+import { assistVisemeWithTextCue } from './LocalPortraitVisemeAdapter'
 import { getToken } from '../../../auth'
 import { getRuntimeLang } from '../../../i18n/runtime'
 import { cueAt, validateSpeechTiming } from './JdtSpeechTiming'
@@ -475,7 +476,7 @@ export class JdtVoiceSession {
         if (driver) {
           const now = performance.now()
           const frame = driver.tick(Math.min(100, now - lastTick), rms(samples)); lastTick = now
-          this.onVisemeFrame(frame)
+          this.onVisemeFrame(assistVisemeWithTextCue(frame, cue))
         } else {
           this.onMouth(this.timing && !cue?.speaking ? 0 : Math.min(1, rms(samples) * 6))
         }

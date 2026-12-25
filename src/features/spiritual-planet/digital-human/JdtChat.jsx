@@ -11,14 +11,8 @@ import { JdtVoiceSession, rms, SpeechActivity } from './JdtVoiceSession'
 import { classifyCueViseme } from './JdtAvatarGeometry'
 import JdtCapabilitiesPanel from './JdtCapabilitiesPanel'
 import { JDT_PORTRAIT_URL } from './jdtPortrait'
-import {
-  createSyntheticMediaClock,
-  createTalkingVideoCache,
-  deleteMyTalkingVideoData,
-  loadPortraitAsset,
-  requestTalkingVideo,
-  talkingVideoTimeoutMs,
-} from './JdtTalkingVideo'
+import { createSyntheticMediaClock } from './JdtTalkingVideo'
+import { useJdtTalkingVideo } from './useJdtTalkingVideo'
 import { NEUTRAL_ANIMATION_FRAME, VISEME_SHAPES, createPreviewAnimationLoop } from './LocalPortraitVisemeAdapter'
 import './jdt.css'
 
@@ -403,18 +397,14 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const [pendingRecordingMic, setPendingRecordingMic] = useState(null)
   const [playbackCue, setPlaybackCue] = useState(null)
   const [lipRuntime, setLipRuntime] = useState(null), [lipEnabled, setLipEnabled] = useState(false)
-  const [talkingVideo, setTalkingVideo] = useState(null)
-  const talkingVideoCacheRef = useRef(null)
-  const portraitAssetRef = useRef(null)
-  // 'unknown' until the backend answers; 'available' after a real clip; 'off' once it says it cannot
-  // serve this session (unconfigured, signed out) so we stop sending requests that will only fail.
-  const talkingVideoServiceRef = useRef('unknown')
-  const [talkingVideoDeleteState, setTalkingVideoDeleteState] = useState('')
-  if (!talkingVideoCacheRef.current) {
-    let sessionStore = null
-    try { sessionStore = globalThis.sessionStorage || null } catch { sessionStore = null }
-    talkingVideoCacheRef.current = createTalkingVideoCache({ maxEntries: 16, storage: sessionStore })
-  }
+  const signedIn = Boolean(user?.id || user?.email)
+  const {
+    talkingVideo,
+    talkingVideoDeleteState,
+    clearTalkingVideo,
+    launchTurnTalkingVideo,
+    deleteTalkingVideoData,
+  } = useJdtTalkingVideo({ signedIn, user, lang, lipEnabled })
   const lipHost = useRef(null)
   const voice = useRef(null), mouth = useRef(0), options = useRef(null)
   const memoryChange = useRef(null)
@@ -429,7 +419,6 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const consentId = useId()
   const privacyId = useId()
   const draftLimitId = useId()
-  const signedIn = Boolean(user?.id || user?.email)
   const guest = allowGuest && !signedIn
   const canChat = signedIn || guest
   const draftOverLimit = input.length > DRAFT_LIMIT
@@ -481,10 +470,10 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     updateAvatarExpression(NEUTRAL_ANIMATION_FRAME)
     setBubbleReadingIndex(null)
     setBubblePlaybackStarted(false)
-    setTalkingVideo(null)
+    clearTalkingVideo()
     setRealtimeResumeRequest(null)
     setDuplexTurn(false)
-  }, [updateAvatarExpression])
+  }, [clearTalkingVideo, updateAvatarExpression])
 
   useEffect(() => {
     if (!canChat) return undefined
@@ -518,7 +507,6 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     const active = bubbleTtsRef.current
     bubbleTtsRef.current = null
     cleanupBubbleSession(active)
-    talkingVideoCacheRef.current?.revokeBlobs()
     voice.current?.dispose(); voice.current = null
   }, [])
   useEffect(() => { endRef.current?.scrollIntoView?.({ block: 'nearest' }) }, [messages, busy])
@@ -609,57 +597,10 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     setVoiceGender(gender)
   }
 
-  function launchTurnTalkingVideo({
-    audioBlob = null,
-    text,
-    langCode,
-    voiceName = '',
-    signal,
-    mediaElement,
-    isCurrent = () => true,
-  }) {
-    if (!signedIn || talkingVideoServiceRef.current === 'off' || lipEnabled) return
-    void (async () => {
-      if (talkingVideoServiceRef.current === 'available') {
-        setTalkingVideo({ url: null, status: 'GENERATING', mediaElement })
-      }
-      if (!portraitAssetRef.current) {
-        portraitAssetRef.current = await loadPortraitAsset(JDT_PORTRAIT_URL, { signal }).catch(() => null)
-      }
-      if (!isCurrent() || signal?.aborted) return
-      const asset = portraitAssetRef.current
-      const video = await requestTalkingVideo({
-        audioBlob,
-        portraitBlob: asset?.blob || null,
-        portraitSha256: asset?.sha256 || '',
-        cacheScope: user?.id || user?.email || '',
-        headers: bearerHeaders(getToken()),
-        text,
-        lang: langCode,
-        portraitUrl: JDT_PORTRAIT_URL,
-        voiceId: voiceName,
-        signal,
-        timeoutMs: talkingVideoTimeoutMs(text),
-        endpoint: `${API_BASE}/v1/digital-human/talking-video`,
-        cache: talkingVideoCacheRef.current,
-      })
-      if (video?.reason === 'UNAVAILABLE' || video?.reason === 'SIGN_IN_REQUIRED') talkingVideoServiceRef.current = 'off'
-      if (video?.ok) talkingVideoServiceRef.current = 'available'
-      if (!isCurrent()) return
-      if (!video?.ok || signal?.aborted || mediaElement?.ended) {
-        setTalkingVideo((current) => (current?.mediaElement === mediaElement && !current.url ? null : current))
-        return
-      }
-      setTalkingVideo({ url: video.videoUrl, status: 'READY', mediaElement })
-    })().catch(() => {
-      setTalkingVideo((current) => (current?.mediaElement === mediaElement && !current.url ? null : current))
-    })
-  }
-
   function voiceSession() {
     if (!voice.current) voice.current = new JdtVoiceSession({ onState: (next) => {
       setVoiceState(next)
-      if (next === 'IDLE' || next === 'ERROR') setTalkingVideo(null)
+      if (next === 'IDLE' || next === 'ERROR') clearTalkingVideo()
     }, onCaptureState: (next) => {
       if (next === 'LISTENING' && heldRecording.current) heldRecording.current.started = true
       if ((next === 'IDLE' || next === 'ERROR') && bubbleTtsRef.current) {
@@ -1461,21 +1402,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
               type="button"
               className="jdt-quiet"
               disabled={talkingVideoDeleteState === 'DELETING'}
-              onClick={async () => {
-                const ok = globalThis.confirm?.(lang === 'en'
-                  ? 'Delete the talking-video portrait data stored for your account? Future replies may need to rebuild it.'
-                  : '删除为你账号保存的口型视频肖像数据？之后的回复可能需要重新生成。')
-                if (!ok) return
-                setTalkingVideoDeleteState('DELETING')
-                const result = await deleteMyTalkingVideoData({
-                  endpoint: `${API_BASE}/v1/digital-human/talking-video`,
-                  headers: bearerHeaders(getToken()),
-                })
-                talkingVideoCacheRef.current?.clear()
-                portraitAssetRef.current = null
-                setTalkingVideo(null)
-                setTalkingVideoDeleteState(result.ok ? 'DELETED' : (result.reason === 'UNAVAILABLE' ? 'NONE' : 'ERROR'))
-              }}
+              onClick={() => void deleteTalkingVideoData()}
             >{lang === 'en' ? 'Delete my talking-video data' : '删除我的口型视频数据'}</button>
             {talkingVideoDeleteState && talkingVideoDeleteState !== 'DELETING' && <p role="status">{({
               DELETED: lang === 'en' ? 'Your talking-video data was deleted.' : '已删除你的口型视频数据。',
@@ -1583,8 +1510,8 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
                     status={talkingVideo.status}
                     lang={lang}
                     muted
-                    onEnded={() => setTalkingVideo(null)}
-                    onError={() => setTalkingVideo(null)}
+                    onEnded={clearTalkingVideo}
+                    onError={clearTalkingVideo}
                   />
                 </Suspense>
               ) : threeD && !lipEnabled ? (

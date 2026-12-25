@@ -41,6 +41,16 @@ export function validateExpressiveAvatarManifest(manifest, { allowDevOnly = fals
   if (!safeUrl(m.modelUrl, { origin })) errors.push('modelUrl must be https or same-origin')
   if (!Number.isInteger(m.modelBytes) || m.modelBytes < 1 || m.modelBytes > MAX_EXPRESSIVE_MODEL_BYTES) errors.push('modelBytes out of range')
   if (typeof m.modelSha256 !== 'string' || !SHA256.test(m.modelSha256)) errors.push('modelSha256 must be 64 lowercase hex')
+  const hasAnyMobileField = m.mobileModelUrl !== undefined || m.mobileModelBytes !== undefined || m.mobileModelSha256 !== undefined
+  if (hasAnyMobileField) {
+    if (!safeUrl(m.mobileModelUrl, { origin })) errors.push('mobileModelUrl must be https or same-origin')
+    if (!Number.isInteger(m.mobileModelBytes) || m.mobileModelBytes < 1 || m.mobileModelBytes > MAX_EXPRESSIVE_MODEL_BYTES) {
+      errors.push('mobileModelBytes out of range')
+    }
+    if (typeof m.mobileModelSha256 !== 'string' || !SHA256.test(m.mobileModelSha256)) {
+      errors.push('mobileModelSha256 must be 64 lowercase hex')
+    }
+  }
   if (typeof m.licenseNote !== 'string' || m.licenseNote.trim().length < 8) errors.push('licenseNote required')
   const dev = allowDevOnly && m.reviewState === 'DEV_ONLY'
   if (!dev) {
@@ -60,6 +70,45 @@ export function validateExpressiveAvatarManifest(manifest, { allowDevOnly = fals
 export function missingMorphTargets(names) {
   const have = new Set(names)
   return [...REQUIRED_VISEMES, ...REQUIRED_ARKIT].filter((name) => !have.has(name))
+}
+
+const CONSTRAINED_EFFECTIVE_TYPES = new Set(['slow-2g', '2g'])
+const MOBILE_PREFER_EFFECTIVE_TYPES = new Set(['slow-2g', '2g', '3g'])
+
+/**
+ * Selects which reviewed GLB asset to download for the current device and network conditions.
+ * - When the manifest provides an optional `mobileModelUrl`, mobile viewports and constrained
+ *   connections (`saveData` or `slow-2g`/`2g`/`3g`) download the lightweight mobile variant.
+ * - When no `mobileModelUrl` is configured and the browser signals `saveData === true` or a `2g`
+ *   link, returns `null` so the stage skips downloading the ~18 MB full rig and keeps the `< 200 KB`
+ *   standard portrait stage active.
+ */
+export function selectExpressiveModelVariant(
+  manifest,
+  { isMobileViewport = false, saveData = false, effectiveType = '' } = {},
+) {
+  if (!manifest || typeof manifest !== 'object') return null
+  const normalizedType = String(effectiveType || '').trim().toLowerCase()
+  const hasMobileVariant = typeof manifest.mobileModelUrl === 'string'
+    && Number.isInteger(manifest.mobileModelBytes)
+    && typeof manifest.mobileModelSha256 === 'string'
+  if (hasMobileVariant && (isMobileViewport || saveData || MOBILE_PREFER_EFFECTIVE_TYPES.has(normalizedType))) {
+    return {
+      url: manifest.mobileModelUrl,
+      bytes: manifest.mobileModelBytes,
+      sha256: manifest.mobileModelSha256,
+      tier: 'mobile',
+    }
+  }
+  if (saveData === true || CONSTRAINED_EFFECTIVE_TYPES.has(normalizedType)) {
+    return null
+  }
+  return {
+    url: manifest.modelUrl,
+    bytes: manifest.modelBytes,
+    sha256: manifest.modelSha256,
+    tier: 'default',
+  }
 }
 
 /**
