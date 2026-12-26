@@ -877,7 +877,8 @@ export default function SoulDashboard({ user, onOpenDevotion }) {
           {overlay === 'ai-formation' && <AiFormationPage user={user} onBack={() => setOverlay(null)} onOpen={(target) => {
             const formationTarget = {
               'formation-twin': 'formation-twin', attention: 'attention', 'spiritual-formation': 'spiritual-formation',
-              devotion: 'hub', partner: 'mentor', communion: 'church-life',
+              'spiritual-planet': 'spiritual-planet', devotion: 'hub', partner: 'mentor', communion: 'church-life',
+              sos: 'crisis-care',
             }[target]
             if (formationTarget) setOverlay(formationTarget)
           }} />}

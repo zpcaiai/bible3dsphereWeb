@@ -143,6 +143,57 @@ class TalkingVideoAdapterTests(unittest.TestCase):
             "session=abc", "", env={"TALKING_VIDEO_AUTH_ME_URL": "http://evil.example.com/me"}, fetch=fake_fetch,
         ))
 
+    def test_vercel_filesystem_entrypoints_and_subpath_resolution(self):
+        clip_id = "0123456789abcdef0123456789abcdef"
+        # Direct, literal clip query (?clip=...), and rewritten (?subpath=...) paths resolve deterministically
+        self.assertEqual(tv.extract_clip_id(f"/api/talking_video?subpath=clips/{clip_id}.mp4"), clip_id)
+        self.assertEqual(tv.extract_clip_id(f"/api/v1/digital-human/talking-video/clips?clip={clip_id}.mp4"), clip_id)
+        self.assertEqual(tv.extract_clip_id(f"/?clip={clip_id}.mp4"), clip_id)
+        self.assertTrue(tv.is_avatar_bake_path("/api/talking_video?subpath=avatars/bake"))
+        self.assertTrue(tv.is_avatar_delete_path("/api/talking_video?subpath=avatars/me"))
+        self.assertTrue(tv.is_render_post_path("/api/talking_video"))
+        self.assertTrue(tv.is_render_post_path("/api/v1/digital-human/talking-video"))
+        self.assertTrue(tv.is_render_post_path("/api/talking_video?subpath="))
+
+        # Provider clip paths canonicalize to the literal Vercel filesystem route /clips?clip=<32-hex>.mp4
+        canonical_resp = tv.validate_provider_response(
+            {"video_url": f"/api/v1/digital-human/talking-video/clips/{clip_id}.mp4", "mime_type": "video/mp4"},
+            "custom_gpu",
+        )
+        self.assertEqual(canonical_resp["videoUrl"], f"/api/v1/digital-human/talking-video/clips?clip={clip_id}.mp4")
+
+        # Tampering, traversal, conflicting/duplicate query params, and unknown POST subpaths fail closed
+        self.assertIsNone(tv.extract_clip_id(f"/api/talking_video?subpath=../../clips/{clip_id}.mp4"))
+        self.assertIsNone(tv.extract_clip_id(f"/?clip=../{clip_id}.mp4"))
+        self.assertIsNone(tv.extract_clip_id(f"/?clip={clip_id}.mp4&clip={clip_id}.mp4"))
+        self.assertIsNone(tv.resolve_effective_path(f"/api/talking_video?clip={clip_id}.mp4&subpath=avatars/me"))
+        self.assertIsNone(tv.resolve_effective_path("/api/talking_video?subpath=avatars/me&subpath=avatars/bake"))
+        self.assertIsNone(tv.resolve_effective_path("/other/route?subpath=avatars/me"))
+        self.assertFalse(tv.is_render_post_path("/api/talking_video?subpath=unknown"))
+        self.assertFalse(tv.is_render_post_path("/api/v1/digital-human/talking-video/unknown"))
+
+        repo_root = pathlib.Path(__file__).resolve().parents[1]
+        # Verify literal Vercel filesystem entrypoints exist at the exact v1 paths (taking precedence over rewrites)
+        entrypoints = [
+            repo_root / "api" / "v1" / "digital-human" / "talking-video" / "index.py",
+            repo_root / "api" / "v1" / "digital-human" / "talking-video" / "avatars" / "bake.py",
+            repo_root / "api" / "v1" / "digital-human" / "talking-video" / "avatars" / "me.py",
+            repo_root / "api" / "v1" / "digital-human" / "talking-video" / "clips" / "index.py",
+        ]
+        for ep in entrypoints:
+            self.assertTrue(ep.is_file(), f"Missing Vercel filesystem entrypoint: {ep}")
+            ep_spec = importlib.util.spec_from_file_location(f"ep_{ep.parent.name}_{ep.stem}", ep)
+            ep_mod = importlib.util.module_from_spec(ep_spec)
+            ep_spec.loader.exec_module(ep_mod)
+            self.assertTrue(issubclass(ep_mod.handler, tv.BaseHTTPRequestHandler))
+
+        # vercel.json preserves its pinned two-rule rewrites contract untouched
+        vercel_cfg = json.loads((repo_root / "vercel.json").read_text("utf-8"))
+        self.assertEqual(vercel_cfg.get("rewrites"), [
+            {"source": "/api/:path*", "destination": "https://stephenzao-biblesphere.hf.space/api/:path*"},
+            {"source": "/(.*)", "destination": "/index.html"},
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,16 +9,36 @@ afterEach(() => { cleanup(); vi.restoreAllMocks() })
 const loader = vi.fn(async () => ({ enabled: true, manifest: MODULE_MANIFEST, tracks: TRACKS, batches: BATCHES }))
 
 describe('AiFormationPage', () => {
-  it('blocks the route when the feature flag is off', () => {
-    render(<AiFormationPage enabled={false} onBack={() => {}} />)
+  it('blocks the route when the feature flag is off and still offers safety and active sibling modules', () => {
+    const onOpen = vi.fn()
+    render(<AiFormationPage enabled={false} onBack={() => {}} onOpen={onOpen} />)
     expect(screen.getByText('NOT_CERTIFIED')).toBeTruthy()
     expect(screen.getByText(/Feature Flag 保持关闭/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '打开安全帮助' }))
+    expect(onOpen).toHaveBeenCalledWith('sos')
+    fireEvent.click(screen.getByRole('button', { name: /属灵星球统一门户/ }))
+    expect(onOpen).toHaveBeenCalledWith('spiritual-planet')
+    fireEvent.click(screen.getByRole('button', { name: /形成操练/ }))
+    expect(onOpen).toHaveBeenCalledWith('spiritual-formation')
+    fireEvent.click(screen.getByRole('button', { name: /情感—属灵形成孪生/ }))
+    expect(onOpen).toHaveBeenCalledWith('formation-twin')
+    fireEvent.click(screen.getByRole('button', { name: /注意力边界/ }))
+    expect(onOpen).toHaveBeenCalledWith('attention')
+  })
+
+  it('exposes the safety help shortcut from the active overview', async () => {
+    const onOpen = vi.fn()
+    render(<AiFormationPage enabled user={{ email: 'user@example.test' }} onBack={() => {}} onOpen={onOpen} manifestLoader={loader} recordSaver={vi.fn()} />)
+    expect(await screen.findByText('选择与你当前责任相符的轨道')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '打开安全帮助' }))
+    expect(onOpen).toHaveBeenCalledWith('sos')
   })
 
   it('renders four tracks and the complete ordered batch matrix', async () => {
     render(<AiFormationPage enabled user={{ email: 'user@example.test' }} onBack={() => {}} manifestLoader={loader} recordSaver={vi.fn()} />)
     expect(await screen.findByText('选择与你当前责任相符的轨道')).toBeTruthy()
-    expect(screen.getAllByRole('button', { name: /查看课程轨道/ })).toHaveLength(4)
+    const trackButtons = screen.getAllByRole('button', { name: /查看实施状态 · 查看课程轨道/ })
+    expect(trackButtons).toHaveLength(4)
     fireEvent.click(screen.getByRole('button', { name: 'Batch 01–12' }))
     expect(screen.getByRole('navigation', { name: 'Batch 选择' }).querySelectorAll('button')).toHaveLength(12)
     expect(document.body.textContent).toContain('学习内容仍被锁定')

@@ -5,9 +5,9 @@ Target scale: **~500 registered users**, each with their own static Ling’er po
 ## Architecture
 
 - **Frontend (`holiness.uk`)**: Already wired in `JdtChat.jsx` (`JdtTalkingVideo.js`, `JdtTalkingVideoPlayer.jsx`). Calls `POST /api/v1/digital-human/talking-video` in parallel after `/api/tts` returns audio; silently falls back to browser-side `HeadAudio` (`$0`) on unavailable/timeout/429/error.
-- **Backend adapter (`api/talking_video.py`)**:
+- **Backend adapter (`api/talking_video.py` + literal Vercel entrypoints `api/v1/digital-human/talking-video/{index.py,avatars/bake.py,avatars/me.py,clips/index.py}`)**:
   - `POST /api/v1/digital-human/talking-video` forwards `multipart/form-data` to `TALKING_VIDEO_ENDPOINT` with `Authorization: Bearer <TALKING_VIDEO_API_KEY>`.
-  - `GET /api/v1/digital-human/talking-video/clips/<32-hex>.mp4` proxies generated MP4 clips back on the **same origin** so `vercel.json` CSP (`media-src 'self' blob: https://cdn.holiness.uk`) requires **zero** widening.
+  - `GET /api/v1/digital-human/talking-video/clips?clip=<32-hex>.mp4` (canonicalized automatically from worker `/clips/<32-hex>.mp4` responses) proxies generated MP4 clips back on the **same origin** via a literal Vercel filesystem route so `vercel.json` CSP (`media-src 'self' blob: https://cdn.holiness.uk`) and pinned `rewrites` require **zero** modification.
   - Passes HTTP `429` (`DAILY_QUOTA_REACHED`) through cleanly so quota limits degrade softly without fake errors.
 - **GPU Worker (`scripts/talking_video/modal_ditto_app.py`)**:
   - Model: **Ant Group `ditto-talkinghead`** (`ditto_trt_Ampere_Plus` + `v0.4_hubert_cfg_trt.pkl`) on **NVIDIA L4**.
