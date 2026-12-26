@@ -6,7 +6,7 @@
 - **Slice 3**: Fail-closed Python backend adapter (`api/talking_video.py`) matching `api/tts.py`. Returns HTTP `503 TALKING_VIDEO_NOT_CONFIGURED` until GPU provider credentials are supplied server-side.
 
 ## Required Server Environment Variables
-Configure on the backend host (`https://stephenzao-biblesphere.hf.space` — **never** in `VITE_*`):
+Configure in Vercel Server Environment Variables (for the same-origin `api/v1/digital-human/talking-video/*` Python serverless gateway) and/or on the backend host (`https://stephenzao-biblesphere.hf.space`) — **never** in `VITE_*`:
 - `TALKING_VIDEO_PROVIDER`: `custom_gpu` | `fal` | `replicate` | `aliyun`
 - `TALKING_VIDEO_ENDPOINT`: HTTPS URL of the Chinese-capable audio-driven lip-sync GPU service (no embedded credentials)
 - `TALKING_VIDEO_API_KEY`: Bearer token for the provider (required for hosted APIs)
@@ -15,7 +15,7 @@ Configure on the backend host (`https://stephenzao-biblesphere.hf.space` — **n
 ## API Contract (`POST /api/v1/digital-human/talking-video`)
 Request: `multipart/form-data` (`audio`, `lang`, `portrait`, `portraitSha256`, `portraitUrl`, `voiceId`, `text`) or JSON metadata (max `6 MB`). Requires a signed-in session (cookie or `Authorization: Bearer`); the owner is derived server-side and never accepted from the request body. Guests receive `401 SIGN_IN_REQUIRED`.
 
-Other routes: `POST .../avatars/bake` (pre-bake portrait), `DELETE .../avatars/me` (delete the caller’s cached portrait data), `GET .../clips/<32-hex>.mp4` (same-origin clip proxy).
+Other literal Vercel filesystem routes: `POST .../avatars/bake` (pre-bake portrait), `DELETE .../avatars/me` (delete the caller’s cached portrait data), `GET .../clips?clip=<32-hex>.mp4` (same-origin clip proxy canonicalized automatically by `api/talking_video.py`).
 
 Timeout: the browser allows 15 s plus ~3x the estimated spoken duration of the reply, capped at 90 s.
 

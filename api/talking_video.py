@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler
 from http.client import HTTPException, HTTPSConnection
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 import json
 import os
 import re
@@ -37,19 +37,77 @@ SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 CLIP_PATH_RE = re.compile(r"^/(?:api/v1/digital-human/talking-video/)?clips/([a-f0-9]{32})\.mp4$")
 AVATAR_BAKE_PATH_RE = re.compile(r"^/(?:api/v1/digital-human/talking-video/)?avatars/bake$")
 AVATAR_DELETE_PATH_RE = re.compile(r"^/(?:api/v1/digital-human/talking-video/)?avatars/me$")
+RENDER_POST_PATH_RE = re.compile(r"^/(?:api/talking_video|api/v1/digital-human/talking-video)/?$|^/$")
+REWRITE_ENTRY_PATHS = frozenset({
+    "/",
+    "/api/talking_video",
+    "/api/talking_video/",
+    "/api/v1/digital-human/talking-video",
+    "/api/v1/digital-human/talking-video/",
+})
+
+
+def resolve_effective_path(path: str) -> str | None:
+    """Resolve direct, Vercel dynamic (?clip=...), or rewritten (?subpath=...) paths fail-closed."""
+    if not isinstance(path, str) or not path or len(path) > 4096:
+        return None
+    if "\\" in path or any(ord(ch) < 32 for ch in path):
+        return None
+    parsed = urlparse(path)
+    clean_path = parsed.path or ""
+    if ".." in clean_path.split("/"):
+        return None
+    query_params = parse_qs(parsed.query, keep_blank_values=True)
+    if "clip" in query_params and "subpath" in query_params:
+        return None
+    if "clip" in query_params:
+        clip_values = query_params["clip"]
+        if len(clip_values) != 1:
+            return None
+        raw_clip = clip_values[0].strip("/")
+        if not raw_clip or "/" in raw_clip or "\\" in raw_clip or any(ord(ch) < 32 for ch in raw_clip):
+            return None
+        filename = raw_clip if raw_clip.endswith(".mp4") else f"{raw_clip}.mp4"
+        canonical_clip = f"/api/v1/digital-human/talking-video/clips/{filename}"
+        allowed_clip_entries = REWRITE_ENTRY_PATHS | {
+            "/api/v1/digital-human/talking-video/clips",
+            "/api/v1/digital-human/talking-video/clips/",
+            "/clips",
+            "/clips/",
+            canonical_clip,
+            f"/clips/{filename}",
+        }
+        return canonical_clip if clean_path in allowed_clip_entries else None
+    if "subpath" not in query_params:
+        return clean_path
+    values = query_params["subpath"]
+    if len(values) != 1:
+        return None
+    raw_sub = values[0].strip("/")
+    if not raw_sub:
+        return clean_path if clean_path in REWRITE_ENTRY_PATHS else None
+    if "\\" in raw_sub or any(ord(ch) < 32 for ch in raw_sub) or ".." in raw_sub.split("/"):
+        return None
+    canonical = f"/api/v1/digital-human/talking-video/{raw_sub}"
+    if clean_path in REWRITE_ENTRY_PATHS or clean_path in (canonical, f"/{raw_sub}"):
+        return canonical
+    return None
+
+
+def is_render_post_path(path: str) -> bool:
+    effective = resolve_effective_path(path)
+    return bool(effective and RENDER_POST_PATH_RE.match(effective))
 
 
 def is_avatar_delete_path(path: str) -> bool:
     """Only the caller's own data can be deleted; there is no owner key in the URL to spoof."""
-    if not isinstance(path, str):
-        return False
-    return bool(AVATAR_DELETE_PATH_RE.match(urlparse(path).path))
+    effective = resolve_effective_path(path)
+    return bool(effective and AVATAR_DELETE_PATH_RE.match(effective))
 
 
 def is_avatar_bake_path(path: str) -> bool:
-    if not isinstance(path, str):
-        return False
-    return bool(AVATAR_BAKE_PATH_RE.match(urlparse(path).path))
+    effective = resolve_effective_path(path)
+    return bool(effective and AVATAR_BAKE_PATH_RE.match(effective))
 
 
 def parse_identity_payload(payload) -> str | None:
@@ -122,10 +180,10 @@ def build_avatar_upstream_url(endpoint: str, action: str):
 
 def extract_clip_id(path: str):
     """Strictly extract a 32-hex clip ID from a clip playback request path."""
-    if not isinstance(path, str):
+    effective = resolve_effective_path(path)
+    if not effective:
         return None
-    clean_path = urlparse(path).path
-    match = CLIP_PATH_RE.match(clean_path)
+    match = CLIP_PATH_RE.match(effective)
     return match.group(1) if match else None
 
 
@@ -204,8 +262,13 @@ def validate_provider_response(payload, provider_name: str):
             return None
     sha256_raw = str(payload.get("sha256") or "").strip().lower()
     sha256 = sha256_raw if SHA256_RE.match(sha256_raw) else None
+    clean_video_url = video_url.strip()
+    if clean_video_url.startswith("/"):
+        clip_id = extract_clip_id(clean_video_url)
+        if clip_id:
+            clean_video_url = f"/api/v1/digital-human/talking-video/clips?clip={clip_id}.mp4"
     return {
-        "videoUrl": video_url.strip(),
+        "videoUrl": clean_video_url,
         "mimeType": mime_type,
         "durationSec": duration_sec,
         "sha256": sha256,
@@ -347,6 +410,11 @@ class handler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True, "deleted": True})
 
     def do_POST(self):
+        is_bake = is_avatar_bake_path(self.path)
+        if not is_bake and not is_render_post_path(self.path):
+            self._send_json(404, {"error": "NOT_FOUND"})
+            return
+
         config = load_provider_config()
         if config is None:
             self._send_json(503, {
@@ -374,7 +442,7 @@ class handler(BaseHTTPRequestHandler):
         if owner is None:
             self._send_json(401, {"error": "SIGN_IN_REQUIRED"})
             return
-        if is_avatar_bake_path(self.path):
+        if is_bake:
             bake_url = build_avatar_upstream_url(config["endpoint"], "bake")
             if not bake_url:
                 self._send_json(503, {"error": "TALKING_VIDEO_NOT_CONFIGURED"})

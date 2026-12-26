@@ -6,6 +6,7 @@ import { a11yClickProps } from './lib/a11yClick';
 import CharacterPortrait from './features/spiritual-planet/digital-human/CharacterPortrait'
 import { getArtisticPortrait } from './features/spiritual-planet/digital-human/portraitCatalog'
 import { getMirrorDigitalHumanId } from './features/spiritual-planet/digital-human/mirrorCharacterMap'
+import { prefersReducedMotion } from './prefersReducedMotion'
 
 // 圣经人物关系图谱 —— 无第三方依赖的力导向图（SVG + requestAnimationFrame）
 // 数据来源：GET /api/characters/knowledge-graph
@@ -167,12 +168,22 @@ export default function RelationshipGraphView({ token, onBack, initialFocus = ''
     // auto-fit view on first layout of this dataset
     viewRef.current = { x: 0, y: 0, k: 1 }
 
+    if (nodes.length === 0) {
+      rerender()
+      return undefined
+    }
+    if (nodes.length === 1 && edges.length === 0) {
+      nodes[0].x = W / 2
+      nodes[0].y = H / 2
+      rerender()
+      return undefined
+    }
+
     let alpha = 1
-    let raf
-    const tick = () => {
+    const stepPhysics = () => {
       const { nodes: ns, edges: es } = simRef.current
       const n = ns.length
-      if (!n) return
+      if (!n) return false
       // repulsion (O(n^2), fine for <=280 nodes)
       for (let i = 0; i < n; i++) {
         const a = ns[i]
@@ -208,8 +219,20 @@ export default function RelationshipGraphView({ token, onBack, initialFocus = ''
         p.y += p.vy * alpha
       }
       alpha *= 0.985
+      return alpha > 0.03
+    }
+
+    if (prefersReducedMotion()) {
+      while (stepPhysics()) { /* settle layout without animated motion */ }
       rerender()
-      if (alpha > 0.03) raf = requestAnimationFrame(tick)
+      return undefined
+    }
+
+    let raf
+    const tick = () => {
+      const keepRunning = stepPhysics()
+      rerender()
+      if (keepRunning) raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)

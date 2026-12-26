@@ -17,16 +17,50 @@ const NAV = [
   ['overview', '总览'], ['context', '选择路径'], ['batches', 'Batch 01–12'], ['governance', '审核与发布'],
 ]
 
-function Disabled({ onBack }) {
+const SIBLING_MODULES = [
+  ['spiritual-planet', '属灵星球统一门户'],
+  ['spiritual-formation', '形成操练'],
+  ['formation-twin', '情感—属灵形成孪生'],
+  ['attention', '注意力边界'],
+]
+
+function SafetyCard({ onOpen }) {
+  return (
+    <section className="aif-card aif-safety-card" aria-label={i18nT('安全入口始终可用')}>
+      <div>
+        <strong>{i18nT('安全入口始终可用')}</strong>
+        <p>{i18nT('如果你此刻不安全，普通成长流程会停止，优先连接真人与专业支持。')}</p>
+      </div>
+      <button className="aif-safety-btn" type="button" onClick={() => onOpen('sos')}>{i18nT('打开安全帮助')}</button>
+    </section>
+  )
+}
+
+function Disabled({ onBack, onOpen }) {
   return (
     <section className="aif-page aif-disabled">
       <header><BackButton onClick={onBack} /><span className="aif-kicker">SUNDAY SCHOOL · RELEASE CANDIDATE</span></header>
-      <section role="status" className="aif-state-card">
-        <span aria-hidden="true">🔒</span>
-        <h1>{i18nT('AI时代心意更新与家庭门训')}</h1>
-        <p>{i18nT('模块已安装并完成基础集成，但 Feature Flag 保持关闭，直到神学、牧养、儿童安全、隐私、无障碍和回滚证据由授权人审核。')}</p>
-        <strong>NOT_CERTIFIED</strong>
-      </section>
+      <div className="aif-content aif-stack">
+        <SafetyCard onOpen={onOpen} />
+        <section role="status" className="aif-card aif-state-card">
+          <span aria-hidden="true">🔒</span>
+          <h1>{i18nT('AI时代心意更新与家庭门训')}</h1>
+          <p>{i18nT('模块已安装并完成基础集成，但 Feature Flag 保持关闭，直到神学、牧养、儿童安全、隐私、无障碍和回滚证据由授权人审核。')}</p>
+          <strong>NOT_CERTIFIED</strong>
+        </section>
+        <section className="aif-card" aria-labelledby="aif-sibling-modules-title">
+          <span className="aif-eyebrow">AVAILABLE FORMATION MODULES</span>
+          <h2 id="aif-sibling-modules-title">{i18nT('信仰生活与操练')}</h2>
+          <div className="aif-sibling-links">
+            {SIBLING_MODULES.map(([target, label]) => (
+              <button key={target} type="button" className="aif-sibling-btn" onClick={() => onOpen(target)}>
+                <span>{i18nT(label)}</span>
+                <span aria-hidden="true">›</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      </div>
     </section>
   )
 }
@@ -37,16 +71,17 @@ function TrackCard({ track, onOpen }) {
       <span>{track.batchIds.map((id) => `B${id}`).join(' · ')}</span>
       <h3>{i18nT(track.title)}</h3>
       <p>{i18nT(track.summary)}</p>
-      <button type="button" onClick={() => onOpen(track)} aria-label={`${i18nT('查看课程轨道')}：${i18nT(track.title)}`}>
+      <button type="button" onClick={() => onOpen(track)} aria-label={`${i18nT('查看实施状态')} · ${i18nT('查看课程轨道')}：${i18nT(track.title)}`}>
         {i18nT('查看实施状态')} <span aria-hidden="true">›</span>
       </button>
     </article>
   )
 }
 
-function Overview({ manifest, tracks, onSelectTrack, teacher, onTeacher }) {
+function Overview({ manifest, tracks, onSelectTrack, teacher, onTeacher, onOpen }) {
   return (
     <div className="aif-stack">
+      <SafetyCard onOpen={onOpen} />
       <section className="aif-card aif-intro">
         <span className="aif-eyebrow">GRACE BEFORE PRACTICE</span>
         <h2>{i18nT('恩典先于操练，技术既不是救主，也不是魔鬼')}</h2>
@@ -171,10 +206,10 @@ export default function AiFormationPage({
     }
   }) : TRACKS
   const batches = useMemo(() => data?.batches?.length ? data.batches.map((item) => ({ ...BATCHES.find((batchItem) => batchItem.id === item.id), ...item, title: item.title?.['zh-CN'] || BATCHES.find((batchItem) => batchItem.id === item.id)?.title })) : BATCHES, [data])
-  if (!runtimeEnabled) return <Disabled onBack={onBack} />
+  if (!runtimeEnabled) return <Disabled onBack={onBack} onOpen={onOpen} />
   if (loading) return <section className="aif-page" aria-label={i18nT('AI时代心意更新与家庭门训')}><header><BackButton onClick={onBack} /></header><div className="aif-loading" role="status">{i18nT('正在读取模块契约…')}</div></section>
   if (error) return <section className="aif-page"><header><BackButton onClick={onBack} /></header><div className="aif-state-card" role="alert"><h1>{i18nT('模块加载失败')}</h1><p>{error}</p><button type="button" onClick={load}>{i18nT('重试')}</button></div></section>
-  if (data?.enabled === false) return <Disabled onBack={onBack} />
+  if (data?.enabled === false) return <Disabled onBack={onBack} onOpen={onOpen} />
   const openTrack = (track) => { setSelectedBatch(track.batchIds[0]); setTab('batches') }
   return (
     <section className="aif-page">
@@ -182,7 +217,7 @@ export default function AiFormationPage({
       <header className="aif-header"><BackButton onClick={onBack} /><div><span className="aif-kicker">SUNDAY SCHOOL · AI FORMATION</span><h1 id="aif-page-title">{i18nT(data?.manifest?.title?.['zh-CN'] || 'AI时代心意更新与家庭门训')}</h1><p>{i18nT('一个模块 · 四条轨道 · 十二个依赖有序的 Batch')}</p></div><span className="aif-alpha">RELEASE CANDIDATE</span></header>
       <nav className="aif-nav" aria-label={i18nT('AI时代心意更新导航')}>{NAV.filter(([id]) => id !== 'governance' || teacher).map(([id, label]) => <button type="button" key={id} aria-current={activeTab === id ? 'page' : undefined} onClick={() => setTab(id)}>{i18nT(label)}</button>)}</nav>
       <div id="aif-main" className="aif-content" ref={contentRef} tabIndex="-1" role="region" aria-labelledby="aif-page-title">
-        {activeTab === 'overview' && <Overview manifest={data?.manifest || { status: 'draft' }} tracks={tracks} onSelectTrack={openTrack} teacher={teacher} onTeacher={() => setTab('governance')} />}
+        {activeTab === 'overview' && <Overview manifest={data?.manifest || { status: 'draft' }} tracks={tracks} onSelectTrack={openTrack} teacher={teacher} onTeacher={() => setTab('governance')} onOpen={onOpen} />}
         {activeTab === 'context' && <ContextIntake recordSaver={recordSaver} onRecommend={(trackId) => openTrack(TRACKS.find((item) => item.id === trackId))} />}
         {activeTab === 'batches' && <BatchMatrix batches={batches} selectedId={selectedBatch} onSelect={setSelectedBatch} onOpenTwin={() => onOpen('formation-twin')} />}
         {activeTab === 'governance' && <GovernanceWorkspace releaseGates={RELEASE_GATES} user={user} />}

@@ -1240,9 +1240,19 @@ function AppContent() {
   }
 
   function openAiFormationTarget(target) {
+    if (target === 'sos') {
+      setShowSOS(true)
+      return
+    }
+    setShowSOS(false)
+    if (target === 'devotion') {
+      if (/^\/sunday-school\/ai-formation/.test(window.location.pathname)) window.history.replaceState({}, '', '/')
+      openDevotionTopics()
+      return
+    }
     const existingPanel = {
       'formation-twin': 'formation-twin', attention: 'attention', 'spiritual-formation': 'spiritual-formation',
-      devotion: 'devotion', partner: 'partner', communion: 'communion',
+      'spiritual-planet': 'spiritual-planet', devotion: 'devotion', partner: 'partner', communion: 'communion',
     }[target]
     if (existingPanel) {
       if (/^\/sunday-school\/ai-formation/.test(window.location.pathname)) window.history.replaceState({}, '', '/')

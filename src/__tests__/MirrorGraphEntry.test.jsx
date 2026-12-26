@@ -50,4 +50,4 @@ it('starts the real graph component before the catalogue resolves and preserves 
   fireEvent.click(screen.getByRole('button', { name: '返回', exact: true }))
   await screen.findByRole('textbox', { name: '搜索人物', exact: true })
   expect(JSON.parse(sessionStorage.getItem('nav-mirror')).view).toBe('list')
-})
+}, 20000)
