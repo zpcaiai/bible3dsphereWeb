@@ -74,6 +74,8 @@ const SpiritualFormationPage = lazyWithRetry(() => import('./features/spiritual-
 const AttentionPage = lazyWithRetry(() => import('./features/attention/app/AttentionPage'))
 const FormationTwinPage = lazyWithRetry(() => import('./features/formation-twin/FormationTwinPage'))
 const SpiritualPlanetPlatformPage = lazyWithRetry(() => import('./features/spiritual-planet/SpiritualPlanetPlatformPage'))
+const LingerChat = lazyWithRetry(() => import('./features/spiritual-planet/digital-human/JdtChat'))
+const isLingerPath = (pathname) => /^\/linger\/?$/.test(pathname)
 const AiFormationPage = lazyWithRetry(() => import('./features/ai-formation/AiFormationPage'))
 const DatingPriorityPage = lazyWithRetry(() => import('./DatingPriorityPage'))
 const DatingPriorityStatsPage = lazyWithRetry(() => import('./DatingPriorityStatsPage'))
@@ -174,7 +176,7 @@ function AppContent() {
     } catch { /* ignore */ }
     return null
   })
-  const [activePanel, setActivePanel] = useState(navRestore?.panel || 'sphere')
+  const [activePanel, setActivePanel] = useState(() => isLingerPath(window.location.pathname) ? 'linger' : navRestore?.panel || 'sphere')
   const mirrorActive = activePanel === 'mirror' || activePanel === 'mirror-graph'
   useEffect(() => { try { window.sessionStorage.setItem('nav-activePanel', activePanel) } catch { /* ignore */ } }, [activePanel])
   const _mirrorRestore = (navRestore && (navRestore.panel === 'mirror' || navRestore.panel === 'mirror-graph')) ? navRestore.mirror : null
@@ -1033,11 +1035,11 @@ function AppContent() {
     }
   }
 
-  const openRoutedPanel = useCallback((panel) => {
+  const openRoutedPanel = useCallback((panel, loginPrompt) => {
     if (!user) {
-      const message = panel === 'attention'
+      const message = loginPrompt || (panel === 'attention'
         ? i18nT('登录后使用守心模块，保存每日注意力立约')
-        : i18nT('登录后进入AI时代心意更新与家庭门训')
+        : i18nT('登录后进入AI时代心意更新与家庭门训'))
       setLoginMessage(message)
       setPendingPanel(panel)
       setShowLogin(true)
@@ -1049,6 +1051,10 @@ function AppContent() {
   useEffect(() => {
     if (authLoading) return
     try {
+      if (isLingerPath(window.location.pathname)) {
+        setActivePanel('linger')
+        return
+      }
       if (isDatingPriorityPath(window.location.pathname)) {
         setTimeout(() => setActivePanel('dating-priority'), 60)
         return
@@ -1234,9 +1240,19 @@ function AppContent() {
   }
 
   function openAiFormationTarget(target) {
+    if (target === 'sos') {
+      setShowSOS(true)
+      return
+    }
+    setShowSOS(false)
+    if (target === 'devotion') {
+      if (/^\/sunday-school\/ai-formation/.test(window.location.pathname)) window.history.replaceState({}, '', '/')
+      openDevotionTopics()
+      return
+    }
     const existingPanel = {
       'formation-twin': 'formation-twin', attention: 'attention', 'spiritual-formation': 'spiritual-formation',
-      devotion: 'devotion', partner: 'partner', communion: 'communion',
+      'spiritual-planet': 'spiritual-planet', devotion: 'devotion', partner: 'partner', communion: 'communion',
     }[target]
     if (existingPanel) {
       if (/^\/sunday-school\/ai-formation/.test(window.location.pathname)) window.history.replaceState({}, '', '/')
@@ -1264,6 +1280,11 @@ function AppContent() {
     setShowLoginOverlay(true)
   }
 
+  function leaveLingerPath() {
+    if (isLingerPath(window.location.pathname)) window.history.replaceState({}, '', '/')
+    setActivePanel('sphere')
+  }
+
   // 内嵌登录页 — 用 renderInlineLogin() 返回 JSX，避免定义为子组件导致每次渲染 unmount
   function renderInlineLogin() {
     return (
@@ -1285,7 +1306,7 @@ function AppContent() {
             setShowLogin(false)
             setPendingPanel(null)
             setLoginMessage('')
-            setActivePanel('sphere')
+            leaveLingerPath()
           }}
           message={loginMessage}
         />
@@ -1488,7 +1509,7 @@ function AppContent() {
       )
     }
 
-    if (authLoading) {
+    if (authLoading && (user || activePanel !== 'linger')) {
       return (
         <div style={{ minHeight: '100dvh', display: 'flex', alignItems: 'center', justifyContent: 'center', background: '#050507', color: 'rgba(255,255,255,0.7)' }}>
           {i18nT('加载中…')}
@@ -1510,7 +1531,7 @@ function AppContent() {
             setShowLogin(false)
             setPendingPanel(null)
             setLoginMessage('')
-            setActivePanel('sphere')
+            leaveLingerPath()
           }}
         />
       )
@@ -1543,7 +1564,7 @@ function AppContent() {
     // 为什么还要卡 activePanel：面板切换只 replaceState 清 query 参数、不改 pathname，
     // 所以从这个链接进来的人切到别的页面后 pathname 仍是 /amor-survey。
     // 若只按路径判断，导航栏会就此永久消失，把人困在没有出口的界面里。
-    const suppressGlobalChrome = showSOS
+    const suppressGlobalChrome = showSOS || activePanel === 'linger'
       || shouldHideGlobalChrome({ pathname: window.location.pathname, activePanel })
 
     return (
@@ -3115,6 +3136,17 @@ function AppContent() {
                   setActivePanel('dating-priority')
                 }}
               />
+            </Suspense>
+          </div>
+        )}
+
+        {activePanel === 'linger' && (
+          <div className="page-overlay">
+            <Suspense fallback={<p role="status">{i18nT('加载中…')}</p>}>
+              <div style={{ maxWidth: 1200, margin: '0 auto', padding: '16px 12px 32px' }}>
+                <BackButton onClick={leaveLingerPath} style={{ marginBottom: 12 }} />
+                <LingerChat user={user} allowGuest onOpenSafety={() => setShowSOS(true)} />
+              </div>
             </Suspense>
           </div>
         )}

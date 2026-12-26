@@ -399,13 +399,18 @@ export async function transcribeAudioBlob(audioBlob, langOrOptions = {}, maybeOp
   const {
     contentType,
     language,
+    uiLang = 'zh',
     token = null,
     signal: externalSignal,
     timeoutMs = 30000,
   } = opts
+  const english = uiLang === 'en'
   const form = new FormData()
   const type = contentType || audioBlob?.type || 'audio/webm'
   const speechLanguage = language || (getRuntimeLang() === 'en' ? 'en-US' : 'zh-CN')
+  const timeoutMessage = english
+    ? 'Speech transcription timed out. Please try again.'
+    : '语音转写超时，请稍后重试。'
   const extension = type.includes('mp4') || type.includes('m4a')
     ? 'mp4'
     : type.includes('mpeg') || type.includes('mp3')
@@ -429,7 +434,7 @@ export async function transcribeAudioBlob(audioBlob, langOrOptions = {}, maybeOp
   const timer = timeoutController && timeoutMs > 0
     ? setTimeout(() => {
         timedOut = true
-        timeoutController.abort(new Error('语音转写超时，请稍后重试。'))
+        timeoutController.abort(new Error(timeoutMessage))
       }, timeoutMs)
     : null
   const onExternalAbort = () => {
@@ -449,11 +454,32 @@ export async function transcribeAudioBlob(audioBlob, langOrOptions = {}, maybeOp
   })
 
   let response
+  let data = null
+  let jsonValid = false
   try {
     response = await fetch(`${API_BASE}/speech/transcribe`, fetchInit)
+    // Fetch resolves at the headers. Keep cancellation active while consuming the body.
+    const responseType = (response.headers?.get?.('content-type') || '').toLowerCase()
+    if (responseType.includes('application/json')) {
+      data = await response.json().then(
+        (parsed) => {
+          jsonValid = true
+          return parsed
+        },
+        (caught) => {
+          if (timedOut || externalSignal?.aborted || timeoutController?.signal.aborted || caught?.name === 'AbortError') {
+            throw caught
+          }
+          return null
+        },
+      )
+    }
   } catch (err) {
     if (timedOut) {
-      throw new Error('语音转写超时，请稍后重试。')
+      throw Object.assign(new Error(timeoutMessage), { retryable: true })
+    }
+    if (err instanceof TypeError && !externalSignal?.aborted && !timeoutController?.signal.aborted) {
+      throw Object.assign(err, { retryable: true })
     }
     throw err
   } finally {
@@ -462,18 +488,55 @@ export async function transcribeAudioBlob(audioBlob, langOrOptions = {}, maybeOp
       externalSignal.removeEventListener('abort', onExternalAbort)
     }
   }
-  const responseType = response.headers?.get?.('content-type') || ''
-  const data = responseType.includes('application/json') ? await response.json() : {}
+  const plainObject = jsonValid && Boolean(data) && typeof data === 'object' && !Array.isArray(data)
   if (!response.ok) {
-    if (response.status === 503) throw new Error('云转写未配置：请在后端设置 DEEPGRAM_API_KEY。')
-    if (response.status === 413) throw new Error('录音太长，请缩短后重试。')
-    if (response.status === 415) throw new Error('当前音频格式不支持，请换浏览器或重试。')
-    throw new Error(data.detail || data.error || '语音识别失败，请检查网络连接')
+    if (response.status === 503) {
+      throw new Error(english
+        ? 'Speech transcription is currently unavailable. Please try again or continue in text.'
+        : '云转写未配置：请在后端设置 DEEPGRAM_API_KEY。')
+    }
+    if (response.status === 413) {
+      throw new Error(english
+        ? 'Recording is too long. Shorten it and try again.'
+        : '录音太长，请缩短后重试。')
+    }
+    if (response.status === 415) {
+      throw new Error(english
+        ? 'Audio format is not supported in this browser. Try another browser or continue in text.'
+        : '当前音频格式不支持，请换浏览器或重试。')
+    }
+    let detail = ''
+    if (plainObject) {
+      if (typeof data.detail === 'string' && data.detail.trim()) {
+        detail = data.detail.trim()
+      } else if (Array.isArray(data.detail)) {
+        detail = data.detail
+          .map((item) => (typeof item?.msg === 'string' && item.msg.trim() ? item.msg.trim() : ''))
+          .filter(Boolean)
+          .join('; ')
+      } else if (typeof data.error === 'string' && data.error.trim()) {
+        detail = data.error.trim()
+      }
+    }
+    const error = new Error(detail || (english
+      ? 'Speech transcription failed. Please try again or continue in text.'
+      : '语音识别失败，请检查网络连接'))
+    error.retryable = [500, 502, 504].includes(response.status)
+    throw error
   }
+  if (!plainObject || typeof data.transcript !== 'string') {
+    throw new Error(english
+      ? 'Invalid transcription response. Please try again or continue in text.'
+      : '语音转写服务响应无效，请稍后重试。')
+  }
+  const detectedLanguage = typeof data.detected_language === 'string' && data.detected_language.trim()
+    ? data.detected_language.trim()
+    : (typeof data.detectedLanguage === 'string' && data.detectedLanguage.trim() ? data.detectedLanguage.trim() : '')
+  const provider = typeof data.provider === 'string' && data.provider.trim() ? data.provider.trim() : 'server'
   return {
-    transcript: String(data.transcript || '').trim(),
-    detectedLanguage: data.detected_language || data.detectedLanguage || '',
-    provider: data.provider || 'server',
+    transcript: data.transcript.trim(),
+    detectedLanguage,
+    provider,
   }
 }
 

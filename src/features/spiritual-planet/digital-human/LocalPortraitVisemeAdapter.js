@@ -29,10 +29,29 @@ const DEFAULT_MAX_PLAYBACK_WATCHDOG_MS = 180_000
 const CHROME_KEEPALIVE_INTERVAL_MS = 10_000
 
 const PUNCTUATION_CHARS = new Set(Array.from('，。！？；：、,.!?;: \n\r\t—…·“”‘’"\'（）()《》【】[]'))
-const BILABIAL_CHARS = new Set(Array.from('bpmBPM不把被比本白百北步部保报平怕朋破排篇母木目们民明美面名牧摩米马吗么慢满蒙伯彼盼凭门默'))
-const ROUNDED_CHARS = new Set(Array.from('uowüqUOWÜQ我你主说国果过火或活多都头口走手有又友周州后候古故苦路露书树出初入如女律绿约月王往问闻文物务无五武福父夫服所罗约瑟颂荣中众同共公工功龙容永用奉梦蒙忠宗崇终充'))
-const OPEN_CHARS = new Set(Array.from('aAáàâä阿啊大他她它那哪发法拉达答杀撒玛雅亚巴爸妈家下夏话花化拿看山善战赞爱哀安暗昂邦帮当党方放刚光康浪忙旁让上伤堂望向样章长张唱常迦扫罕来在海开改台太代外怀快万反感敢喊难兰南谈凡盼旦但'))
+const BILABIAL_CHARS = new Set(Array.from(
+  'bpmBPM不把被比本白百北步部保报平怕朋破排篇母木目们民明美面名牧摩米马吗么慢满蒙伯彼盼凭门默'
+  + '必便变表别病并补布伴半帮邦宝抱悲倍备背奔笔币闭边编辩标苗秒庙灭悯敏命摸模末莫谋某亩幕墓慕品贫聘评迫扑普谱拜败班搬板办包饱博薄捕派盘判旁跑配喷捧批披皮疲脾匹偏片漂票拼瓶坡泼婆仆铺',
+))
+const ROUNDED_CHARS = new Set(Array.from(
+  'uowüqUOWÜQ我你主说国果过火或活多都头口走手有又友周州后候古故苦路露书树出初入如女律绿约月王往问闻文物务无五武福父夫服所罗约瑟颂荣中众同共公工功龙容永用奉梦蒙忠宗崇终充'
+  + '从聪动东懂洞独读度渡端短断对队盾顿朵夺佛否夫妇富固孤骨鼓顾官观管光归规鬼贵滚锅呼忽狐胡户护花华话怀欢还换荒皇黄灰悔汇会婚获久救旧居局菊举句惧聚卷决绝君均空孔恐控哭库跨宽狂况亏困扩落弱若缩托脱握作坐座柔肉授受守寿兽熟属术束述恕双水睡顺舜朔诵送搜苏俗诉肃算虽随岁孙损梭索痛偷投透突图徒涂土兔团推退吞威微为围唯惟维伟伪尾纬未味畏胃喂慰温纹稳翁窝沃巫屋吾吴雾误宿许序恤蓄宣玄选旋悬血勋寻巡训讯迅速育愈誉渊元园员原圆源远怨愿曰岳悦阅云匀允运孕钟种重舟洲宙昼朱株珠诸猪竹烛逐煮嘱住助注贮祝筑抓爪专砖转撰庄装壮状追椎坠缀谆准捉桌浊濯综总纵奏租足族阻组祖钻纂嘴最罪尊遵昨左佐做赎',
+))
+const OPEN_CHARS = new Set(Array.from(
+  'aAáàâä阿啊大他她它那哪发法拉达答杀撒玛雅亚巴爸妈家下夏话花化拿看山善战赞爱哀安暗昂邦帮当党方放刚光康浪忙旁让上伤堂望向样章长张唱常迦扫罕来在海开改台太代外怀快万反感敢喊难兰南谈凡盼旦但'
+  + '挨矮艾碍俺岸按案凹熬傲奥查察差拆柴产阐颤昌倡畅超抄吵潮朝茶插叉打呆歹戴丹单担胆淡祷贪摊滩坛檀坦汤唐倘躺趟涛掏逃桃陶讨套天田甜填挑条跳良粮梁凉亮谅辆聊疗辽僚寥料麻码蚂骂嘛埋买迈麦卖脉蛮蔓曼漫芒茫盲莽猫茅锚毛矛茂冒帽貌贸呐钠娜纳乃奶耐奈男囊挠脑恼闹年念娘鸟趴爬帕琶牌徘派攀潘盘磐判叛乓庞胖抛咆刨炮袍跑泡洒萨塞腮鳃赛三叁伞散桑嗓丧搔骚嫂沙纱刹砂傻啥晒删衫珊闪陕扇膳商裳晌赏尚捎梢烧稍勺芍韶少哨邵绍讲降强墙抢腔慷糠扛抗亢考拷烤靠凯慨刊堪勘坎砍脏葬遭糟早枣澡藻灶皂造噪燥躁扎渣眨榨乍炸诈摘斋宅窄债寨沾詹瞻斩辗崭栈占站湛绽樟彰掌涨杖丈帐账仗胀招昭找沼赵照罩兆召',
+))
 const DENTAL_LATIN_CHARS = new Set(Array.from('eEiIyYsSzZcCdDtTnNlLrRfFvVjJxXgGkKhH'))
+const CJK_HAN_RE = /\p{Script=Han}/u
+
+export const CHINESE_ASSIST_CONFIDENCE_CEIL = 0.22
+
+const SHAPE_TO_OCULUS_VISEME = Object.freeze({
+  [VISEME_SHAPES.OPEN]: 'viseme_aa',
+  [VISEME_SHAPES.ROUNDED]: 'viseme_O',
+  [VISEME_SHAPES.BILABIAL]: 'viseme_PP',
+  [VISEME_SHAPES.DENTAL]: 'viseme_E',
+})
 
 const SHAPE_PARAMS = Object.freeze({
   [VISEME_SHAPES.REST]: { viseme: VISEME_SHAPES.REST, jawOpen: 0, lipRound: 0, lipPress: 0 },
@@ -94,7 +113,7 @@ function getPinyinInitial(ch) {
   }
 }
 
-function classifyCharacterViseme(ch) {
+export function classifyCharacterViseme(ch) {
   if (PUNCTUATION_CHARS.has(ch) || /\s/.test(ch)) {
     return { ...SHAPE_PARAMS[VISEME_SHAPES.REST], isPause: true }
   }
@@ -155,6 +174,7 @@ export function extractVisemeTimeline(text, { charDurationMs = 155 } = {}) {
       charOffset,
       startMs,
       endMs,
+      hasCjk: CJK_HAN_RE.test(ch),
       viseme: classified.viseme,
       jawOpen: classified.jawOpen,
       lipRound: classified.lipRound,
@@ -331,6 +351,7 @@ export function classifySpectralVisemeFromBuffers(timeDomainData, frequencyData,
 }
 
 function buildSpeakingFrame(shape, elapsedMs) {
+  if (shape.viseme === VISEME_SHAPES.REST) return { ...NEUTRAL_ANIMATION_FRAME }
   const reduced = prefersReducedMotion()
   if (reduced) {
     return {
@@ -358,9 +379,103 @@ function buildSpeakingFrame(shape, elapsedMs) {
   }
 }
 
+/**
+ * Refines an audio-driven viseme frame with Mandarin character articulatory shape when real speech
+ * energy is active (`audioFrame.speaking === true`) and the English-trained HeadAudio classifier
+ * either fell back to raw energy (`!audioFrame.visemes`) or emitted a weak uncertain score
+ * (`max < CHINESE_ASSIST_CONFIDENCE_CEIL`).
+ *
+ * Silence invariant: when `!audioFrame.speaking`, returns immediately without moving the mouth.
+ */
+export function assistVisemeWithTextCue(audioFrame, textCue) {
+  if (!audioFrame || !audioFrame.speaking) return audioFrame || { ...NEUTRAL_ANIMATION_FRAME }
+  if (!textCue) return audioFrame
+
+  let cueShape = null
+  if (typeof textCue === 'string' || typeof textCue?.character === 'string') {
+    if (textCue?.speaking === false) return audioFrame
+    const raw = typeof textCue === 'string' ? textCue : textCue.character
+    const han = Array.from(raw).find((c) => CJK_HAN_RE.test(c))
+    if (!han) return audioFrame
+    cueShape = classifyCharacterViseme(han)
+  } else if (typeof textCue === 'object' && textCue.hasCjk) {
+    cueShape = textCue
+  }
+  if (
+    !cueShape
+    || cueShape.isPause
+    || !cueShape.viseme
+    || cueShape.viseme === VISEME_SHAPES.REST
+    || !SHAPE_TO_OCULUS_VISEME[cueShape.viseme]
+  ) {
+    return audioFrame
+  }
+
+  let maxRaw = 0
+  if (audioFrame.visemes && typeof audioFrame.visemes === 'object') {
+    for (const v of Object.values(audioFrame.visemes)) {
+      const weight = Number(v) || 0
+      if (weight > maxRaw) maxRaw = weight
+    }
+  }
+  if (maxRaw >= CHINESE_ASSIST_CONFIDENCE_CEIL) return audioFrame
+
+  const rawJawNum = Number(audioFrame.jawOpen)
+  const rawJaw = Number.isFinite(rawJawNum) ? Math.max(0, rawJawNum) : 0
+  const cueJawNum = Number(cueShape.jawOpen)
+  const cueJaw = Number.isFinite(cueJawNum)
+    ? Math.max(0, cueJawNum)
+    : SHAPE_PARAMS[cueShape.viseme].jawOpen
+  const energyLevel = Math.max(0.35, Math.min(1, rawJaw / 0.75))
+  const oculusKey = SHAPE_TO_OCULUS_VISEME[cueShape.viseme]
+  let jawOpen = rawJaw
+  let lipRound = Number(audioFrame.lipRound) || 0
+  let lipPress = Number(audioFrame.lipPress) || 0
+  let oculusWeight = 0.3
+
+  if (cueShape.viseme === VISEME_SHAPES.BILABIAL) {
+    jawOpen = Number(Math.min(0.08, rawJaw * 0.15).toFixed(3))
+    lipRound = 0.05
+    lipPress = Number((0.92 * Math.max(0.6, energyLevel)).toFixed(3))
+    oculusWeight = lipPress
+  } else if (cueShape.viseme === VISEME_SHAPES.ROUNDED) {
+    jawOpen = Number(Math.max(0.18, Math.min(0.58, rawJaw || cueJaw * energyLevel)).toFixed(3))
+    lipRound = Number((0.88 * Math.max(0.6, energyLevel)).toFixed(3))
+    lipPress = 0
+    oculusWeight = lipRound
+  } else if (cueShape.viseme === VISEME_SHAPES.OPEN) {
+    jawOpen = Number(Math.max(rawJaw, cueJaw * energyLevel * 0.75).toFixed(3))
+    lipRound = 0.15
+    lipPress = 0
+    oculusWeight = Math.min(0.65, Math.max(0.28, jawOpen))
+  } else {
+    jawOpen = Number(Math.max(0.14, Math.min(0.46, rawJaw || cueJaw * energyLevel)).toFixed(3))
+    lipRound = 0.1
+    lipPress = 0
+    oculusWeight = Math.min(0.55, Math.max(0.22, jawOpen))
+  }
+
+  const nextVisemes = oculusKey
+    ? {
+        ...(audioFrame.visemes || {}),
+        [oculusKey]: Math.max(Number(audioFrame.visemes?.[oculusKey]) || 0, Number(oculusWeight.toFixed(3))),
+      }
+    : audioFrame.visemes
+
+  return {
+    ...audioFrame,
+    viseme: cueShape.viseme,
+    jawOpen,
+    lipRound,
+    lipPress,
+    speaking: true,
+    ...(nextVisemes ? { visemes: nextVisemes } : {}),
+  }
+}
+
 export function createPreviewAnimationLoop(
   text,
-  { onAnimationFrame = () => {}, intervalMs = 50, charDurationMs = 155 } = {},
+  { onAnimationFrame = () => {}, intervalMs = 50, charDurationMs = 155, createAudioDriver = null } = {},
 ) {
   const timeline = extractVisemeTimeline(text, { charDurationMs })
   const tickMs = Math.max(20, Number(intervalMs) || 50)
@@ -369,18 +484,61 @@ export function createPreviewAnimationLoop(
   let elapsedMs = 0
   let boundaryBaseMs = 0
   let boundaryAtElapsedMs = 0
+  let media = null
+  let previousMediaTime = null
+  let driver = null // optional audio-driven visemes (HeadAudio) for the playing media element
+  let lastTickAt = 0
+  const timelineDurationMs = timeline.at(-1)?.endMs || 0
 
   const emitStep = () => {
     if (!active) return
+    if (media) {
+      const { currentTime, duration, paused, ended, seeking, readyState } = media
+      const advanced = currentTime !== previousMediaTime
+      previousMediaTime = currentTime
+      const unplayable = paused || ended || seeking
+        || !Number.isFinite(currentTime) || !Number.isFinite(duration) || duration <= 0
+        || currentTime >= duration
+      // The text timeline needs a steadily advancing clock. The audio-driven path reads the real
+      // signal, so a stalled or slow media clock (busy main thread) must not zero its visemes.
+      if (driver ? unplayable : (!advanced || unplayable || readyState < 3 || !timelineDurationMs)) {
+        if (driver) driver.reset?.()
+        onAnimationFrame({ ...NEUTRAL_ANIMATION_FRAME })
+        return
+      }
+      if (driver) {
+        const now = performance.now()
+        const dt = lastTickAt ? Math.min(100, now - lastTickAt) : tickMs
+        lastTickAt = now
+        const rawFrame = driver.tick(dt)
+        const cueEntry = timelineDurationMs > 0
+          ? findTimelineEntry(timeline, (currentTime / duration) * timelineDurationMs)
+          : null
+        onAnimationFrame(assistVisemeWithTextCue(rawFrame, cueEntry))
+        return
+      }
+      const entry = findTimelineEntry(timeline, (currentTime / duration) * timelineDurationMs)
+      onAnimationFrame(buildSpeakingFrame(entry, currentTime * 1000))
+      return
+    }
     const virtualMs = boundaryBaseMs + Math.max(0, elapsedMs - boundaryAtElapsedMs)
     const entry = findTimelineEntry(timeline, virtualMs)
     onAnimationFrame(buildSpeakingFrame(entry, elapsedMs))
   }
 
   return {
-    start() {
+    start({ mediaElement = null } = {}) {
       if (active) return
       active = true
+      media = mediaElement
+      previousMediaTime = null
+      lastTickAt = 0
+      if (mediaElement && createAudioDriver) {
+        Promise.resolve().then(() => createAudioDriver(mediaElement)).then((created) => {
+          if (created && active && media === mediaElement) driver = created
+          else created?.dispose?.()
+        }).catch(() => {}) // text-timeline visemes remain the fallback
+      }
       elapsedMs = 0
       boundaryBaseMs = 0
       boundaryAtElapsedMs = 0
@@ -409,6 +567,9 @@ export function createPreviewAnimationLoop(
         timer = null
       }
       active = false
+      media = null
+      driver?.dispose?.()
+      driver = null
       onAnimationFrame({ ...NEUTRAL_ANIMATION_FRAME })
     },
   }

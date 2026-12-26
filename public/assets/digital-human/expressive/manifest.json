@@ -1,0 +1,17 @@
+{
+  "schema": "expressive-avatar/v1",
+  "id": "linger-expressive-interim",
+  "version": "0.1.0",
+  "modelUrl": "/assets/digital-human/expressive/linger-interim-cc0.glb",
+  "modelBytes": 18704236,
+  "modelSha256": "73e5aafb4dc506b5b66cf3a73e655c75a2a20d26ada9ec690823c9c353295425",
+  "licenseNote": "MPFB sample avatar, CC0 (TalkingHead repository, avatars/mpfb.glb); textures resized/compressed (JPEG diffuse, PNG normal/alpha); rights review RIGHTS-1111 (Ethan)",
+  "body": "F",
+  "reviewState": "APPROVED",
+  "productionApproved": true,
+  "review": {
+    "rightsReviewId": "RIGHTS-1111",
+    "theologyReviewId": "THEO-1111",
+    "accessibilityReviewId": "A11Y-1111"
+  }
+}

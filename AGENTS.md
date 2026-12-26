@@ -10,3 +10,5 @@
 - Minimize sensitive data. Keep raw confessions, explicit content, private chats, child narratives, health details and third-party identities out of analytics and model logs.
 - Enforce age, consent, owner, tenant, review, S0-S3, child-protection, retention/deletion and release gates deterministically.
 - Every implementation report must state actual files, migrations, commands, exit codes, limitations, content-review state, rollback path and unresolved blockers.
+
+For release governance, follow [the project rules and independent baseline procedure](docs/agent-governance-bootstrap.md).

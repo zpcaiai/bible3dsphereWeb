@@ -1,4 +1,5 @@
 import { t as i18nT } from '../i18n/runtime'
+import { JDT_PORTRAIT_URL } from '../features/spiritual-planet/digital-human/jdtPortrait'
 /**
  * SoulDashboard — 今日心镜
  *
@@ -389,8 +390,8 @@ export default function SoulDashboard({ user, onOpenDevotion }) {
       </button>
 
       <button type="button" onClick={() => setOverlay('jdt')} style={{ display: 'flex', alignItems: 'center', gap: 12, width: 'calc(100% - 32px)', textAlign: 'left', cursor: 'pointer', margin: '8px 16px 12px', borderRadius: 16, padding: '14px 16px', background: 'linear-gradient(120deg, rgba(81,178,169,0.18), rgba(93,91,165,0.12))', border: '1px solid rgba(134,217,202,0.28)', color: '#fff' }}>
-        <span aria-hidden="true" style={{ fontSize: 26, color: '#a5edda' }}>✦</span>
-        <span style={{ flex: 1 }}><strong style={{ display: 'block', fontSize: 14.5 }}>{i18nT('小迪')} · AI</strong><span style={{ display: 'block', fontSize: 11, color: 'rgba(255,255,255,0.65)', marginTop: 3 }}>{i18nT('生活')} · {i18nT('学习')} · {i18nT('工作')} · {i18nT('自由对话')}</span></span>
+        <img src={JDT_PORTRAIT_URL} alt="" width={44} height={44} decoding="async" style={{ borderRadius: '50%', flexShrink: 0 }} />
+        <span style={{ flex: 1 }}><strong style={{ display: 'block', fontSize: 14.5 }}>{i18nT('灵儿')} · AI</strong><span style={{ display: 'block', fontSize: 11, color: 'rgba(255,255,255,0.65)', marginTop: 3 }}>{i18nT('生活')} · {i18nT('学习')} · {i18nT('工作')} · {i18nT('自由对话')}</span></span>
         <span aria-hidden="true">↗</span>
       </button>
 
@@ -876,12 +877,23 @@ export default function SoulDashboard({ user, onOpenDevotion }) {
           {overlay === 'ai-formation' && <AiFormationPage user={user} onBack={() => setOverlay(null)} onOpen={(target) => {
             const formationTarget = {
               'formation-twin': 'formation-twin', attention: 'attention', 'spiritual-formation': 'spiritual-formation',
-              devotion: 'hub', partner: 'mentor', communion: 'church-life',
+              'spiritual-planet': 'spiritual-planet', devotion: 'hub', partner: 'mentor', communion: 'church-life',
+              sos: 'crisis-care',
             }[target]
             if (formationTarget) setOverlay(formationTarget)
           }} />}
           {overlay === 'ai-tutor' && <AITutorChatPage user={user} onBack={() => setOverlay(null)} onOpenCrisis={() => setOverlay('crisis-care')} />}
-          {overlay === 'jdt' && <div style={{ height: '100%', overflowY: 'auto', padding: '12px 12px 32px' }}><BackOverlay onBack={() => setOverlay(null)} /><JdtChat user={user} onOpenSafety={() => setOverlay('crisis-care')} /></div>}
+          {overlay === 'jdt' && (
+            <div style={{
+              height: 'calc(100% - var(--tab-bar-height) - var(--safe-bottom))',
+              boxSizing: 'border-box',
+              overflowY: 'auto',
+              padding: '12px 12px 32px',
+            }}>
+              <BackOverlay onBack={() => setOverlay(null)} />
+              <JdtChat user={user} onOpenSafety={() => setOverlay('crisis-care')} />
+            </div>
+          )}
           {overlay === 'personal-search' && (
             <PersonalSearchPage
               token={getToken()}

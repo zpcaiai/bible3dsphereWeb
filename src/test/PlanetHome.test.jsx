@@ -81,9 +81,9 @@ describe('PlanetHome', () => {
     expect(go).toHaveBeenCalledWith('formation-twin')
   })
 
-  it('opens the built-in 小迪 digital human through the existing overlay destination', () => {
+  it('opens the built-in 灵儿 digital human through the existing overlay destination', () => {
     const { getByText, go } = renderPlanetHome()
-    fireEvent.click(getByText('小迪 · AI'))
+    fireEvent.click(getByText('灵儿 · AI'))
     expect(go).toHaveBeenCalledWith('jdt')
   })
 

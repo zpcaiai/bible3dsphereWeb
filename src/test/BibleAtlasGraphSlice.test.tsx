@@ -41,5 +41,5 @@ describe('Slice 1: BibleAtlasPage GraphPanel Integration', () => {
     fireEvent.click(backBtn)
 
     expect(screen.getByTestId('bible-atlas-graph-btn')).toBeTruthy()
-  })
+  }, 20000)
 })

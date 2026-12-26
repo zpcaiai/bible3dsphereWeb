@@ -1,4 +1,5 @@
 import { t as i18nT } from './i18n/runtime'
+import { JDT_PORTRAIT_URL } from './features/spiritual-planet/digital-human/jdtPortrait'
 import BackButton from './BackButton'
 import { withExpansionChips, handleExpansionTarget } from './expansion/planetEntries'
 import PastoralPathCard, { PASTORAL_ROUTE_TARGETS } from './components/PastoralPathCard'
@@ -83,8 +84,8 @@ export default function PlanetHome({ user, onClose, go, openExpansion }) {
 
       <div style={{ padding: '0 16px 110px', maxWidth: 640, margin: '0 auto' }}>
         <button type="button" onClick={() => act('jdt')} style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 13, textAlign: 'left', cursor: 'pointer', margin: '0 0 12px', padding: 17, borderRadius: 18, color: '#edf5fa', background: 'linear-gradient(120deg, rgba(81,178,169,0.2), rgba(93,91,165,0.15))', border: '1px solid rgba(134,217,202,0.35)' }}>
-          <span aria-hidden="true" style={{ fontSize: 28, color: '#a5edda' }}>✦</span>
-          <span style={{ flex: 1 }}><strong style={{ display: 'block', fontSize: 16 }}>{i18nT('小迪')} · AI</strong><small style={{ display: 'block', marginTop: 5, color: '#b8cbd5' }}>{i18nT('生活')} · {i18nT('学习')} · {i18nT('工作')} · {i18nT('自由对话')}</small></span>
+          <img src={JDT_PORTRAIT_URL} alt="" width={44} height={44} decoding="async" style={{ borderRadius: '50%', flexShrink: 0 }} />
+          <span style={{ flex: 1 }}><strong style={{ display: 'block', fontSize: 16 }}>{i18nT('灵儿')} · AI</strong><small style={{ display: 'block', marginTop: 5, color: '#b8cbd5' }}>{i18nT('生活')} · {i18nT('学习')} · {i18nT('工作')} · {i18nT('自由对话')}</small></span>
           <span aria-hidden="true">↗</span>
         </button>
         <button type="button" onClick={() => act('spiritual-planet')} style={{

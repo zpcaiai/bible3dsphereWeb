@@ -1,0 +1,326 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+  DEFAULT_TALKING_VIDEO_STORAGE_KEY,
+  MAX_TALKING_VIDEO_TIMEOUT_MS,
+  MIN_TALKING_VIDEO_TIMEOUT_MS,
+  createSyntheticMediaClock,
+  createTalkingVideoCache,
+  deleteMyTalkingVideoData,
+  estimateSpeechSeconds,
+  isValidVideoUrl,
+  requestTalkingVideo,
+  talkingVideoCacheKey,
+  talkingVideoTimeoutMs,
+  validateTalkingVideoResponse,
+} from '../digital-human/JdtTalkingVideo'
+
+describe('JdtTalkingVideo', () => {
+  it('validates allowed and disallowed video URLs strictly', () => {
+    expect(isValidVideoUrl('/api/v1/digital-human/talking-video/abc.mp4')).toBe(true)
+    expect(isValidVideoUrl('https://cdn.example.com/linger/clip.mp4')).toBe(true)
+    expect(isValidVideoUrl('blob:https://holiness.uk/1234-5678')).toBe(true)
+
+    expect(isValidVideoUrl('http://insecure.example.com/clip.mp4')).toBe(false)
+    expect(isValidVideoUrl('//cdn.example.com/clip.mp4')).toBe(false)
+    expect(isValidVideoUrl('javascript:alert(1)')).toBe(false)
+    expect(isValidVideoUrl('data:video/mp4;base64,AAAA')).toBe(false)
+    expect(isValidVideoUrl('https://user:pass@cdn.example.com/clip.mp4')).toBe(false)
+    expect(isValidVideoUrl('')).toBe(false)
+    expect(isValidVideoUrl(null)).toBe(false)
+  })
+
+  it('validates talking-video response payloads', () => {
+    const valid = validateTalkingVideoResponse({
+      videoUrl: 'https://cdn.example.com/linger.mp4',
+      mimeType: 'video/mp4',
+      durationSec: 4.2,
+      sha256: 'a'.repeat(64),
+      provider: 'musetalk',
+      cacheHit: false,
+    })
+    expect(valid).toEqual({
+      ok: true,
+      videoUrl: 'https://cdn.example.com/linger.mp4',
+      mimeType: 'video/mp4',
+      durationSec: 4.2,
+      sha256: 'a'.repeat(64),
+      provider: 'musetalk',
+      cacheHit: false,
+    })
+
+    expect(validateTalkingVideoResponse({ videoUrl: 'http://bad.example.com/a.mp4' }).ok).toBe(false)
+    expect(validateTalkingVideoResponse({ videoUrl: 'https://cdn.example.com/a.mp4', mimeType: 'text/html' }).ok).toBe(false)
+    expect(validateTalkingVideoResponse({ videoUrl: 'https://cdn.example.com/a.mp4', durationSec: 999 }).ok).toBe(false)
+    expect(validateTalkingVideoResponse(null).ok).toBe(false)
+  })
+
+  it('produces deterministic cache keys without storing raw reply text and isolates owners/portraits', () => {
+    const k1 = talkingVideoCacheKey({ text: '你好   灵儿', voiceId: 'v1', lang: 'ZH', portraitUrl: '/linger.webp', ownerId: 'u1', portraitSha256: 'a'.repeat(64) })
+    const k2 = talkingVideoCacheKey({ text: '你好 灵儿', voiceId: 'v1', lang: 'zh', portraitUrl: '/linger.webp', ownerId: 'u1', portraitSha256: 'a'.repeat(64) })
+    const k3 = talkingVideoCacheKey({ text: '另一句话', voiceId: 'v1', lang: 'zh', portraitUrl: '/linger.webp', ownerId: 'u1', portraitSha256: 'a'.repeat(64) })
+    const kOtherOwner = talkingVideoCacheKey({ text: '你好 灵儿', voiceId: 'v1', lang: 'zh', portraitUrl: '/linger.webp', ownerId: 'u2', portraitSha256: 'a'.repeat(64) })
+    const kOtherPortrait = talkingVideoCacheKey({ text: '你好 灵儿', voiceId: 'v1', lang: 'zh', portraitUrl: '/linger.webp', ownerId: 'u1', portraitSha256: 'b'.repeat(64) })
+    expect(k1).toBe(k2)
+    expect(k1).not.toBe(k3)
+    expect(k1).not.toBe(kOtherOwner)
+    expect(k1).not.toBe(kOtherPortrait)
+    expect(k1).not.toContain('你好')
+  })
+
+  it('never sends a browser-chosen owner id; sends session auth, portrait hash and blob instead', async () => {
+    let capturedInit = null
+    const fetchImpl = vi.fn(async (_url, init) => {
+      capturedInit = init
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ videoUrl: '/api/v1/digital-human/talking-video/clips/0123456789abcdef0123456789abcdef.mp4', mimeType: 'video/mp4' }),
+      }
+    })
+    const audioBlob = new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/wav' })
+    const portraitBlob = new Blob([new Uint8Array([4, 5, 6])], { type: 'image/webp' })
+    const sha = 'c'.repeat(64)
+    const result = await requestTalkingVideo({
+      audioBlob,
+      portraitBlob,
+      portraitSha256: sha,
+      cacheScope: 'user-42',
+      headers: { Authorization: 'Bearer session-token' },
+      text: '平安',
+      lang: 'zh',
+      portraitUrl: '/linger.webp',
+      fetchImpl,
+    })
+    expect(result.ok).toBe(true)
+    const body = capturedInit.body
+    expect(body).toBeInstanceOf(FormData)
+    expect(body.get('ownerId')).toBeNull()
+    expect(body.get('userId')).toBeNull()
+    expect(body.get('portraitSha256')).toBe(sha)
+    expect(body.get('portrait')).toBeTruthy()
+    expect(body.get('audio')).toBeTruthy()
+    expect(capturedInit.headers).toEqual({ Authorization: 'Bearer session-token' })
+    expect(capturedInit.credentials).toBe('same-origin')
+
+    // Cross-realm Blob-like objects (e.g. Node 20 undici Response.blob() under jsdom FormData) are normalized cleanly.
+    const crossRealmAudio = {
+      size: 3,
+      type: 'audio/wav',
+      arrayBuffer: async () => new Uint8Array([9, 8, 7]).buffer,
+    }
+    const crossRealmPortrait = {
+      size: 2,
+      type: 'image/webp',
+      arrayBuffer: async () => new Uint8Array([4, 5]).buffer,
+    }
+    const crossResult = await requestTalkingVideo({
+      audioBlob: crossRealmAudio,
+      portraitBlob: crossRealmPortrait,
+      text: '跨上下文测试',
+      fetchImpl,
+    })
+    expect(crossResult.ok).toBe(true)
+    expect(capturedInit.body.get('audio')).toBeInstanceOf(Blob)
+    expect(capturedInit.body.get('portrait')).toBeInstanceOf(Blob)
+  })
+
+  it('maps 401/403 to SIGN_IN_REQUIRED and 429 to QUOTA', async () => {
+    for (const [status, reason] of [[401, 'SIGN_IN_REQUIRED'], [403, 'SIGN_IN_REQUIRED'], [429, 'QUOTA']]) {
+      const fetchImpl = vi.fn(async () => ({ ok: false, status }))
+      expect(await requestTalkingVideo({ text: '测试', fetchImpl })).toEqual({ ok: false, reason, status })
+    }
+  })
+
+  it('scales the generation timeout with reply length within 15-90 s', () => {
+    expect(estimateSpeechSeconds('')).toBe(0)
+    expect(estimateSpeechSeconds('平安喜乐')).toBeCloseTo(4 / 4.5, 5)
+    expect(estimateSpeechSeconds('peace be with you')).toBeCloseTo(4 / 2.5, 5)
+    expect(talkingVideoTimeoutMs('')).toBe(MIN_TALKING_VIDEO_TIMEOUT_MS)
+    // 45 CJK chars ~ 10 s of speech -> 15 s + 30 s
+    expect(talkingVideoTimeoutMs('灵'.repeat(45))).toBe(45000)
+    expect(talkingVideoTimeoutMs('灵'.repeat(2000))).toBe(MAX_TALKING_VIDEO_TIMEOUT_MS)
+  })
+
+  it('deletes only the caller\'s own data via DELETE /avatars/me with session auth', async () => {
+    let captured = null
+    const fetchImpl = vi.fn(async (url, init) => {
+      captured = { url, init }
+      return { ok: true, status: 200 }
+    })
+    const ok = await deleteMyTalkingVideoData({
+      endpoint: '/api/v1/digital-human/talking-video/',
+      headers: { Authorization: 'Bearer t' },
+      fetchImpl,
+    })
+    expect(ok).toEqual({ ok: true })
+    expect(captured.url).toBe('/api/v1/digital-human/talking-video/avatars/me')
+    expect(captured.init).toMatchObject({ method: 'DELETE', credentials: 'same-origin', headers: { Authorization: 'Bearer t' } })
+
+    for (const [status, reason] of [[503, 'UNAVAILABLE'], [404, 'UNAVAILABLE'], [401, 'SIGN_IN_REQUIRED'], [500, 'ERROR']]) {
+      const result = await deleteMyTalkingVideoData({ fetchImpl: vi.fn(async () => ({ ok: false, status })) })
+      expect(result.reason).toBe(reason)
+    }
+    expect((await deleteMyTalkingVideoData({ fetchImpl: vi.fn(async () => { throw new TypeError('offline') }) })).reason).toBe('ERROR')
+  })
+
+  it('evicts least-recently-used entries and revokes blob URLs', () => {
+    const revoke = vi.fn()
+    const cache = createTalkingVideoCache({ maxEntries: 2, revokeObjectUrl: revoke })
+    cache.set('k1', { videoUrl: 'blob:https://holiness.uk/1' })
+    cache.set('k2', { videoUrl: 'blob:https://holiness.uk/2' })
+    expect(cache.get('k1')).toEqual({ videoUrl: 'blob:https://holiness.uk/1' }) // refresh k1
+    cache.set('k3', { videoUrl: 'blob:https://holiness.uk/3' }) // evicts k2
+    expect(cache.size).toBe(2)
+    expect(cache.get('k2')).toBeNull()
+    expect(revoke).toHaveBeenCalledWith('blob:https://holiness.uk/2')
+    cache.clear()
+    expect(cache.size).toBe(0)
+    expect(revoke).toHaveBeenCalledWith('blob:https://holiness.uk/1')
+    expect(revoke).toHaveBeenCalledWith('blob:https://holiness.uk/3')
+  })
+
+  it('persists non-blob entries in sessionStorage with TTL, excludes blobs, and wipes storage on clear', () => {
+    const store = new Map()
+    const storage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, v),
+      removeItem: (k) => store.delete(k),
+    }
+    let clock = 1_000_000
+    const revoke = vi.fn()
+    const keyHttps = talkingVideoCacheKey({ text: '平安', lang: 'zh', ownerId: 'u1' })
+    const keyBlob = talkingVideoCacheKey({ text: '临时', lang: 'zh', ownerId: 'u1' })
+
+    const first = createTalkingVideoCache({
+      maxEntries: 8,
+      storage,
+      ttlMs: 10_000,
+      now: () => clock,
+      revokeObjectUrl: revoke,
+    })
+    first.set(keyHttps, { videoUrl: '/api/v1/digital-human/talking-video/clips/0123456789abcdef0123456789abcdef.mp4', mimeType: 'video/mp4', durationSec: 3.2 })
+    first.set(keyBlob, { videoUrl: 'blob:https://holiness.uk/temp-1', mimeType: 'video/mp4' })
+    expect(store.get(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).toBeTruthy()
+    expect(store.get(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).not.toContain('blob:')
+    expect(store.get(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).not.toContain('平安')
+
+    // Unmount revokes in-memory blobs without wiping persisted sessionStorage entries.
+    first.revokeBlobs()
+    expect(revoke).toHaveBeenCalledWith('blob:https://holiness.uk/temp-1')
+    expect(first.get(keyBlob)).toBeNull()
+    expect(store.has(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).toBe(true)
+
+    // Reload within TTL restores the replayable clip URL.
+    clock += 4_000
+    const reloaded = createTalkingVideoCache({
+      maxEntries: 8,
+      storage,
+      ttlMs: 10_000,
+      now: () => clock,
+    })
+    expect(reloaded.get(keyHttps)).toMatchObject({
+      videoUrl: '/api/v1/digital-human/talking-video/clips/0123456789abcdef0123456789abcdef.mp4',
+      mimeType: 'video/mp4',
+      durationSec: 3.2,
+    })
+
+    // Past TTL: entry expires and storage is pruned.
+    clock += 20_000
+    expect(reloaded.get(keyHttps)).toBeNull()
+    expect(store.has(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).toBe(false)
+
+    // Corrupt or unsafe stored payloads are ignored safely, and clear() wipes storage.
+    store.set(DEFAULT_TALKING_VIDEO_STORAGE_KEY, JSON.stringify([[keyHttps, clock, { videoUrl: 'javascript:alert(1)' }]]))
+    const afterCorrupt = createTalkingVideoCache({ storage, now: () => clock })
+    expect(afterCorrupt.size).toBe(0)
+    afterCorrupt.set(keyHttps, { videoUrl: 'https://cdn.holiness.uk/clip.mp4', mimeType: 'video/mp4' })
+    expect(store.has(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).toBe(true)
+    afterCorrupt.clear()
+    expect(store.has(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).toBe(false)
+  })
+
+  it('provides an HTMLMediaElement-compatible synthetic clock for Web Audio and speechSynthesis', () => {
+    let audioCtxTime = 0
+    const events = []
+    const clock = createSyntheticMediaClock({ getTimeSec: () => audioCtxTime })
+    clock.addEventListener('play', () => events.push('play'))
+    clock.addEventListener('pause', () => events.push('pause'))
+    clock.addEventListener('ended', () => events.push('ended'))
+
+    expect(clock.paused).toBe(true)
+    expect(clock.ended).toBe(false)
+    expect(clock.currentTime).toBe(0)
+
+    clock.notifyPlay()
+    audioCtxTime = 1.75
+    expect(clock.paused).toBe(false)
+    expect(clock.currentTime).toBeCloseTo(1.75, 3)
+
+    clock.notifyPause()
+    expect(clock.paused).toBe(true)
+
+    clock.notifyEnded()
+    expect(clock.ended).toBe(true)
+    expect(clock.paused).toBe(true)
+    expect(events).toEqual(['play', 'pause', 'ended'])
+  })
+
+  it('fetches, caches, and serves cached talking-video responses', async () => {
+    const cache = createTalkingVideoCache({ maxEntries: 4 })
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ videoUrl: 'https://cdn.example.com/reply.mp4', mimeType: 'video/mp4', durationSec: 3.1 }),
+    }))
+    const first = await requestTalkingVideo({
+      text: '平安',
+      lang: 'zh',
+      portraitUrl: '/linger.webp',
+      cache,
+      fetchImpl,
+    })
+    expect(first).toMatchObject({ ok: true, videoUrl: 'https://cdn.example.com/reply.mp4', cacheHit: false })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+
+    const second = await requestTalkingVideo({
+      text: '平安',
+      lang: 'zh',
+      portraitUrl: '/linger.webp',
+      cache,
+      fetchImpl,
+    })
+    expect(second).toMatchObject({ ok: true, videoUrl: 'https://cdn.example.com/reply.mp4', cacheHit: true })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns UNAVAILABLE when the backend endpoint is unconfigured (404/501/503)', async () => {
+    for (const status of [404, 501, 503]) {
+      const fetchImpl = vi.fn(async () => ({ ok: false, status }))
+      const result = await requestTalkingVideo({ text: '测试', fetchImpl })
+      expect(result).toEqual({ ok: false, reason: 'UNAVAILABLE', status })
+    }
+  })
+
+  it('returns ABORTED when cancelled and INVALID on malformed backend payload', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    expect(await requestTalkingVideo({ text: '测试', signal: controller.signal })).toEqual({ ok: false, reason: 'ABORTED' })
+
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ videoUrl: 'javascript:alert(1)' }),
+    }))
+    const invalid = await requestTalkingVideo({ text: '测试', fetchImpl })
+    expect(invalid.ok).toBe(false)
+    expect(invalid.reason).toBe('INVALID')
+  })
+
+  it('times out cleanly instead of hanging', async () => {
+    const fetchImpl = vi.fn((_url, { signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })))
+    }))
+    const result = await requestTalkingVideo({ text: '超时', timeoutMs: 25, fetchImpl })
+    expect(result).toEqual({ ok: false, reason: 'TIMEOUT' })
+  })
+})

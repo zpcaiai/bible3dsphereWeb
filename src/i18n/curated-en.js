@@ -1,7 +1,7 @@
 // Hand-reviewed English for recently added subpages that are not yet in auto-en.js.
 // Keep these translations local so EN mode never depends on the translation API.
 export default {
-  '小迪': 'Xiaodi',
+  '灵儿': 'Ling’er',
   '生活': 'Life',
   '学习': 'Learning',
   '自由对话': 'Open conversation',

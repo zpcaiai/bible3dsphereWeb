@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { chromium, expect, test } from '@playwright/test'
 import fs from 'node:fs/promises'
 import crypto from 'node:crypto'
 
@@ -6,7 +6,15 @@ if (process.env.DIGITAL_HUMAN_BUBBLE_LAYOUT_ONLY === '1') {
   test.use({ screenshot: 'off', trace: 'off', video: 'off' })
 }
 
-async function openDavid(page) {
+// The expressive avatar replaces the standard Ling’er preview when its manifest is committed. The layout
+// tests below pin the standard preview (and the fallback path), so they hide the manifest; the expressive
+// path has its own tests in the 'expressive avatar stage' describe at the end of this file.
+const EXPRESSIVE_MANIFEST = '**/assets/digital-human/expressive/manifest.json'
+async function hideExpressiveAvatar(page) {
+  await page.route(EXPRESSIVE_MANIFEST, route => route.fulfill({ status: 404, contentType: 'text/plain', body: 'hidden by test' }))
+}
+
+async function openPublicDemo(page) {
   await page.addInitScript(() => localStorage.setItem('app-lang', 'zh'))
   await page.addLocatorHandler(page.getByRole('button', { name: '暂时跳过', exact: true }), async button => button.click())
   await page.goto('/')
@@ -21,6 +29,10 @@ async function openDavid(page) {
   await page.getByRole('button', { name: '🔑 登录', exact: true }).click()
   expect((await login).status()).toBe(200)
   await expect(page.getByRole('button', { name: '退出登录', exact: true })).toBeVisible()
+}
+
+async function openDavid(page) {
+  await openPublicDemo(page)
   await page.getByRole('button', { name: '人物图谱', exact: false }).tap()
   await expect(page.getByRole('heading', { name: '关系图谱', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '返回', exact: true }).tap()
@@ -157,6 +169,151 @@ test('scripture: Samuel anointing David uses the actual relationship reference',
 })
 
 test.describe('conversation header layout', () => {
+  test.beforeEach(async ({ page }) => { await hideExpressiveAvatar(page) })
+
+  const webglTest = test.extend({
+    page: async ({ baseURL }, runWithPage) => {
+      const browser = await chromium.launch({
+        channel: 'chrome',
+        args: ['--enable-webgl', '--no-proxy-server',
+          ...(process.platform === 'linux' ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : []),
+        ],
+      })
+      try {
+        const page = await browser.newPage({ baseURL, isMobile: true, hasTouch: true })
+        await hideExpressiveAvatar(page)
+        await runWithPage(page)
+      } finally {
+        await browser.close()
+      }
+    },
+  })
+
+  test.describe('Ling’er 3D preview', () => {
+    webglTest('opens 3D by default, falls back to the portrait and resumes on WebGL recovery', async ({ page }, info) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.addInitScript(() => localStorage.setItem('app-lang', 'zh'))
+      await page.addLocatorHandler(page.getByRole('button', { name: '暂时跳过', exact: true }), button => button.click())
+      await page.goto('/linger', { waitUntil: 'domcontentloaded' })
+      const workspace = page.getByRole('region', { name: '和灵儿聊聊', exact: true })
+      const draft = workspace.getByRole('textbox', { name: '发给灵儿的消息' })
+      const portrait = workspace.locator('.jdt-avatar[data-visual-source="linger"]')
+      const canvas = workspace.locator('.jdt-3d-canvas canvas')
+      const draftText = '请保留这一行草稿。'
+      await draft.fill(draftText)
+      await expect(workspace.getByRole('button', { name: '关闭 3D 预览' })).toHaveAttribute('aria-pressed', 'true')
+      await expect(canvas).toHaveAttribute('data-speaking', 'false', { timeout: 25000 })
+      await expect(canvas).toBeVisible()
+      await expect(portrait).toBeHidden()
+      const screenshot = await canvas.screenshot({ scale: 'css' })
+      const comparison = await canvas.evaluate(async (element, png) => {
+        const reference = new Image()
+        reference.src = '/assets/digital-human/xiaodi/linger.webp'
+        const rendered = new Image()
+        rendered.src = `data:image/png;base64,${png}`
+        await Promise.all([reference.decode(), rendered.decode()])
+        const size = rendered.naturalWidth
+        const margin = Math.ceil(size * 0.1)
+        const sample = document.createElement('canvas')
+        sample.width = size
+        sample.height = size
+        const context = sample.getContext('2d', { willReadFrequently: true })
+        const pixels = (image) => {
+          context.clearRect(0, 0, size, size)
+          context.drawImage(image, 0, 0, size, size)
+          return context.getImageData(margin, margin, size - 2 * margin, size - 2 * margin).data
+        }
+        const photo = pixels(reference)
+        const frame = pixels(rendered)
+        let total = 0
+        for (let offset = 0; offset < frame.length; offset += 4) {
+          for (let channel = 0; channel < 3; channel++) total += Math.abs(frame[offset + channel] - photo[offset + channel])
+        }
+        return { width: element.clientWidth, meanRgbError: total / (frame.length * 0.75) }
+      }, screenshot.toString('base64'))
+      await evidence(info, 'linger-preview-reference', comparison)
+      expect(comparison.width).toBe(96)
+      expect(comparison.meanRgbError).toBeLessThanOrEqual(7)
+
+      await canvas.evaluate(element => {
+        const context = element.getContext('webgl2')
+        const control = context?.getExtension('WEBGL_lose_context')
+        if (!control) throw new Error('Chrome did not provide native WebGL loss and restore')
+        const witness = { context, control, lost: 0, restored: 0, drawCount: 0 }
+        window.xiaodiWebgl = witness
+        element.addEventListener('webglcontextlost', () => { witness.lost += 1 })
+        element.addEventListener('webglcontextrestored', () => { witness.restored += 1 })
+        const draw = context.drawElements
+        context.drawElements = function (...args) {
+          witness.drawCount += 1
+          return draw.apply(this, args)
+        }
+        control.loseContext()
+      })
+      await page.waitForFunction(() => window.xiaodiWebgl.lost === 1 && window.xiaodiWebgl.context.isContextLost())
+      await expect(workspace.getByText(/3D 暂不可用/)).toBeVisible()
+      await expect(portrait).toBeVisible()
+      await expect(canvas).toBeHidden()
+      await expect(draft).toHaveValue(draftText)
+
+      const priorDraws = await page.evaluate(() => {
+        const witness = window.xiaodiWebgl
+        witness.control.restoreContext()
+        return witness.drawCount
+      })
+      await page.waitForFunction(previous => {
+        const witness = window.xiaodiWebgl
+        return witness.restored === 1 && !witness.context.isContextLost() && witness.drawCount > previous
+      }, priorDraws, { timeout: 15000 })
+      await expect(canvas).toBeVisible()
+      await expect(portrait).toBeHidden()
+      await expect(workspace.getByText(/3D 暂不可用/)).toBeHidden()
+      await expect(draft).toHaveValue(draftText)
+      await workspace.getByRole('button', { name: '关闭 3D 预览' }).tap()
+      await expect(portrait).toBeVisible()
+      await expect(canvas).toHaveCount(0)
+      await evidence(info, 'xiaodi-webgl-recovery', {
+        openedByDefault: true, droppedAndRestored: true, drewAfterRestore: true,
+        draftPreserved: true, portraitRestoredOnClose: true,
+      })
+    })
+  })
+
+  for (const [width, showVoice] of [[320, true], [390, false]]) {
+    test(`Ling’er composer at ${width}px clears the bottom navigation`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height: 844 })
+      await openPublicDemo(page)
+      await page.getByRole('button', { name: '心迹', exact: true }).tap()
+      await page.getByRole('button', { name: /灵儿\s*·\s*AI/ }).first().tap()
+      const workspace = page.getByRole('region', { name: '和灵儿聊聊', exact: true })
+      await workspace.getByLabel(/我同意将本次对话发送给 AI 服务/).check()
+      if (showVoice) await workspace.getByRole('button', { name: /开启语音/ }).tap()
+      await workspace.getByRole('textbox', { name: '发给灵儿的消息' }).fill('移动端发送按钮验证')
+      const send = workspace.getByRole('button', { name: /^发送/ })
+      await expect(send).toBeEnabled()
+      await send.scrollIntoViewIfNeeded()
+      const geometry = await send.evaluate(button => {
+        const rect = button.getBoundingClientRect()
+        const nav = document.querySelector('.mobile-bottom-nav').getBoundingClientRect()
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+        return { width: innerWidth, buttonLeft: rect.left, buttonRight: rect.right, buttonBottom: rect.bottom,
+          navTop: nav.top, hitSend: button.contains(hit), hitClass: hit?.className || '' }
+      })
+      await evidence(info, 'xiaodi-composer-touch', geometry)
+      expect(geometry.buttonBottom).toBeLessThanOrEqual(geometry.navTop + 1)
+      expect(geometry.hitSend).toBe(true)
+      let attempt
+      await page.route('**/api/agent/chat', async route => {
+        attempt = route.request().postDataJSON()
+        await route.abort('failed')
+      }, { times: 1 })
+      await send.tap()
+      await expect.poll(() => attempt?.agent).toBe('jdt')
+      expect(attempt.messages.at(-1)?.content).toBe('移动端发送按钮验证')
+    })
+  }
+
   let lastTurnAt = 0
 
   for (const width of [320, 390]) for (const characterId of ['james_zebedee', 'philip_evangelist']) {
@@ -302,4 +459,47 @@ test.describe('conversation header layout', () => {
       await expect(page.getByRole('navigation', { name: '主要导航', exact: true })).toBeVisible()
     })
   }
+})
+
+test.describe('expressive avatar stage', () => {
+  const webglPage = test.extend({
+    page: async ({ baseURL }, runWithPage) => {
+      const browser = await chromium.launch({
+        channel: 'chrome',
+        args: ['--enable-webgl', '--no-proxy-server',
+          ...(process.platform === 'linux' ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : []),
+        ],
+      })
+      try {
+        await runWithPage(await browser.newPage({ baseURL, viewport: { width: 390, height: 844 } }))
+      } finally {
+        await browser.close()
+      }
+    },
+  })
+
+  webglPage('a committed approved manifest enables the expressive avatar in place of the standard preview', async ({ page }) => {
+    test.setTimeout(180000)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.addInitScript(() => localStorage.setItem('app-lang', 'zh'))
+    await page.addLocatorHandler(page.getByRole('button', { name: '暂时跳过', exact: true }), button => button.click())
+    await page.goto('/linger', { waitUntil: 'domcontentloaded' })
+    const stage = page.locator('[data-expressive-avatar]')
+    await expect(stage).toHaveAttribute('data-expressive-avatar', 'READY', { timeout: 120000 })
+    await expect(stage.locator('[data-expressive="ready"] canvas')).toHaveCount(1)
+    await expect(page.locator('.jdt-avatar[data-visual-source="linger"]')).toBeHidden()
+  })
+
+  webglPage('a model whose digest does not match falls back to the standard preview', async ({ page, request }) => {
+    test.setTimeout(180000)
+    const manifest = await (await request.get('/assets/digital-human/expressive/manifest.json')).json()
+    await page.route(EXPRESSIVE_MANIFEST, route => route.fulfill({
+      status: 200, contentType: 'application/json', body: JSON.stringify({ ...manifest, modelSha256: '0'.repeat(64) }),
+    }))
+    await page.addInitScript(() => localStorage.setItem('app-lang', 'zh'))
+    await page.addLocatorHandler(page.getByRole('button', { name: '暂时跳过', exact: true }), button => button.click())
+    await page.goto('/linger', { waitUntil: 'domcontentloaded' })
+    await expect(page.locator('[data-expressive-avatar]')).toHaveAttribute('data-expressive-avatar', 'ERROR', { timeout: 120000 })
+    await expect(page.locator('.jdt-3d-canvas canvas[data-speaking]')).toBeVisible({ timeout: 60000 })
+  })
 })
