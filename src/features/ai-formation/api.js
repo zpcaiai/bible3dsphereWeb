@@ -26,10 +26,29 @@ export async function saveAiFormationRecord(recordType, payload, idempotencyKey 
   }), '保存失败，请稍后重试')
 }
 
-export async function fetchAiFormationSchemas(batchId) {
-  return json(await fetch(`${BASE}/schemas?batch_id=${encodeURIComponent(batchId)}`, {
-    credentials: 'same-origin', cache: 'no-store',
-  }), '课程契约暂时不可用')
+async function learnerRead(collection, suffix, fallback, signal) {
+  const response = await fetch(`${BASE}/${collection}${suffix}`, {
+    credentials: 'same-origin', cache: 'no-store', signal,
+  })
+  const data = await json(response, fallback)
+  signal?.throwIfAborted()
+  const items = data?.[collection]
+  if (data?.ok !== true || !Array.isArray(items) ||
+      items.some((item) => !item || typeof item !== 'object' || Array.isArray(item))) {
+    throw new Error(fallback)
+  }
+  if (collection === 'content' || collection === 'scenarios') {
+    const policy = response.headers.get('Cache-Control') || ''
+    const noStore = policy.split(',').some((part) => part.trim().toLowerCase() === 'no-store')
+    if (!noStore || typeof data.contextRequired !== 'boolean' || (data.contextRequired && items.length)) {
+      throw new Error(fallback)
+    }
+  }
+  return data
+}
+
+export async function fetchAiFormationSchemas(batchId, signal) {
+  return learnerRead('schemas', `?batch_id=${encodeURIComponent(batchId)}`, '课程契约暂时不可用', signal)
 }
 
 export async function saveAiFormationSchemaRecord(schemaName, payload, idempotencyKey = crypto.randomUUID()) {
@@ -39,10 +58,8 @@ export async function saveAiFormationSchemaRecord(schemaName, payload, idempoten
   }), '保存失败，请检查必填字段')
 }
 
-export async function fetchAiFormationRecords(batchId) {
-  return json(await fetch(`${BASE}/records?batch_id=${encodeURIComponent(batchId)}`, {
-    credentials: 'same-origin', cache: 'no-store',
-  }), '记录暂时不可用')
+export async function fetchAiFormationRecords(batchId, signal) {
+  return learnerRead('records', `?batch_id=${encodeURIComponent(batchId)}`, '记录暂时不可用', signal)
 }
 
 export async function updateAiFormationRecord(recordId, payload, expectedRevision) {
@@ -63,12 +80,12 @@ export async function deleteAiFormationRecord(recordId) {
   return json(await fetch(`${BASE}/records/${encodeURIComponent(recordId)}`, { method: 'DELETE', credentials: 'same-origin' }), '删除失败')
 }
 
-export async function fetchApprovedAiFormationContent(batchId = '', ageBand = '') {
+export async function fetchApprovedAiFormationContent(batchId = '', ageBand = '', signal) {
   const query = new URLSearchParams()
   if (batchId) query.set('batch_id', batchId)
   if (ageBand) query.set('age_band', ageBand)
   const suffix = query.toString() ? `?${query}` : ''
-  return json(await fetch(`${BASE}/content${suffix}`, { credentials: 'same-origin', cache: 'no-store' }), '审核内容暂时不可用')
+  return learnerRead('content', suffix, '审核内容暂时不可用', signal)
 }
 
 
@@ -115,8 +132,8 @@ export async function fetchAiFormationCertification(filters = {}) {
   return json(await fetch(`${BASE}/certification/status?${query}`, { credentials: 'same-origin', cache: 'no-store' }), '认证证据暂时不可用')
 }
 
-export async function fetchAiFormationScenarios() {
-  return json(await fetch(`${BASE}/scenarios`, { credentials: 'same-origin', cache: 'no-store' }), '情境暂时不可用')
+export async function fetchAiFormationScenarios(signal) {
+  return learnerRead('scenarios', '', '情境暂时不可用', signal)
 }
 
 export async function startAiFormationScenario(scenarioId, idempotencyKey = crypto.randomUUID()) {
