@@ -5,6 +5,7 @@ import { fetchAiFormationManifest, saveAiFormationRecord } from './api'
 import BatchWorkspace from './BatchWorkspace'
 import GovernanceWorkspace from './GovernanceWorkspace'
 import { BATCHES, RELEASE_GATES, TRACKS, recommendTrack, validateLearnerContext } from './program'
+import { formationPrincipalKey, useFormationSession } from './useFormationSession'
 import './aiFormation.css'
 
 const GOALS = [
@@ -165,33 +166,54 @@ function BatchMatrix({ batches, selectedId, onSelect, onOpenTwin }) {
   )
 }
 
-export default function AiFormationPage({
+export default function AiFormationPage({ enabled, onOpen = () => {}, ...props }) {
+  const runtimeEnabled = enabled ?? import.meta.env.VITE_AI_FORMATION_ENABLED === 'true'
+  if (!runtimeEnabled) return <Disabled onBack={props.onBack} onOpen={onOpen} />
+  return <FormationSession key={formationPrincipalKey(props.user)} {...props} onOpen={onOpen} />
+}
+
+function FormationSession(props) {
+  const phase = useFormationSession()
+  if (!props.user || phase !== 'active') {
+    return (
+      <section className="aif-page">
+        <header><BackButton onClick={props.onBack} /></header>
+        <div className="aif-content aif-stack">
+          <SafetyCard onOpen={props.onOpen} />
+          <div className="aif-card" role="alert">
+            {!props.user || phase === 'signedOut' ? i18nT('请先登录') : i18nT('暂时无法读取课程，请检查网络连接。')}
+          </div>
+        </div>
+      </section>
+    )
+  }
+  return <ActiveFormationPage {...props} />
+}
+
+function ActiveFormationPage({
   user,
   onBack,
-  onOpen = () => {},
-  enabled,
+  onOpen,
   initialRoute = '',
   manifestLoader = fetchAiFormationManifest,
   recordSaver = saveAiFormationRecord,
 }) {
-  const runtimeEnabled = enabled ?? import.meta.env.VITE_AI_FORMATION_ENABLED === 'true'
   const [tab, setTab] = useState(initialRoute.includes('/admin') ? 'governance' : initialRoute ? 'batches' : 'overview')
   const [selectedBatch, setSelectedBatch] = useState(initialRoute.includes('/twin') ? '11' : initialRoute.includes('/scenarios') ? '10' : '01')
   const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(runtimeEnabled)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const contentRef = useRef(null)
   const load = useCallback(async () => {
-    if (!runtimeEnabled) return
     setLoading(true); setError('')
     try { setData(await manifestLoader()) } catch (caught) { setError(caught.message || i18nT('模块加载失败')) } finally { setLoading(false) }
-  }, [manifestLoader, runtimeEnabled])
+  }, [manifestLoader])
   useEffect(() => { load() }, [load])
   // The current backend protects every review/certification endpoint with the
   // existing platform-admin check.  Do not render a teacher-only path that the
   // server will then reject; a future granular permission must land on both
   // sides of this boundary in the same change.
-  const teacher = Boolean(user?.is_admin || user?.role === 'admin')
+  const teacher = user?.is_admin === true || user?.role === 'admin'
   const activeTab = tab === 'governance' && !teacher ? 'overview' : tab
   useEffect(() => {
     if (!loading && data) contentRef.current?.focus()
@@ -206,7 +228,6 @@ export default function AiFormationPage({
     }
   }) : TRACKS
   const batches = useMemo(() => data?.batches?.length ? data.batches.map((item) => ({ ...BATCHES.find((batchItem) => batchItem.id === item.id), ...item, title: item.title?.['zh-CN'] || BATCHES.find((batchItem) => batchItem.id === item.id)?.title })) : BATCHES, [data])
-  if (!runtimeEnabled) return <Disabled onBack={onBack} onOpen={onOpen} />
   if (loading) return <section className="aif-page" aria-label={i18nT('AI时代心意更新与家庭门训')}><header><BackButton onClick={onBack} /></header><div className="aif-loading" role="status">{i18nT('正在读取模块契约…')}</div></section>
   if (error) return <section className="aif-page"><header><BackButton onClick={onBack} /></header><div className="aif-state-card" role="alert"><h1>{i18nT('模块加载失败')}</h1><p>{error}</p><button type="button" onClick={load}>{i18nT('重试')}</button></div></section>
   if (data?.enabled === false) return <Disabled onBack={onBack} onOpen={onOpen} />
