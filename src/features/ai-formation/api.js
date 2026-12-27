@@ -135,9 +135,17 @@ export async function fetchAiFormationReviewQueue(batchId = '', signal) {
 
 function currentReviewSummary(summary, roles) {
   if (!Array.isArray(summary?.approvedRoles) || !Array.isArray(summary.pendingRoles)) return false
-  const covered = [...summary.approvedRoles, ...summary.pendingRoles]
+  const { ambiguousRoles = [], pendingRoles } = summary
+  if (!Array.isArray(ambiguousRoles) || (ambiguousRoles.length && !distinctNames(ambiguousRoles)) ||
+      !ambiguousRoles.every((role) => pendingRoles.includes(role))) return false
+  const covered = [...summary.approvedRoles, ...pendingRoles]
   return covered.length === roles.length && distinctNames(covered) &&
     roles.every((role) => covered.includes(role) && distinctNames(summary.requiredAttestations?.[role]))
+}
+
+function reviewHistoryEntry(entry) {
+  return [entry?.id, entry?.reviewer_role, entry?.reviewer_email, entry?.decision]
+    .every((value) => typeof value === 'string' && value.trim() !== '')
 }
 
 export async function fetchAiFormationContentVersion(contentId, version, signal) {
@@ -148,7 +156,7 @@ export async function fetchAiFormationContentVersion(contentId, version, signal)
   const { content, reviews, reviewSummary } = data
   if (!reviewVersion(content) || content.id !== contentId || content.version !== version ||
       !currentReviewSummary(reviewSummary, content.required_reviews_json) ||
-      !Array.isArray(reviews) || reviews.some((entry) => !entry || typeof entry !== 'object' || Array.isArray(entry))) {
+      !Array.isArray(reviews) || !reviews.every(reviewHistoryEntry)) {
     throw new Error(fallback)
   }
   return data
