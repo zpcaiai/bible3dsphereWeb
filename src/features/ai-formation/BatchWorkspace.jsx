@@ -5,12 +5,14 @@ import {
   deleteAllAiFormationRecords,
   exportAiFormationData,
   fetchAiFormationRecords,
+  fetchAiFormationScenarios,
   fetchAiFormationSchemas,
   fetchApprovedAiFormationContent,
   saveAiFormationSchemaRecord,
   transitionAiFormationRecord,
 } from './api'
 import ScenarioRuntime from './ScenarioRuntime'
+import { eligibleScenarios, hasText } from './scenarioRelease'
 import useLearnerAccess from './useLearnerAccess'
 
 const SERVER_FIELDS = new Set([
@@ -137,15 +139,12 @@ function nextActions(status) {
 
 const AGE_BANDS = new Set(['0_6', '7_12', '13_15', '16_18', 'adult'])
 
-function hasText(value) {
-  return typeof value === 'string' && value.trim().length > 0
-}
-
 async function readBatch(batchId, signal, previous) {
-  const [catalog, history, release] = await Promise.all([
+  const [catalog, history, release, list] = await Promise.all([
     previous ? { schemas: previous.schemas } : fetchAiFormationSchemas(batchId, signal),
     fetchAiFormationRecords(batchId, signal),
     fetchApprovedAiFormationContent(batchId, '', signal),
+    batchId === '10' ? fetchAiFormationScenarios(signal) : null,
   ])
   if (catalog.schemas.some((item) => item.batchId !== batchId || !hasText(item.key) || !item.schema) ||
       (!release.contextRequired && !AGE_BANDS.has(release.ageBand))) {
@@ -157,7 +156,7 @@ async function readBatch(batchId, signal, previous) {
         !hasText(status) || !Number.isSafeInteger(revision) || revision < 1) throw new Error('Invalid record')
     return { id, record_type, schema_name, status, revision }
   })
-  const publications = new Set()
+  const publications = new Map()
   const content = release.content.map(({ id, batch_id, version, content_kind, content_sha256, published_at }) => {
     const identity = JSON.stringify([id, version])
     if (batch_id !== batchId || publications.has(identity) ||
@@ -165,11 +164,15 @@ async function readBatch(batchId, signal, previous) {
         !/^[a-f0-9]{64}$/.test(content_sha256) || !Number.isFinite(Date.parse(published_at))) {
       throw new Error('Invalid publication')
     }
-    publications.add(identity)
-    return { id, version, content_kind, content_sha256, published_at }
+    const item = { id, version, content_kind, content_sha256, published_at }
+    publications.set(identity, item)
+    return item
   })
-  const scope = JSON.stringify([batchId, release.contextRequired, release.ageBand, content])
-  return { schemas: catalog.schemas, records, content, contextRequired: release.contextRequired, scope }
+  const scenarios = eligibleScenarios(list, publications, release.contextRequired)
+  // A role change may narrow the eligible offers without changing the content list.
+  const bindings = scenarios.map(({ id, contentId, contentVersion }) => [id, contentId, contentVersion])
+  const scope = JSON.stringify([batchId, release.contextRequired, release.ageBand, content, bindings])
+  return { schemas: catalog.schemas, records, content, scenarios, contextRequired: release.contextRequired, scope }
 }
 
 function initialFields(item) {
@@ -235,7 +238,12 @@ function BatchEditor({ batchId, access }) {
   }
   return (
     <div className="aif-workspace">
-      {batchId === '10' && <ScenarioRuntime />}
+      {batchId === '10' && (access.data.scenarios.length ? <ScenarioRuntime access={access} /> : (
+        <section className="aif-card aif-scenario-runtime">
+          <h3>{i18nT('安全情境运行时')}</h3>
+          <p>{contextRequired ? i18nT('请先保存年龄与同意上下文。') : i18nT('没有已完成全部人工审核并适合当前年龄带的情境。')}</p>
+        </section>
+      ))}
       <section className="aif-card">
         <span className="aif-eyebrow">SCHEMA-DRIVEN WORKFLOW · {schemas.length} CONTRACTS</span>
         <h3>{i18nT('创建经过服务器校验的记录')}</h3>
