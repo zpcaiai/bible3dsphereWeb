@@ -15,15 +15,81 @@ async function json(response, fallback) {
   return data
 }
 
+// This is a hint to discard data, never a source of content or authority.
+// Use one port per document. Local writes already refresh the active form.
+const CHANNEL = 'ai-formation:learner:v1'
+const INVALIDATE = 'invalidate'
+let listening
+const subscriptions = new Set()
+
+function channel() {
+  if (typeof BroadcastChannel !== 'function') return null
+  try {
+    return new BroadcastChannel(CHANNEL)
+  } catch {
+    // A disabled storage partition still has bounded server revalidation.
+    return null
+  }
+}
+
+function closeChannel(port) {
+  try {
+    port.close()
+  } catch {
+    console.warn('Formation notification port could not be closed')
+  }
+}
+
+export function subscribeFormationInvalidation(reload) {
+  listening ||= channel()
+  if (!listening) return null
+  const port = listening
+  const receive = ({ data }) => {
+    if (data === INVALIDATE) reload()
+  }
+  port.addEventListener('message', receive)
+  subscriptions.add(receive)
+  return () => {
+    if (!subscriptions.delete(receive)) return
+    port.removeEventListener('message', receive)
+    if (subscriptions.size === 0) {
+      listening = null
+      closeChannel(port)
+    }
+  }
+}
+
+function notifyOtherTabs() {
+  const port = listening || channel()
+  if (!port) return
+  try {
+    port.postMessage(INVALIDATE)
+  } catch {
+    // The request may already have committed. Do not turn it into a retry.
+    console.warn('Formation update notification unavailable')
+  } finally {
+    if (port !== listening) closeChannel(port)
+  }
+}
+
+async function learnerWrite(url, options, fallback) {
+  try {
+    return await json(await fetch(url, options), fallback)
+  } finally {
+    // A missing response cannot establish that no mutation occurred.
+    notifyOtherTabs()
+  }
+}
+
 export async function fetchAiFormationManifest() {
   return json(await fetch(`${BASE}/manifest`, { credentials: 'same-origin', cache: 'no-store' }), '主日学模块暂时不可用')
 }
 
 export async function saveAiFormationRecord(recordType, payload, idempotencyKey = crypto.randomUUID()) {
-  return json(await fetch(`${BASE}/records`, {
+  return learnerWrite(`${BASE}/records`, {
     method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ record_type: recordType, payload, idempotency_key: idempotencyKey, retention_days: 90 }),
-  }), '保存失败，请稍后重试')
+  }, '保存失败，请稍后重试')
 }
 
 async function learnerRead(collection, suffix, fallback, signal) {
@@ -50,10 +116,10 @@ export async function fetchAiFormationSchemas(batchId, signal) {
 }
 
 export async function saveAiFormationSchemaRecord(schemaName, payload, idempotencyKey = crypto.randomUUID()) {
-  return json(await fetch(`${BASE}/records`, {
+  return learnerWrite(`${BASE}/records`, {
     method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ record_type: schemaName, schema_name: schemaName, payload, idempotency_key: idempotencyKey, retention_days: 90 }),
-  }), '保存失败，请检查必填字段')
+  }, '保存失败，请检查必填字段')
 }
 
 export async function fetchAiFormationRecords(batchId, signal) {
@@ -61,21 +127,21 @@ export async function fetchAiFormationRecords(batchId, signal) {
 }
 
 export async function updateAiFormationRecord(recordId, payload, expectedRevision) {
-  return json(await fetch(`${BASE}/records/${encodeURIComponent(recordId)}`, {
+  return learnerWrite(`${BASE}/records/${encodeURIComponent(recordId)}`, {
     method: 'PATCH', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ payload, expected_revision: expectedRevision }),
-  }), '更新失败；记录可能已被其他请求修改')
+  }, '更新失败；记录可能已被其他请求修改')
 }
 
 export async function transitionAiFormationRecord(recordId, transition, expectedRevision) {
-  return json(await fetch(`${BASE}/records/${encodeURIComponent(recordId)}/transition`, {
+  return learnerWrite(`${BASE}/records/${encodeURIComponent(recordId)}/transition`, {
     method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ transition, expected_revision: expectedRevision }),
-  }), '状态切换失败')
+  }, '状态切换失败')
 }
 
 export async function deleteAiFormationRecord(recordId) {
-  return json(await fetch(`${BASE}/records/${encodeURIComponent(recordId)}`, { method: 'DELETE', credentials: 'same-origin' }), '删除失败')
+  return learnerWrite(`${BASE}/records/${encodeURIComponent(recordId)}`, { method: 'DELETE', credentials: 'same-origin' }, '删除失败')
 }
 
 export async function fetchApprovedAiFormationContent(batchId = '', ageBand = '', signal) {
@@ -92,7 +158,7 @@ export async function exportAiFormationData() {
 }
 
 export async function deleteAllAiFormationRecords() {
-  return json(await fetch(`${BASE}/data-rights/records`, { method: 'DELETE', credentials: 'same-origin' }), '删除失败')
+  return learnerWrite(`${BASE}/data-rights/records`, { method: 'DELETE', credentials: 'same-origin' }, '删除失败')
 }
 
 function noStore(response) {
@@ -163,22 +229,22 @@ export async function fetchAiFormationContentVersion(contentId, version, signal)
 }
 
 export async function reviewAiFormationContent(contentId, version, review) {
-  return json(await fetch(`${BASE}/content/${encodeURIComponent(contentId)}/versions/${encodeURIComponent(version)}/reviews`, {
+  return learnerWrite(`${BASE}/content/${encodeURIComponent(contentId)}/versions/${encodeURIComponent(version)}/reviews`, {
     method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(review),
-  }), '审核提交失败')
+  }, '审核提交失败')
 }
 
 export async function publishAiFormationContent(contentId, version, contentSha256) {
-  return json(await fetch(`${BASE}/content/${encodeURIComponent(contentId)}/versions/${encodeURIComponent(version)}/publish`, {
+  return learnerWrite(`${BASE}/content/${encodeURIComponent(contentId)}/versions/${encodeURIComponent(version)}/publish`, {
     method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ content_sha256: contentSha256, expected_review_status: 'approved', reason_code: 'AUTHORIZED_HUMAN_PUBLICATION' }),
-  }), '发布失败')
+  }, '发布失败')
 }
 
 export async function retireAiFormationContent(contentId, version) {
-  return json(await fetch(`${BASE}/content/${encodeURIComponent(contentId)}/versions/${encodeURIComponent(version)}/retire`, {
+  return learnerWrite(`${BASE}/content/${encodeURIComponent(contentId)}/versions/${encodeURIComponent(version)}/retire`, {
     method: 'POST', credentials: 'same-origin',
-  }), '停用失败')
+  }, '停用失败')
 }
 
 export async function fetchAiFormationCertification(filters = {}) {

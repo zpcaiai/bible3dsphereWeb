@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState } from 'react'
+import { subscribeFormationInvalidation } from './api'
 
 const REFRESH_MS = 10000
 const MAX_AGE_MS = 15000
@@ -133,9 +134,11 @@ export default function useLearnerAccess(batchId, readBatch) {
     events.forEach((type) => window.addEventListener(type, onLifecycle))
     document.addEventListener('visibilitychange', onLifecycle)
     window.addEventListener('storage', onStorage)
+    const unsubscribe = subscribeFormationInvalidation(open)
     open()
     return () => {
       mounted = false
+      unsubscribe?.()
       clear()
       events.forEach((type) => window.removeEventListener(type, onLifecycle))
       document.removeEventListener('visibilitychange', onLifecycle)
