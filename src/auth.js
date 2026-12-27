@@ -62,8 +62,18 @@ export function setCachedUser(user) {
   localStorage.setItem(USER_KEY, JSON.stringify(userWithLoginTime))
 }
 
+// Storage events invalidate private views in other tabs. Keep the sign-in
+// timestamp stable when every server field, including role and tenant, matches.
+function sameRestoredProfile(cached, profile) {
+  if (typeof cached?.lastLoginAt !== 'string' || !cached.lastLoginAt) return false
+  const keys = Object.keys(cached).filter((key) => key !== 'lastLoginAt')
+  return keys.length === Object.keys(profile).length && keys.every((key) =>
+    Object.hasOwn(profile, key) && JSON.stringify(cached[key]) === JSON.stringify(profile[key]))
+}
+
 export async function fetchCurrentUser() {
   try {
+    const before = localStorage.getItem(USER_KEY)
     const res = await fetch(authUrl('/me'), {
       credentials: 'same-origin',
     })
@@ -71,13 +81,11 @@ export async function fetchCurrentUser() {
     if (!contentType.includes('application/json')) {
       throw new Error(BACKEND_DOWN_MSG)
     }
-    if (!res.ok) {
-      clearToken()
-      return null
-    }
-    const data = await res.json()
-    if (data.ok && data.user) {
-      setCachedUser(data.user)
+    const data = res.ok ? await res.json() : null
+    // Logout or a newer login can race either the request or body decoding.
+    if (localStorage.getItem(USER_KEY) !== before) return null
+    if (data?.ok && data.user) {
+      if (!sameRestoredProfile(getCachedUser(), data.user)) setCachedUser(data.user)
       return data.user
     }
     clearToken()
