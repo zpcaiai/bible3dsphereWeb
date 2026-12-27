@@ -38,9 +38,7 @@ async function learnerRead(collection, suffix, fallback, signal) {
     throw new Error(fallback)
   }
   if (collection === 'content' || collection === 'scenarios') {
-    const policy = response.headers.get('Cache-Control') || ''
-    const noStore = policy.split(',').some((part) => part.trim().toLowerCase() === 'no-store')
-    if (!noStore || typeof data.contextRequired !== 'boolean' || (data.contextRequired && items.length)) {
+    if (!noStore(response) || typeof data.contextRequired !== 'boolean' || (data.contextRequired && items.length)) {
       throw new Error(fallback)
     }
   }
@@ -97,15 +95,63 @@ export async function deleteAllAiFormationRecords() {
   return json(await fetch(`${BASE}/data-rights/records`, { method: 'DELETE', credentials: 'same-origin' }), '删除失败')
 }
 
-export async function fetchAiFormationReviewQueue(batchId = '') {
-  const query = batchId ? `?batch_id=${encodeURIComponent(batchId)}` : ''
-  return json(await fetch(`${BASE}/content/review-queue${query}`, { credentials: 'same-origin', cache: 'no-store' }), '审核队列暂时不可用')
+function noStore(response) {
+  const policy = response.headers?.get('Cache-Control') || ''
+  return policy.split(',').some((part) => part.trim().toLowerCase() === 'no-store')
 }
 
-export async function fetchAiFormationContentVersion(contentId, version) {
-  return json(await fetch(`${BASE}/content/${encodeURIComponent(contentId)}/versions/${encodeURIComponent(version)}`, {
-    credentials: 'same-origin', cache: 'no-store',
-  }), '内容版本暂时不可用')
+async function reviewRead(path, signal, fallback) {
+  const response = await fetch(`${BASE}/content/${path}`, {
+    credentials: 'same-origin', cache: 'no-store', signal,
+  })
+  const data = await json(response, fallback)
+  signal?.throwIfAborted()
+  if (data?.ok !== true || !noStore(response)) throw new Error(fallback)
+  return data
+}
+
+function distinctNames(values) {
+  return Array.isArray(values) && values.length > 0 &&
+    values.every((value) => typeof value === 'string' && value.trim() !== '') &&
+    new Set(values).size === values.length
+}
+
+function reviewVersion(item) {
+  return typeof item?.id === 'string' && item.id.trim() &&
+    typeof item.version === 'string' && item.version.trim() &&
+    typeof item.content_sha256 === 'string' && /^[0-9a-f]{64}$/.test(item.content_sha256) &&
+    distinctNames(item.required_reviews_json)
+}
+
+export async function fetchAiFormationReviewQueue(batchId = '', signal) {
+  const query = batchId ? `?batch_id=${encodeURIComponent(batchId)}` : ''
+  const fallback = '审核队列暂时不可用'
+  const data = await reviewRead(`review-queue${query}`, signal, fallback)
+  if (!Array.isArray(data.content) || !data.content.every(reviewVersion)) throw new Error(fallback)
+  const identities = new Set(data.content.map((item) => JSON.stringify([item.id, item.version])))
+  if (identities.size !== data.content.length) throw new Error(fallback)
+  return data
+}
+
+function currentReviewSummary(summary, roles) {
+  if (!Array.isArray(summary?.approvedRoles) || !Array.isArray(summary.pendingRoles)) return false
+  const covered = [...summary.approvedRoles, ...summary.pendingRoles]
+  return covered.length === roles.length && distinctNames(covered) &&
+    roles.every((role) => covered.includes(role) && distinctNames(summary.requiredAttestations?.[role]))
+}
+
+export async function fetchAiFormationContentVersion(contentId, version, signal) {
+  const fallback = '内容版本暂时不可用'
+  const data = await reviewRead(
+    `${encodeURIComponent(contentId)}/versions/${encodeURIComponent(version)}`, signal, fallback,
+  )
+  const { content, reviews, reviewSummary } = data
+  if (!reviewVersion(content) || content.id !== contentId || content.version !== version ||
+      !currentReviewSummary(reviewSummary, content.required_reviews_json) ||
+      !Array.isArray(reviews) || reviews.some((entry) => !entry || typeof entry !== 'object' || Array.isArray(entry))) {
+    throw new Error(fallback)
+  }
+  return data
 }
 
 export async function reviewAiFormationContent(contentId, version, review) {
