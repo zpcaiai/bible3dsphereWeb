@@ -243,6 +243,44 @@ describe('JdtChat talking-video end-to-end integration', () => {
     }
   })
 
+  it('requires an explicit, current video opt-in even for a signed-in account', () => {
+    const fetchImpl = vi.fn()
+    vi.stubGlobal('fetch', fetchImpl)
+    const hook = renderHook(() => useJdtTalkingVideo({ signedIn: true, user: { id: 'u' } }))
+    const result = hook.result.current.launchTurnTalkingVideo({ audioBlob: new Blob(['voice']) })
+    expect(result).toBeUndefined()
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(hook.result.current.talkingVideo).toBeNull()
+  })
+
+  it('shows preparation for the first clip and never waits indefinitely for a stalled portrait', async () => {
+    vi.useFakeTimers()
+    try {
+      let portraitSignal
+      const fetchImpl = vi.fn((_url, { signal }) => {
+        portraitSignal = signal
+        return new Promise(() => {})
+      })
+      vi.stubGlobal('fetch', fetchImpl)
+      const hook = renderHook(() => useJdtTalkingVideo({ signedIn: true, enabled: true, user: { id: 'a' } }))
+      let done = false
+      act(() => {
+        hook.result.current.launchTurnTalkingVideo({ audioBlob: new Blob(['voice']), text: '短句' })
+          .then(() => { done = true })
+      })
+      expect(hook.result.current.preparingTalkingVideo).toBe(true)
+      expect(hook.result.current.talkingVideo).toBeNull()
+      await act(async () => { await vi.advanceTimersByTimeAsync(30000) })
+      expect(done).toBe(true)
+      expect(hook.result.current.preparingTalkingVideo).toBe(false)
+      expect(hook.result.current.talkingVideo).toBeNull()
+      expect(portraitSignal.aborted).toBe(true)
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('useJdtTalkingVideo skips guests/lipEnabled and circuit-breaks after a 503 UNAVAILABLE response', async () => {
     let posts = 0
     const fetchMock = vi.fn(async (input, init = {}) => {
@@ -263,7 +301,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     // Guest / lipEnabled skips network requests entirely
-    const guestHook = renderHook(() => useJdtTalkingVideo({ signedIn: false, user: null, lang: 'zh', lipEnabled: false }))
+    const guestHook = renderHook(() => useJdtTalkingVideo({ signedIn: false, enabled: true, user: null, lang: 'zh', lipEnabled: false }))
     act(() => {
       guestHook.result.current.launchTurnTalkingVideo({
         audioBlob: new Blob(['voice']),
@@ -274,7 +312,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     })
     expect(posts).toBe(0)
 
-    const lipHook = renderHook(() => useJdtTalkingVideo({ signedIn: true, user: { id: 'u1' }, lang: 'zh', lipEnabled: true }))
+    const lipHook = renderHook(() => useJdtTalkingVideo({ signedIn: true, enabled: true, user: { id: 'u1' }, lang: 'zh', lipEnabled: true }))
     act(() => {
       lipHook.result.current.launchTurnTalkingVideo({
         audioBlob: new Blob(['voice']),
@@ -286,7 +324,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     expect(posts).toBe(0)
 
     // Signed-in hook circuit-breaks on 503 UNAVAILABLE so subsequent turns stop spamming failed requests
-    const activeHook = renderHook(() => useJdtTalkingVideo({ signedIn: true, user: { id: 'u1' }, lang: 'zh', lipEnabled: false }))
+    const activeHook = renderHook(() => useJdtTalkingVideo({ signedIn: true, enabled: true, user: { id: 'u1' }, lang: 'zh', lipEnabled: false }))
     act(() => {
       activeHook.result.current.launchTurnTalkingVideo({
         audioBlob: new Blob(['voice']),
@@ -330,12 +368,17 @@ describe('JdtChat talking-video end-to-end integration', () => {
       let pending
       act(() => { pending = launch(args) })
       await waitFor(() => expect(settle).toBeTypeOf('function'))
+      let released = false
+      pending.then(() => { released = true })
+      expect(released).toBe(false)
       if (event === 'delete') await act(async () => { await hook.result.current.deleteTalkingVideoData() })
       if (event === 'stop') act(() => hook.result.current.clearTalkingVideo())
       if (event === 'switch tenant') hook.rerender({ ...options, user: { id: 'alice', tenantId: 't2' } })
       if (event === 'unmount') hook.unmount()
       if (event === 'disable') hook.rerender({ ...options, enabled: false })
       if (event === 'abort') act(() => abort.abort())
+      await act(async () => { await Promise.resolve() })
+      expect(released).toBe(true)
       await act(async () => {
         settle(new Response(JSON.stringify({ videoUrl: '/api/v1/digital-human/talking-video/clips?clip=0123456789abcdef0123456789abcdef.mp4' })))
         await pending

@@ -18,7 +18,7 @@ import {
  */
 export function useJdtTalkingVideo({
   signedIn = false,
-  enabled = signedIn,
+  enabled = false,
   onDeleteConfirmed,
   user = null,
   lang = 'zh',
@@ -35,7 +35,7 @@ export function useJdtTalkingVideo({
   const owner = user?.id || user?.email
   const cacheScope = signedIn && owner ? JSON.stringify([user?.tenantId ?? user?.tenant_id ?? '', owner]) : ''
   // A re-enabled permission must not revive callbacks captured by a previous turn.
-  const grant = useMemo(() => enabled && !lipEnabled && cacheScope ? { cacheScope, portraitUrl } : null,
+  const grant = useMemo(() => enabled === true && !lipEnabled && cacheScope ? { cacheScope, portraitUrl } : null,
     [enabled, lipEnabled, cacheScope, portraitUrl])
   // 'unknown' until the backend answers; 'available' after a real clip; 'off' once it says it cannot
   // serve this session (unconfigured, signed out) so we stop sending requests that will only fail.
@@ -108,10 +108,15 @@ export function useJdtTalkingVideo({
     signal?.addEventListener('abort', cancel, { once: true })
     const live = () => active.current === turn && currentGrant.current === grant &&
       !controller.signal.aborted && !mediaElement?.ended && isCurrent()
-    return (async () => {
-      if (talkingVideoServiceRef.current === 'available') {
-        setTalkingVideo({ url: null, status: 'GENERATING', mediaElement })
-      }
+    setTalkingVideo({ status: 'GENERATING' })
+    // Bound the entire wait, including the portrait and private clip download. A
+    // slow provider may ignore abort, so release the audio caller independently.
+    const waitMs = Math.min(talkingVideoTimeoutMs(text), 30000)
+    const deadline = setTimeout(cancel, waitMs)
+    const cancelled = new Promise((resolve) => {
+      controller.signal.addEventListener('abort', () => resolve(), { once: true })
+    })
+    const prepared = (async () => {
       if (!portraitAssetRef.current || portraitAssetRef.current.url !== portraitUrl) {
         const loaded = await loadPortraitAsset(portraitUrl, { signal: controller.signal })
         if (!live() || !loaded) return cancel()
@@ -130,7 +135,7 @@ export function useJdtTalkingVideo({
         portraitUrl,
         voiceId: voiceName,
         signal: controller.signal,
-        timeoutMs: talkingVideoTimeoutMs(text),
+        timeoutMs: waitMs,
         cache: talkingVideoCacheRef.current,
       })
       if (!live()) {
@@ -146,6 +151,7 @@ export function useJdtTalkingVideo({
       if (video.revoke) turn.objectUrl = video.videoUrl
       setTalkingVideo({ url: video.videoUrl, status: 'READY', mediaElement })
     })().catch(cancel)
+    return Promise.race([prepared, cancelled]).finally(() => clearTimeout(deadline))
   }, [grant, portraitUrl, cacheScope, clearTalkingVideo])
 
   const deleteTalkingVideoData = useCallback(async () => {
@@ -178,7 +184,8 @@ export function useJdtTalkingVideo({
   }, [cacheScope, clearTalkingVideo, lang, onDeleteConfirmed])
 
   return {
-    talkingVideo,
+    talkingVideo: talkingVideo?.status === 'READY' ? talkingVideo : null,
+    preparingTalkingVideo: talkingVideo?.status === 'GENERATING',
     talkingVideoDeleteState,
     clearTalkingVideo,
     invalidateTalkingVideo,
