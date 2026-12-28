@@ -174,6 +174,31 @@ class DittoCacheTests(unittest.TestCase):
             self.assertFalse(dc.current_media_revision(tmp, owner, fresh))
             self.assertIsNone(dc.read_owner_clip(tmp, owner, "a" * 32))
 
+    def test_only_confirm_the_existing_owner_revision_without_reopening_deleted_media(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner = dc.derive_owner_hash("current", salt="local-owner-namespace")
+            other = dc.derive_owner_hash("another", salt="local-owner-namespace")
+            base = pathlib.Path(tmp)
+            self.assertIsNone(dc.confirm_media_revision(tmp, owner, "f" * 32))
+            self.assertEqual(list(base.iterdir()), [])
+            original = dc.open_media_revision(tmp, owner)
+            marker = base / "avatars" / owner / ".revision"
+            stat = marker.stat()
+            self.assertEqual(dc.confirm_media_revision(tmp, owner, original), original)
+            self.assertIsNone(dc.confirm_media_revision(tmp, other, original))
+            self.assertFalse((base / "avatars" / other).exists())
+            for candidate in (None, "", "invalid", original + "\n", "0" * 33):
+                self.assertIsNone(dc.confirm_media_revision(tmp, owner, candidate))
+            self.assertEqual(marker.stat().st_mtime_ns, stat.st_mtime_ns)
+            self.assertEqual(list((base / "avatars" / owner).iterdir()), [marker])
+            self.assertTrue(dc.delete_owner_media(tmp, owner))
+            self.assertIsNone(dc.confirm_media_revision(tmp, owner, original))
+            self.assertFalse(marker.exists())
+            self.assertFalse((base / "quotas").exists())
+            fresh = dc.open_media_revision(tmp, owner)
+            self.assertIsNone(dc.confirm_media_revision(tmp, owner, original))
+            self.assertEqual(dc.confirm_media_revision(tmp, owner, fresh), fresh)
+
     def test_corrupt_or_linked_revision_never_restores_old_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
             owner = dc.derive_owner_hash("alice")

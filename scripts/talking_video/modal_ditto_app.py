@@ -356,6 +356,33 @@ class DittoService:
                 avatar_volume.commit()
             return JSONResponse(content={"revision": revision}, headers={"Cache-Control": "private, no-store"})
 
+        @web.post("/avatars/check")
+        async def check_media_session(
+            request: Request,
+            authorization: str | None = Header(default=None),
+            x_linger_owner: str | None = Header(default=None),
+            x_linger_media_revision: str | None = Header(default=None),
+        ):
+            if not _verify_bearer(authorization):
+                return JSONResponse(status_code=401, content={"error": "UNAUTHORIZED"})
+            raw_owner = _trusted_owner(x_linger_owner)
+            if raw_owner is None:
+                return JSONResponse(status_code=401, content={"error": "OWNER_REQUIRED"})
+            async for chunk in request.stream():
+                if chunk:
+                    return JSONResponse(status_code=400, content={"error": "BODY_NOT_ALLOWED"})
+            if not dc.is_valid_media_revision(x_linger_media_revision):
+                return JSONResponse(status_code=409, content={"error": "MEDIA_REVISION_REQUIRED"})
+            owner_key = dc.derive_owner_hash(raw_owner, salt=os.environ["OWNER_HASH_SALT"])
+            with self._lock:
+                avatar_volume.reload()
+                stored = dc.confirm_media_revision(VOLUME_ROOT, owner_key, x_linger_media_revision)
+            if stored is None:
+                return JSONResponse(status_code=409, content={"error": "MEDIA_REVISION_EXPIRED"})
+            return JSONResponse(
+                content={"current": True, "revision": stored}, headers={"Cache-Control": "private, no-store"},
+            )
+
         @web.delete("/avatars/me")
         async def delete_avatar(
             authorization: str | None = Header(default=None),

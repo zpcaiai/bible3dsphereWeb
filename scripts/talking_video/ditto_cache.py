@@ -94,13 +94,26 @@ def open_media_revision(volume_root: str | os.PathLike[str], owner_key: str) -> 
     return revision
 
 
+def is_valid_media_revision(revision: str | None) -> bool:
+    return isinstance(revision, str) and bool(re.fullmatch(r"[0-9a-f]{32}", revision))
+
+
+def confirm_media_revision(
+    volume_root: str | os.PathLike[str], owner_key: str, revision: str | None,
+) -> str | None:
+    """Read back only a matching generation. Never create or refresh a grant."""
+    path = _owner_dir(volume_root, "avatars", owner_key) / ".revision"
+    if not is_valid_media_revision(revision):
+        return None
+    existing = _media_revision(path)
+    return existing if existing == revision else None
+
+
 def current_media_revision(
     volume_root: str | os.PathLike[str], owner_key: str, revision: str | None,
 ) -> bool:
-    """Check freshness after reload under the writer lock, never create or refresh a grant."""
-    path = _owner_dir(volume_root, "avatars", owner_key) / ".revision"
-    return (isinstance(revision, str) and bool(re.fullmatch(r"[0-9a-f]{32}", revision))
-            and _media_revision(path) == revision)
+    """Always check again under the writer lock when accepting an upload."""
+    return confirm_media_revision(volume_root, owner_key, revision) is not None
 
 
 def avatar_cache_dir(volume_root: str | os.PathLike[str], owner_key: str, portrait_sha256: str) -> Path:
