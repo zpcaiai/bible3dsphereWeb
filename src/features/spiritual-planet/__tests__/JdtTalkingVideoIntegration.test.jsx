@@ -213,6 +213,41 @@ describe('JdtChat talking-video end-to-end integration', () => {
     expect(deleteCalls).toBe(1)
     expect(sessionStorage.getItem(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).toBeNull()
     expect(screen.getByRole('checkbox', { name: /灵儿头像和朗读音频/ }).checked).toBe(false)
+    fireEvent.click(screen.getByRole('checkbox', { name: /灵儿头像和朗读音频/ }))
+    expect(screen.queryByText('已删除你的口型视频数据。')).toBeNull()
+    expect(deleteCalls).toBe(1)
+    expect(talkingVideoPosts).toBe(1)
+  })
+
+  it('keeps each grant until expiry, stops retries, and opens a new generation only on fresh consent', async () => {
+    const revisions = []
+    let opened = 0
+    const fetchImpl = vi.fn(async (url, init) => {
+      if (url.endsWith('.webp')) return new Response(new Uint8Array([3, 4]), { headers: { 'Content-Type': 'image/webp' } })
+      if (url.endsWith('/avatars/me')) {
+        opened += 1
+        expect(init.body).toBeUndefined()
+        return Response.json({ revision: String(opened).repeat(32) })
+      }
+      revisions.push(init.headers['X-Linger-Media-Revision'])
+      return new Response('', { status: revisions.length === 2 ? 409 : 429 })
+    })
+    vi.stubGlobal('fetch', fetchImpl)
+    const options = { signedIn: true, enabled: true, user: { id: 'alice' } }
+    const hook = renderHook((props) => useJdtTalkingVideo(props), { initialProps: options })
+    const turn = (text) => hook.result.current.launchTurnTalkingVideo({ audioBlob: new Blob([text]), text })
+    await act(async () => { await turn('a') })
+    await act(async () => { await turn('b') })
+    expect(revisions).toEqual(['1'.repeat(32), '1'.repeat(32)])
+    expect(opened).toBe(1)
+    await act(async () => { await turn('c') })
+    expect(revisions).toHaveLength(2)
+    expect(hook.result.current.talkingVideo).toBeNull()
+    hook.rerender({ ...options, enabled: false })
+    hook.rerender(options)
+    await act(async () => { await turn('d') })
+    expect(revisions).toEqual(['1'.repeat(32), '1'.repeat(32), '2'.repeat(32)])
+    expect(opened).toBe(2)
   })
 
   it.each(['ready', 'skip', 'stop', 'unavailable'])(

@@ -69,6 +69,7 @@ export function useJdtTalkingVideo({
   useLayoutEffect(() => {
     currentGrant.current = grant
     talkingVideoServiceRef.current = 'unknown'
+    if (grant && !deletion.current) setTalkingVideoDeleteState('')
     setTalkingVideo(null)
     return () => {
       currentGrant.current = null
@@ -129,6 +130,7 @@ export function useJdtTalkingVideo({
         portraitBlob: asset?.blob || null,
         portraitSha256: asset?.sha256 || '',
         cacheScope,
+        mediaGrant: grant,
         headers: bearerHeaders(getToken(), { 'X-Linger-Video-Consent': TALKING_VIDEO_CONSENT }),
         text,
         lang: langCode,
@@ -142,8 +144,13 @@ export function useJdtTalkingVideo({
         if (video.revoke) URL.revokeObjectURL(video.videoUrl)
         return cancel()
       }
-      if ((video.reason === 'UNAVAILABLE' && video.status !== 404) || video.reason === 'SIGN_IN_REQUIRED') {
+      if ((video.reason === 'UNAVAILABLE' && video.status !== 404) ||
+          video.reason === 'SIGN_IN_REQUIRED' || video.reason === 'EXPIRED') {
         talkingVideoServiceRef.current = 'off'
+      }
+      if (video.reason === 'EXPIRED') {
+        portraitAssetRef.current = null
+        talkingVideoCacheRef.current.clear()
       }
       if (!video.ok) return cancel()
       talkingVideoServiceRef.current = 'available'

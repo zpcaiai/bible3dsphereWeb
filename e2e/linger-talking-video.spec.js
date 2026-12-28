@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { createHash } from 'node:crypto'
 
 function buildSilentWavBytes(durationMs = 800, sampleRate = 8000) {
   const numSamples = Math.floor((sampleRate * durationMs) / 1000)
@@ -30,6 +31,12 @@ test.describe('Ling’er turn-based talking video', () => {
     const clipPath = '/api/v1/digital-human/talking-video/clips?clip=0123456789abcdef0123456789abcdef.mp4'
     let releaseRender
     const pendingRender = new Promise((resolve) => { releaseRender = resolve })
+    const revision = '7'.repeat(32)
+    let releaseDownload
+    const pendingDownload = new Promise((resolve) => { releaseDownload = resolve })
+    let downloads = 0
+    let opened = 0
+    let uploadRevision
 
     await page.addInitScript(() => {
       localStorage.setItem('app-lang', 'zh')
@@ -94,9 +101,22 @@ test.describe('Ling’er turn-based talking video', () => {
     })
     const webmBuffer = Buffer.from(webmBase64, 'base64')
 
-    await page.route(`**${clipPath}`, (r) =>
-      r.fulfill({ status: 200, contentType: 'video/webm', body: webmBuffer }))
+    const sha256 = createHash('sha256').update(webmBuffer).digest('hex')
+    await page.route(`**${clipPath}`, async (r) => {
+      downloads += 1
+      expect(r.request().method()).toBe('GET')
+      expect(r.request().headers()['x-linger-media-revision']).toBeUndefined()
+      expect(r.request().headers()['x-linger-video-consent']).toBeUndefined()
+      await pendingDownload
+      return r.fulfill({ status: 200, contentType: 'video/webm', body: webmBuffer })
+    })
     await page.route('**/api/v1/digital-human/talking-video/avatars/me', (r) => {
+      if (r.request().method() === 'POST') {
+        opened += 1
+        expect(r.request().headers()['x-linger-video-consent']).toBe('audio-portrait-v1')
+        expect(r.request().postDataBuffer()).toBeNull()
+        return r.fulfill({ status: 200, json: { revision } })
+      }
       if (r.request().method() === 'DELETE') {
         deleteCalls += 1
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, deleted: true }) })
@@ -110,12 +130,13 @@ test.describe('Ling’er turn-based talking video', () => {
       if (r.request().method() === 'POST') {
         talkingVideoPosts += 1
         consentHeader = r.request().headers()['x-linger-video-consent']
+        uploadRevision = r.request().headers()['x-linger-media-revision']
         multipart = r.request().postDataBuffer()?.toString('latin1')
         await pendingRender
         return r.fulfill({
           status: 200,
           contentType: 'application/json',
-          body: JSON.stringify({ videoUrl: clipPath, mimeType: 'video/webm', durationSec: 0.7, provider: 'ditto' }),
+          body: JSON.stringify({ videoUrl: clipPath, mimeType: 'video/webm', durationSec: 0.7, provider: 'ditto', sha256 }),
         })
       }
       return r.continue()
@@ -132,6 +153,8 @@ test.describe('Ling’er turn-based talking video', () => {
     await expect(page.getByRole('button', { name: /停止朗读/ }).last()).toBeVisible()
     await expect(page.getByRole('button', { name: /停止朗读/ })).toHaveCount(0, { timeout: 15_000 })
     expect(talkingVideoPosts).toBe(0)
+    expect(opened).toBe(0)
+    expect(downloads).toBe(0)
     const settings = page.getByRole('button', { name: '设置语音、记忆与工具' })
     await settings.click()
     const optIn = page.getByRole('checkbox', { name: /灵儿头像和朗读音频/ })
@@ -151,7 +174,20 @@ test.describe('Ling’er turn-based talking video', () => {
     } finally {
       releaseRender()
     }
+    try {
+      await expect.poll(() => downloads).toBe(1)
+      await expect(video).toBeHidden()
+      await expect(skip).toBeVisible()
+      await expect(page.getByText('正在生成语音', { exact: true })).toBeVisible()
+    } finally {
+      releaseDownload()
+    }
     await expect(video).toBeVisible({ timeout: 15_000 })
+    await expect(video).toHaveAttribute('src', /^blob:/)
+    await expect.poll(() => video.evaluate((el) => el.videoWidth)).toBe(64)
+    expect(opened).toBe(1)
+    expect(uploadRevision).toBe(revision)
+    expect(downloads).toBe(1)
     await expect(skip).toHaveCount(0)
     expect(talkingVideoPosts).toBe(1)
     expect(consentHeader).toBe('audio-portrait-v1')
@@ -170,6 +206,8 @@ test.describe('Ling’er turn-based talking video', () => {
     expect(stored).toBeTruthy()
     expect(stored).toContain(clipPath)
     expect(stored).not.toContain('愿恩惠与平安')
+    expect(stored).not.toContain(revision)
+    expect(stored).not.toContain('blob:')
 
     // Delete talking-video data from voice settings panel
     page.once('dialog', (d) => d.accept())
@@ -179,5 +217,9 @@ test.describe('Ling’er turn-based talking video', () => {
     await expect(optIn).not.toBeChecked()
     expect(deleteCalls).toBe(1)
     expect(await page.evaluate(() => sessionStorage.getItem('sp:linger:talking-video:v1'))).toBeNull()
+    await optIn.check()
+    await expect(page.getByText('已删除你的口型视频数据。')).toHaveCount(0)
+    expect(opened).toBe(1)
+    expect(deleteCalls).toBe(1)
   })
 })
