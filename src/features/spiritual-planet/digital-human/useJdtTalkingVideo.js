@@ -7,6 +7,7 @@ import {
   createTalkingVideoCache,
   deleteMyTalkingVideoData,
   loadPortraitAsset,
+  prepareTalkingVideoGrant,
   requestTalkingVideo,
   talkingVideoTimeoutMs,
 } from './JdtTalkingVideo'
@@ -33,6 +34,9 @@ export function useJdtTalkingVideo({
   const active = useRef(null)
   const deletion = useRef(null)
   const currentGrant = useRef(null)
+  const selectedGrant = useRef(undefined)
+  const activation = useRef(null)
+  const onExpired = useRef(onMediaExpired)
   const owner = user?.id || user?.email
   const cacheScope = signedIn && owner ? JSON.stringify([user?.tenantId ?? user?.tenant_id ?? '', owner]) : ''
   // A re-enabled permission must not revive callbacks captured by a previous turn.
@@ -67,18 +71,46 @@ export function useJdtTalkingVideo({
     clearTalkingVideo()
   }, [clearTalkingVideo])
 
+  useLayoutEffect(() => { onExpired.current = onMediaExpired }, [onMediaExpired])
+
   useLayoutEffect(() => {
-    currentGrant.current = grant
+    // A change of account or portrait while enabled is not a new opt-in.
+    if (!enabled) selectedGrant.current = undefined
+    else if (selectedGrant.current === undefined) selectedGrant.current = grant
+    const allowed = grant && grant === selectedGrant.current && !deletion.current
+    currentGrant.current = allowed ? grant : null
     talkingVideoServiceRef.current = 'unknown'
-    if (grant && !deletion.current) setTalkingVideoDeleteState('')
     setTalkingVideo(null)
+    const controller = new AbortController()
+    if (allowed) {
+      setTalkingVideoDeleteState('')
+      // Issue this page's revision at selection time. Do not renew it when a
+      // different page has deleted the data before this page's first turn.
+      const timeout = setTimeout(() => controller.abort(), 15000)
+      const ready = prepareTalkingVideoGrant({
+        mediaGrant: grant,
+        headers: bearerHeaders(getToken(), { 'X-Linger-Video-Consent': TALKING_VIDEO_CONSENT }),
+        signal: controller.signal,
+      }).then((result) => {
+        clearTimeout(timeout)
+        if (currentGrant.current !== grant || activation.current?.controller !== controller) return false
+        if (result.ok && !controller.signal.aborted) return true
+        talkingVideoServiceRef.current = 'off'
+        setTalkingVideoDeleteState(result.reason === 'EXPIRED' ? 'EXPIRED' : 'GRANT_FAILED')
+        onExpired.current?.()
+        return false
+      })
+      activation.current = { controller, ready }
+    }
     return () => {
       currentGrant.current = null
+      activation.current = null
+      controller.abort()
       releaseActive()
       portraitAssetRef.current = null
       talkingVideoCacheRef.current.revokeBlobs()
     }
-  }, [grant, releaseActive])
+  }, [enabled, grant, releaseActive])
 
   useLayoutEffect(() => {
     setTalkingVideoDeleteState('')
@@ -119,6 +151,7 @@ export function useJdtTalkingVideo({
       controller.signal.addEventListener('abort', () => resolve(), { once: true })
     })
     const prepared = (async () => {
+      if (!await activation.current?.ready || !live()) return cancel()
       if (!portraitAssetRef.current || portraitAssetRef.current.url !== portraitUrl) {
         const loaded = await loadPortraitAsset(portraitUrl, { signal: controller.signal })
         if (!live() || !loaded) return cancel()
@@ -173,6 +206,7 @@ export function useJdtTalkingVideo({
     const controller = new AbortController()
     deletion.current = controller
     currentGrant.current = null
+    activation.current?.controller.abort()
     clearTalkingVideo()
     setTalkingVideoDeleteState('DELETING')
     talkingVideoCacheRef.current?.clear()

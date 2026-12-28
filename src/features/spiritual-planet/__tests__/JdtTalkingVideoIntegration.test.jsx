@@ -219,6 +219,89 @@ describe('JdtChat talking-video end-to-end integration', () => {
     expect(talkingVideoPosts).toBe(1)
   })
 
+  it('binds both pages at opt-in so a deletion also invalidates a page with no earlier reads', async () => {
+    const original = 'a'.repeat(32)
+    let current = original
+    const attempted = []
+    const fetchImpl = vi.fn(async (url, init) => {
+      if (init.method === 'DELETE') {
+        current = 'b'.repeat(32)
+        return Response.json({ ok: true, deleted: true })
+      }
+      if (url.endsWith('/avatars/me')) return Response.json({ revision: current })
+      if (url.endsWith('.webp')) return new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': 'image/webp' } })
+      const revision = init.headers['X-Linger-Media-Revision']
+      attempted.push(revision)
+      return new Response('', { status: revision === current ? 429 : 409 })
+    })
+    vi.stubGlobal('fetch', fetchImpl)
+    vi.stubGlobal('confirm', () => true)
+    const options = { signedIn: true, enabled: true, user: { id: 'alice' } }
+    const page = renderHook(() => useJdtTalkingVideo(options))
+    const other = renderHook((props) => useJdtTalkingVideo(props), { initialProps: options })
+    await act(async () => {})
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    for (const [url, init] of fetchImpl.mock.calls) {
+      expect(url).toBe('/api/v1/digital-human/talking-video/avatars/me')
+      expect(init).toMatchObject({
+        method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+        headers: { 'X-Linger-Video-Consent': 'audio-portrait-v1' },
+      })
+      expect(init.body).toBeUndefined()
+    }
+    await act(async () => { await page.result.current.deleteTalkingVideoData() })
+    expect(page.result.current.talkingVideoDeleteState).toBe('DELETED')
+    const speak = () => other.result.current.launchTurnTalkingVideo({ audioBlob: new Blob(['first']) })
+    await act(async () => { await speak() })
+    expect(other.result.current.talkingVideoDeleteState).toBe('EXPIRED')
+    expect(attempted).toEqual([original])
+    await act(async () => { await speak() })
+    expect(attempted).toEqual([original])
+    other.rerender({ ...options, enabled: false })
+    other.rerender(options)
+    await act(async () => { await speak() })
+    expect(attempted).toEqual([original, current])
+    expect(fetchImpl.mock.calls.filter(([url, init]) => url.endsWith('/avatars/me') && init.method === 'POST')).toHaveLength(3)
+  })
+
+  it.each(['unavailable', 'malformed', 'timeout', 'cancel'])(
+    'does not upload or renew a grant when activation ends with %s', async (outcome) => {
+      vi.useFakeTimers()
+      try {
+        let settle
+        const fetchImpl = vi.fn(() => new Promise((resolve) => { settle = resolve }))
+        const onMediaExpired = vi.fn()
+        vi.stubGlobal('fetch', fetchImpl)
+        const options = { signedIn: true, enabled: true, user: { id: 'alice' }, onMediaExpired }
+        const hook = renderHook((props) => useJdtTalkingVideo(props), { initialProps: options })
+        await act(async () => {})
+        expect(fetchImpl).toHaveBeenCalledTimes(1)
+        const [url, init] = fetchImpl.mock.calls[0]
+        expect(url).toMatch(/\/avatars\/me$/)
+        expect(init.body).toBeUndefined()
+        const launch = hook.result.current.launchTurnTalkingVideo
+        let waiting
+        act(() => { waiting = launch({ audioBlob: new Blob(['hello']) }) })
+        if (outcome === 'cancel') hook.rerender({ ...options, enabled: false })
+        if (outcome === 'timeout') await act(async () => { await vi.advanceTimersByTimeAsync(30000) })
+        if (outcome === 'cancel' || outcome === 'timeout') {
+          expect(init.signal.aborted).toBe(true)
+          await act(async () => { settle(Response.json({ revision: 'a'.repeat(32) })) })
+        } else {
+          await act(async () => { settle(outcome === 'unavailable' ? new Response('', { status: 503 }) : Response.json({})) })
+        }
+        await act(async () => { await waiting })
+        expect(onMediaExpired).toHaveBeenCalledTimes(outcome === 'cancel' ? 0 : 1)
+        expect(hook.result.current.talkingVideoDeleteState).toBe(outcome === 'cancel' ? '' : 'GRANT_FAILED')
+        await act(async () => { await launch({ audioBlob: new Blob(['again']) }) })
+        expect(fetchImpl).toHaveBeenCalledTimes(1)
+        expect(hook.result.current.preparingTalkingVideo).toBe(false)
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
   it('keeps each grant until expiry, stops retries, and opens a new generation only on fresh consent', async () => {
     const revisions = []
     let opened = 0
@@ -380,6 +463,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     try {
       let portraitSignal
       const fetchImpl = vi.fn((_url, { signal }) => {
+        if (_url.endsWith('/avatars/me')) return Promise.resolve(Response.json({ revision: 'a'.repeat(32) }))
         portraitSignal = signal
         return new Promise(() => {})
       })
@@ -397,7 +481,8 @@ describe('JdtChat talking-video end-to-end integration', () => {
       expect(hook.result.current.preparingTalkingVideo).toBe(false)
       expect(hook.result.current.talkingVideo).toBeNull()
       expect(portraitSignal.aborted).toBe(true)
-      expect(fetchImpl).toHaveBeenCalledTimes(1)
+      expect(fetchImpl).toHaveBeenCalledTimes(2)
+      expect(fetchImpl.mock.calls[1][0]).toMatch(/\.webp$/)
     } finally {
       vi.useRealTimers()
     }
@@ -446,6 +531,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     })
     expect(posts).toBe(0)
 
+    expect(fetchMock).not.toHaveBeenCalled()
     // Signed-in hook circuit-breaks on 503 UNAVAILABLE so subsequent turns stop spamming failed requests
     const activeHook = renderHook(() => useJdtTalkingVideo({ signedIn: true, enabled: true, user: { id: 'u1' }, lang: 'zh', lipEnabled: false }))
     act(() => {

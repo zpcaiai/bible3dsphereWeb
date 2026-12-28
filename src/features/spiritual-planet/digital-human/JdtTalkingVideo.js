@@ -400,6 +400,31 @@ async function openMediaRevision(grant, endpoint, headers, signal, fetchImpl) {
   return result
 }
 
+/** Bind consent before a turn can read a cached clip or upload any media. */
+export async function prepareTalkingVideoGrant({ mediaGrant, headers, signal }) {
+  if (!mediaGrant || typeof mediaGrant !== 'object' || !signal ||
+      headers?.['X-Linger-Video-Consent'] !== TALKING_VIDEO_CONSENT) {
+    return { ok: false, reason: 'INVALID' }
+  }
+  if (signal.aborted) return { ok: false, reason: 'ABORTED' }
+  let release
+  const cancelled = new Promise((resolve) => {
+    release = () => resolve({ ok: false, reason: 'ABORTED' })
+    signal.addEventListener('abort', release, { once: true })
+  })
+  try {
+    const result = await Promise.race([
+      openMediaRevision(mediaGrant, DEFAULT_TALKING_VIDEO_ENDPOINT, headers, signal, globalThis.fetch),
+      cancelled,
+    ])
+    return result.ok ? { ok: true } : result
+  } catch {
+    return { ok: false, reason: signal.aborted ? 'ABORTED' : 'UNAVAILABLE' }
+  } finally {
+    signal.removeEventListener('abort', release)
+  }
+}
+
 /**
  * Request a turn-based talking video from the backend endpoint.
  * Fails closed to { ok: false, reason } so callers always fall back cleanly to the portrait or 3D preview.
