@@ -8,7 +8,7 @@ Architecture for a private, signed-in portrait and speech clip:
   playback and deletion. Local animation stays available while the GPU is off.
 
 Deploy:
-    pip install modal
+    python3.11 -m pip install modal==1.7.1
     modal token new
     # Configure TALKING_VIDEO_API_KEY and OWNER_HASH_SALT in linger-ditto-secret first.
     modal deploy scripts/talking_video/modal_ditto_app.py
@@ -45,6 +45,7 @@ DAILY_QUOTA_PER_OWNER = max(1, int(os.environ.get("DITTO_DAILY_QUOTA", "60")))
 
 LOCAL_CACHE_HELPER = Path(__file__).resolve().parent / "ditto_cache.py"
 LOCAL_INFERENCE_HELPER = Path(__file__).resolve().parent / "ditto_inference.py"
+LOCAL_ASSETS_HELPER = Path(__file__).resolve().parent / "ditto_assets.py"
 DITTO_REVISION = "c3e47eee2e626500017a0556b470d6d4182f85e8"
 
 app = modal.App("linger-ditto-talking-video")
@@ -53,26 +54,29 @@ avatar_volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
 
 def _download_ditto_checkpoints() -> None:
     """Bake Ditto config + TensorRT Ampere+ weights into the container image."""
+    import sys
+
     from huggingface_hub import snapshot_download
+
+    sys.path.insert(0, "/app")
+    from ditto_assets import CHECKPOINTS, MODEL_REVISION, verify_checkpoints
 
     snapshot_download(
         repo_id="digital-avatar/ditto-talkinghead",
-        revision="e4a2f60328ee7c32af585ac4b3cce299e4c8e254",
+        revision=MODEL_REVISION,
         local_dir=DITTO_CHECKPOINT_DIR,
-        allow_patterns=[
-            "ditto_cfg/v0.4_hubert_cfg_trt.pkl",
-            "ditto_trt_Ampere_Plus/*",
-            "ditto_trt_Ampere_Plus/**/*",
-        ],
+        allow_patterns=list(CHECKPOINTS),
     )
+    verify_checkpoints(Path(DITTO_CHECKPOINT_DIR))
 
 
 ditto_image = (
     modal.Image.from_registry(
-        "nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04",
-        add_python="3.10",
+        "nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04@sha256:f4d8e1264366940438f0353da6f289c7bef069d993d111f8106086ccd18c4a30",
+        add_python="3.11",
     )
     .apt_install(
+        "build-essential",
         "ffmpeg",
         "git",
         "libgl1",
@@ -80,19 +84,25 @@ ditto_image = (
         "libsndfile1",
     )
     .pip_install(
-        "torch==2.5.1",
-        "torchvision==0.20.1",
-        "torchaudio==2.5.1",
-        "tensorrt==8.6.1",
-        "cuda-python",
-        "librosa",
-        "tqdm",
-        "filetype",
-        "imageio",
-        "imageio-ffmpeg",
-        "opencv-python-headless",
-        "scikit-image",
-        "cython",
+        "torch==2.5.1+cu121",
+        "torchvision==0.20.1+cu121",
+        "torchaudio==2.5.1+cu121",
+        extra_index_url="https://download.pytorch.org/whl/cu121",
+    )
+    .pip_install(
+        "tensorrt==8.6.1", "tensorrt-bindings==8.6.1", "tensorrt-libs==8.6.1",
+        extra_index_url="https://pypi.nvidia.com",
+    )
+    .pip_install(
+        "cuda-python==12.6.2.post1",
+        "librosa==0.10.2.post1",
+        "tqdm==4.67.1",
+        "filetype==1.2.0",
+        "imageio==2.36.1",
+        "imageio-ffmpeg==0.5.1",
+        "opencv-python-headless==4.10.0.84",
+        "scikit-image==0.25.0",
+        "cython==3.0.11",
         "colored",
         "polygraphy",
         "numpy==2.0.1",
@@ -103,9 +113,18 @@ ditto_image = (
     .run_commands(
         f"git init {DITTO_REPO_DIR} && cd {DITTO_REPO_DIR} && "
         f"git fetch --depth 1 https://github.com/antgroup/ditto-talkinghead.git {DITTO_REVISION} && "
-        f"git checkout --detach {DITTO_REVISION}"
+        f"git checkout --detach {DITTO_REVISION} && "
+        'python -c "from core.utils.blend import blend_images_cy; from cuda import cuda, cudart, nvrtc"'
     )
+    .add_local_file(str(LOCAL_ASSETS_HELPER), remote_path="/app/ditto_assets.py", copy=True)
     .run_function(_download_ditto_checkpoints)
+    # Deployment-time settings are not implicitly present in new containers.
+    .env({
+        "DITTO_DAILY_QUOTA": str(DAILY_QUOTA_PER_OWNER),
+        "DITTO_CLIP_TTL_SEC": str(CLIP_TTL_SEC),
+        "DITTO_MAX_CONTAINERS": str(MAX_CONTAINERS),
+        "DITTO_SCALEDOWN_WINDOW": str(SCALEDOWN_WINDOW_SEC),
+    })
     .add_local_file(str(LOCAL_CACHE_HELPER), remote_path="/app/ditto_cache.py")
     .add_local_file(str(LOCAL_INFERENCE_HELPER), remote_path="/app/ditto_inference.py")
 )
@@ -222,6 +241,9 @@ class DittoService:
         if "/app" not in sys.path:
             sys.path.insert(0, "/app")
 
+        from ditto_assets import verify_checkpoints
+
+        verify_checkpoints(Path(DITTO_CHECKPOINT_DIR))
         from stream_pipeline_offline import StreamSDK
 
         self.sdk = StreamSDK(DITTO_CFG_PKL, DITTO_DATA_ROOT)
