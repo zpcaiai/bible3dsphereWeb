@@ -18,12 +18,13 @@ import './jdt.css'
 
 const JdtAvatarStage = lazy(() => import('./JdtAvatarStage'))
 const ExpressiveAvatarStage = lazy(() => import('./ExpressiveAvatarStage'))
-const JdtTalkingVideoPlayer = lazy(() => import('./JdtTalkingVideoPlayer').catch((error) => ({
-  default: function MissingVideoPlayer({ onError }) {
-    useEffect(() => { onError?.(error) }, [onError])
-    return null
-  },
-})))
+// React caches a failed import for this page. Stop uploads for all current and
+// future conversations until reload, even if the initiating turn was skipped.
+const playerLoadFailure = new AbortController()
+const JdtTalkingVideoPlayer = lazy(() => import('./JdtTalkingVideoPlayer').catch(() => {
+  playerLoadFailure.abort()
+  return { default: function UnavailablePlayer({ fallback }) { return fallback } }
+}))
 const JdtRealtimeInput = lazy(() => import('./JdtRealtimeInput'))
 const PORTRAIT_LOOP_URL = '/assets/digital-human/xiaodi/linger-preview-loop.webp'
 const DRAFT_LIMIT = 4000
@@ -403,8 +404,9 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const signedIn = Boolean(user?.id || user?.email)
   const [videoConfig, setVideoConfig] = useState('UNKNOWN')
   const [videoConsent, setVideoConsent] = useState(false)
+  const [playerFailed, setPlayerFailed] = useState(playerLoadFailure.signal.aborted)
   const turnOffVideo = useCallback(() => setVideoConsent(false), [])
-  const videoEnabled = signedIn && consent && videoConsent && videoConfig === 'CONFIGURED' && !lipEnabled
+  const videoEnabled = signedIn && consent && videoConsent && videoConfig === 'CONFIGURED' && !lipEnabled && !playerFailed
   const {
     talkingVideo,
     preparingTalkingVideo,
@@ -417,6 +419,22 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     signedIn, user, lang, lipEnabled, enabled: videoEnabled,
     onDeleteConfirmed: turnOffVideo, onMediaExpired: turnOffVideo,
   })
+
+  useEffect(() => {
+    if (!signedIn || playerFailed) return undefined
+    const { signal } = playerLoadFailure
+    const stopVideo = () => {
+      setPlayerFailed(true)
+      turnOffVideo()
+      invalidateTalkingVideo()
+    }
+    if (signal.aborted) {
+      stopVideo()
+      return undefined
+    }
+    signal.addEventListener('abort', stopVideo, { once: true })
+    return () => signal.removeEventListener('abort', stopVideo)
+  }, [signedIn, playerFailed, turnOffVideo, invalidateTalkingVideo])
 
   useEffect(() => {
     if (!signedIn || !features || videoConfig !== 'UNKNOWN') return undefined
@@ -1439,7 +1457,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
             {!lipRuntime?.configured && <p>{lang === 'en' ? 'Avatar playback awaits provider configuration and reviewed assets. Ordinary voice remains available.' : '口型服务或审核资产尚未配置，仍可使用普通语音。'}</p>}
             {videoConfig === 'CONFIGURED' ? <>
               <label><input type="checkbox" checked={videoEnabled}
-                disabled={!consent || lipEnabled || talkingVideoDeleteState === 'DELETING'}
+                disabled={!consent || lipEnabled || playerFailed || talkingVideoDeleteState === 'DELETING'}
                 onChange={(e) => setVideoConsent(e.target.checked)} />
                 {lang === 'en'
                   ? 'For this chat, send Ling’er’s portrait and read-aloud audio to a third party to create lip-sync video.'
@@ -1448,6 +1466,9 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
               <p>{lang === 'en'
                 ? 'The service saves the portrait and temporarily stores clips. Turn this off to stop new uploads. Delete stored data below.'
                 : '视频服务会保存头像、暂存视频。取消勾选可停止后续上传，已存数据可在下方删除。'}</p>
+              {playerFailed && <p role="status">{lang === 'en'
+                ? 'The video player failed to load. Uploads have stopped. Reload the page to try again.'
+                : '口型播放器加载失败，已停止视频上传。刷新页面后可重试。'}</p>}
             </> : videoConfig === 'UNKNOWN' ? (
               <p role="status">{lang === 'en' ? 'Checking video settings…' : '正在检查口型视频配置…'}</p>
             ) : <>
@@ -1572,6 +1593,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
               {talkingVideo?.url && videoEnabled ? (
                 <Suspense fallback={animatedPortrait}>
                   <JdtTalkingVideoPlayer
+                    fallback={animatedPortrait}
                     videoUrl={talkingVideo.url}
                     posterUrl={JDT_PORTRAIT_URL}
                     mediaElement={talkingVideo.mediaElement || null}
