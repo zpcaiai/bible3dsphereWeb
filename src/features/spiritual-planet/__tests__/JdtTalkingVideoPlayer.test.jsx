@@ -1,4 +1,4 @@
-import { render, cleanup } from '@testing-library/react'
+import { render, cleanup, fireEvent } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import JdtTalkingVideoPlayer from '../digital-human/JdtTalkingVideoPlayer'
 
@@ -27,6 +27,57 @@ function makeFakeAudio({ currentTime = 0, paused = false, ended = false } = {}) 
 }
 
 describe('JdtTalkingVideoPlayer', () => {
+  it('signals once per visible first frame, ignores metadata and retired sources', () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const audio = makeFakeAudio({ paused: true })
+    const onFirstFrame = vi.fn()
+    const player = (src) => <JdtTalkingVideoPlayer
+      videoUrl={src} mediaElement={audio} muted onFirstFrame={onFirstFrame}
+    />
+    const { container, rerender, unmount } = render(player('blob:first'))
+    const old = container.querySelector('video')
+    let state = 1
+    Object.defineProperty(old, 'readyState', { get: () => state })
+    fireEvent.loadedMetadata(old)
+    fireEvent.loadedData(old)
+    expect(onFirstFrame).not.toHaveBeenCalled()
+    state = 2
+    fireEvent.loadedData(old)
+    expect(onFirstFrame).not.toHaveBeenCalled()
+    Object.defineProperty(old, 'videoWidth', { value: 64 })
+    Object.defineProperty(old, 'videoHeight', { value: 64 })
+    fireEvent.loadedData(old)
+    fireEvent.canPlay(old)
+    expect(onFirstFrame).toHaveBeenCalledTimes(1)
+    rerender(player('blob:second'))
+    const next = container.querySelector('video')
+    expect(old).not.toBe(next)
+    fireEvent.loadedData(old)
+    expect(onFirstFrame).toHaveBeenCalledTimes(1)
+    Object.defineProperty(next, 'readyState', { value: 3 })
+    Object.defineProperty(next, 'videoWidth', { value: 64 })
+    Object.defineProperty(next, 'videoHeight', { value: 64 })
+    fireEvent.canPlay(next)
+    expect(onFirstFrame).toHaveBeenCalledTimes(2)
+    unmount()
+    fireEvent.loadedData(next)
+    expect(onFirstFrame).toHaveBeenCalledTimes(2)
+  })
+
+  it('observes a frame decoded before subscribing without releasing an already ended turn', () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    vi.spyOn(HTMLMediaElement.prototype, 'readyState', 'get').mockReturnValue(4)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(64)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(64)
+    const onFirstFrame = vi.fn()
+    const audio = makeFakeAudio({ paused: true })
+    const { rerender } = render(<JdtTalkingVideoPlayer videoUrl="blob:loaded" mediaElement={audio} muted onFirstFrame={onFirstFrame} />)
+    expect(onFirstFrame).toHaveBeenCalledTimes(1)
+    audio.ended = true
+    rerender(<JdtTalkingVideoPlayer videoUrl="blob:ended" mediaElement={audio} muted onFirstFrame={onFirstFrame} />)
+    expect(onFirstFrame).toHaveBeenCalledTimes(1)
+  })
+
   it('aligns video.currentTime to a late-arriving audio clock and mirrors pause/play/ended', () => {
     const audio = makeFakeAudio({ currentTime: 2.8, paused: false, ended: false })
     const onEnded = vi.fn()

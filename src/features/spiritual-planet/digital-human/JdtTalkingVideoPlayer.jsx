@@ -15,10 +15,12 @@ export default function JdtTalkingVideoPlayer({
   status = 'READY',
   lang = 'zh',
   muted = false,
+  onFirstFrame,
   onEnded,
   onError,
 }) {
   const videoRef = useRef(null)
+  const announced = useRef(null)
   const english = lang === 'en'
 
   useEffect(() => {
@@ -73,6 +75,12 @@ export default function JdtTalkingVideoPlayer({
       if (!cancelled) onEnded?.()
     }
     const onLoadedMetadata = () => startPlayback()
+    const announceFrame = () => {
+      if (cancelled || !onFirstFrame || mediaElement?.ended || announced.current === node ||
+          node.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !node.videoWidth || !node.videoHeight) return
+      announced.current = node
+      onFirstFrame()
+    }
 
     if (mediaElement?.ended) {
       onEnded?.()
@@ -80,6 +88,8 @@ export default function JdtTalkingVideoPlayer({
     }
 
     node.addEventListener?.('loadedmetadata', onLoadedMetadata)
+    node.addEventListener('loadeddata', announceFrame)
+    node.addEventListener('canplay', announceFrame)
     if (mediaElement) {
       mediaElement.addEventListener?.('play', onAudioPlay)
       mediaElement.addEventListener?.('pause', onAudioPause)
@@ -91,10 +101,14 @@ export default function JdtTalkingVideoPlayer({
       try { node.currentTime = 0 } catch { /* ignore */ }
     }
     startPlayback()
+    // Blob URLs may have decoded a frame before this effect subscribed.
+    announceFrame()
 
     return () => {
       cancelled = true
       node.removeEventListener?.('loadedmetadata', onLoadedMetadata)
+      node.removeEventListener('loadeddata', announceFrame)
+      node.removeEventListener('canplay', announceFrame)
       if (mediaElement) {
         mediaElement.removeEventListener?.('play', onAudioPlay)
         mediaElement.removeEventListener?.('pause', onAudioPause)
@@ -107,7 +121,7 @@ export default function JdtTalkingVideoPlayer({
         /* ignore */
       }
     }
-  }, [videoUrl, mediaElement, onEnded, onError])
+  }, [videoUrl, mediaElement, onFirstFrame, onEnded, onError])
 
   if (!videoUrl && status !== 'GENERATING') return null
 
@@ -119,6 +133,7 @@ export default function JdtTalkingVideoPlayer({
           style={{ aspectRatio: '1', width: '100%', maxWidth: 320, marginInline: 'auto', overflow: 'hidden', borderRadius: 16 }}
         >
           <video
+            key={videoUrl}
             ref={videoRef}
             src={videoUrl}
             poster={posterUrl}
