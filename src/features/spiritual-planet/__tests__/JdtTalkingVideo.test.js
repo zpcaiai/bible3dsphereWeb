@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { webcrypto } from 'node:crypto'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_TALKING_VIDEO_STORAGE_KEY,
   MAX_TALKING_VIDEO_TIMEOUT_MS,
@@ -15,6 +16,7 @@ import {
 } from '../digital-human/JdtTalkingVideo'
 
 describe('JdtTalkingVideo', () => {
+  afterEach(() => vi.unstubAllGlobals())
   it('validates allowed and disallowed video URLs strictly', () => {
     expect(isValidVideoUrl('/api/v1/digital-human/talking-video/abc.mp4')).toBe(true)
     expect(isValidVideoUrl('https://cdn.example.com/linger/clip.mp4')).toBe(true)
@@ -22,6 +24,7 @@ describe('JdtTalkingVideo', () => {
 
     expect(isValidVideoUrl('http://insecure.example.com/clip.mp4')).toBe(false)
     expect(isValidVideoUrl('//cdn.example.com/clip.mp4')).toBe(false)
+    expect(isValidVideoUrl('/\\cdn.example.com/clip.mp4')).toBe(false)
     expect(isValidVideoUrl('javascript:alert(1)')).toBe(false)
     expect(isValidVideoUrl('data:video/mp4;base64,AAAA')).toBe(false)
     expect(isValidVideoUrl('https://user:pass@cdn.example.com/clip.mp4')).toBe(false)
@@ -99,6 +102,7 @@ describe('JdtTalkingVideo', () => {
     expect(body.get('portraitSha256')).toBe(sha)
     expect(body.get('portrait')).toBeTruthy()
     expect(body.get('audio')).toBeTruthy()
+    expect([...body.keys()].sort()).toEqual(['audio', 'lang', 'portrait', 'portraitSha256'])
     expect(capturedInit.headers).toEqual({ Authorization: 'Bearer session-token' })
     expect(capturedInit.credentials).toBe('same-origin')
 
@@ -145,7 +149,7 @@ describe('JdtTalkingVideo', () => {
     let captured = null
     const fetchImpl = vi.fn(async (url, init) => {
       captured = { url, init }
-      return { ok: true, status: 200 }
+      return { ok: true, status: 200, json: async () => ({ ok: true, deleted: true }) }
     })
     const ok = await deleteMyTalkingVideoData({
       endpoint: '/api/v1/digital-human/talking-video/',
@@ -263,6 +267,117 @@ describe('JdtTalkingVideo', () => {
     expect(clock.ended).toBe(true)
     expect(clock.paused).toBe(true)
     expect(events).toEqual(['play', 'pause', 'ended'])
+  })
+
+  it('requires a deletion receipt and distinguishes no prior media from failed requests', async () => {
+    for (const value of [{}, { ok: false, deleted: true }, { ok: true, deleted: 1 }, null]) {
+      const result = await deleteMyTalkingVideoData({ fetchImpl: async () => ({ ok: true, json: async () => value }) })
+      expect(result.ok).toBe(false)
+    }
+    const empty = await deleteMyTalkingVideoData({
+      fetchImpl: async () => new Response(JSON.stringify({ ok: true, deleted: false })),
+    })
+    expect(empty).toEqual({ ok: true, empty: true })
+    const html = await deleteMyTalkingVideoData({ fetchImpl: async () => new Response('<html>') })
+    expect(html.ok).toBe(false)
+  })
+
+  it('only reuses a video for identical audio bytes in one owner and portrait scope', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
+      videoUrl: '/api/v1/digital-human/talking-video/clips?clip=0123456789abcdef0123456789abcdef.mp4',
+      durationSec: 2,
+    })))
+    const cache = createTalkingVideoCache()
+    const turn = (bytes, cacheScope = 'tenant-a.user-7', portraitSha256 = 'd'.repeat(64)) => requestTalkingVideo({
+      text: '相同的回答', voiceId: 'zh-CN', audioBlob: new Blob([new Uint8Array(bytes)]),
+      cache, cacheScope, portraitSha256, fetchImpl,
+    })
+    const one = await turn([0, 1, 2])
+    expect(one.ok).toBe(true)
+    expect(one.cacheKey).not.toContain('tenant-a.user-7')
+    expect(one.cacheKey).not.toContain('相同的回答')
+    expect((await turn([0, 1, 2])).cacheHit).toBe(true)
+    expect((await turn([0, 2, 1])).cacheHit).toBe(false)
+    expect((await turn([0, 1, 2], 'tenant-b.user-7')).cacheHit).toBe(false)
+    expect((await turn([0, 1, 2], undefined, 'c'.repeat(64))).cacheHit).toBe(false)
+    expect(fetchImpl).toHaveBeenCalledTimes(4)
+    vi.stubGlobal('crypto', {})
+    expect((await turn([0, 1, 2])).cacheHit).toBe(false)
+    expect((await turn([0, 1, 2])).cacheHit).toBe(false)
+    expect(fetchImpl).toHaveBeenCalledTimes(6)
+  })
+
+  it('does not repopulate the cache if a response finishes after cancellation', async () => {
+    const abort = new AbortController()
+    const cache = createTalkingVideoCache()
+    const save = vi.spyOn(cache, 'set')
+    const result = await requestTalkingVideo({
+      cache, text: '稍后', signal: abort.signal,
+      fetchImpl: async () => ({
+        ok: true, status: 200,
+        json: async () => {
+          abort.abort()
+          return { videoUrl: '/video.mp4', durationSec: 1 }
+        },
+      }),
+    })
+    expect(result).toEqual({ ok: false, reason: 'ABORTED' })
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('does not transfer private audio or session headers to other endpoints or accept a text substitute', async () => {
+    const fetchImpl = vi.fn()
+    const headers = { Authorization: 'Bearer t', 'X-Linger-Video-Consent': 'audio-portrait-v1' }
+    const endpoint = 'https://foreign.example.org/send'
+    expect((await requestTalkingVideo({ audioBlob: new Blob(['private']), endpoint, headers, fetchImpl })).ok).toBe(false)
+    expect((await requestTalkingVideo({ text: '秘密', headers, fetchImpl })).ok).toBe(false)
+    expect((await deleteMyTalkingVideoData({ endpoint, headers, fetchImpl })).ok).toBe(false)
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('rejects a non-video or mismatched clip and never caches it for a signed-in bearer', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const headers = { Authorization: 'Bearer t', 'X-Linger-Video-Consent': 'audio-portrait-v1' }
+    const cache = createTalkingVideoCache()
+    for (const type of ['video/mp4', 'text/html']) {
+      const fetchImpl = vi.fn(async (_url, init) => init.method === 'POST'
+        ? new Response(JSON.stringify({
+          videoUrl: '/api/v1/digital-human/talking-video/clips?clip=0123456789abcdef0123456789abcdef.mp4',
+          durationSec: null, sha256: 'a'.repeat(64),
+        }))
+        : new Response(new Uint8Array([0, 1, 2]), { headers: { 'Content-Type': type } }))
+      expect((await requestTalkingVideo({ audioBlob: new Blob(['audio']), headers, cache, fetchImpl })).reason).toBe('INVALID')
+      expect(fetchImpl).toHaveBeenCalledTimes(2)
+      expect(cache.size).toBe(0)
+    }
+  })
+
+  it('loads a private clip with the bearer only through its same-origin proxy and rechecks cached reads', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const createObjectURL = vi.fn(() => 'blob:https://holiness.uk/clip')
+    vi.stubGlobal('URL', class extends URL { static createObjectURL = createObjectURL })
+    const path = '/api/v1/digital-human/talking-video/clips?clip=0123456789abcdef0123456789abcdef.mp4'
+    const headers = { Authorization: 'Bearer session', 'X-Linger-Video-Consent': 'audio-portrait-v1' }
+    const fetchImpl = vi.fn(async (url, init) => {
+      if (init.method === 'POST') return new Response(JSON.stringify({ videoUrl: path, durationSec: 1 }))
+      return new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'video/mp4' } })
+    })
+    const args = { audioBlob: new Blob(['voice']), cacheScope: 'alice', headers, fetchImpl, cache: createTalkingVideoCache() }
+    const result = await requestTalkingVideo(args)
+    expect(result).toMatchObject({ ok: true, videoUrl: 'blob:https://holiness.uk/clip', revoke: true })
+    expect(fetchImpl).toHaveBeenLastCalledWith(path, expect.objectContaining({
+      method: 'GET', headers: { Authorization: 'Bearer session' }, redirect: 'error', cache: 'no-store',
+    }))
+    expect(args.cache.get(result.cacheKey).videoUrl).toBe(path)
+    fetchImpl.mockResolvedValueOnce(new Response('', { status: 401 }))
+    expect((await requestTalkingVideo(args)).reason).toBe('SIGN_IN_REQUIRED')
+    expect(args.cache.get(result.cacheKey)).toBeNull()
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+    fetchImpl.mockResolvedValueOnce(new Response(JSON.stringify({ videoUrl: 'https://cdn.example.org/clip.mp4' })))
+    expect((await requestTalkingVideo(args)).ok).toBe(false)
+    expect(fetchImpl).toHaveBeenCalledTimes(4)
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
   })
 
   it('fetches, caches, and serves cached talking-video responses', async () => {
