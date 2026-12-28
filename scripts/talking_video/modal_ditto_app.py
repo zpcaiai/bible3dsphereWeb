@@ -1,30 +1,22 @@
 """Modal Serverless L4 worker running Ant Group's Ditto talking-head model.
 
-Architecture (~500 registered users, each with a private Ling'er static portrait):
+Architecture for a private, signed-in portrait and speech clip:
 - One-time per-user avatar registration (`source_info`) baked into a persistent
   Modal Volume under an opaque `(owner_key, portrait_sha256)` path using safe
   JSON + NPZ storage (no pickle deserialization).
-- Aggressive cost control: NVIDIA L4 + `scaledown_window=8s` (override via
-  `DITTO_SCALEDOWN_WINDOW`), memory/GPU snapshot, max container cap, and
-  per-owner daily turn quota so sporadic traffic stays near Modal's $30/mo credit.
-- CSP-safe output: uploads to R2/CDN (`cdn.holiness.uk`) if R2 env vars exist,
-  otherwise writes a TTL-bounded clip to Modal Volume and returns a same-origin
-  proxy path `/api/v1/digital-human/talking-video/clips/<clip_id>.mp4`.
+- One writer per volume. The same authenticated owner is required for render,
+  playback and deletion. Local animation stays available while the GPU is off.
 
 Deploy:
-    pip install modal
+    python3.11 -m pip install modal==1.7.1
     modal token new
-    modal secret create linger-ditto-secret TALKING_VIDEO_API_KEY="<strong-random-token>"
+    # Configure TALKING_VIDEO_API_KEY and OWNER_HASH_SALT in linger-ditto-secret first.
     modal deploy scripts/talking_video/modal_ditto_app.py
 """
 
-from __future__ import annotations
-
 import hashlib
 import hmac
-import ipaddress
 import os
-import socket
 import subprocess
 import tempfile
 import threading
@@ -32,11 +24,11 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import modal
 
-VOLUME_NAME = "linger-ditto-avatars"
+# The legacy owner scheme cannot identify a tenant safely. Keep its data offline.
+VOLUME_NAME = "linger-ditto-private-v2"
 VOLUME_ROOT = "/vol"
 SECRET_NAME = "linger-ditto-secret"
 DITTO_REPO_DIR = "/app/ditto"
@@ -45,11 +37,17 @@ DITTO_DATA_ROOT = f"{DITTO_CHECKPOINT_DIR}/ditto_trt_Ampere_Plus"
 DITTO_CFG_PKL = f"{DITTO_CHECKPOINT_DIR}/ditto_cfg/v0.4_hubert_cfg_trt.pkl"
 
 SCALEDOWN_WINDOW_SEC = max(2, int(os.environ.get("DITTO_SCALEDOWN_WINDOW", "8")))
-MAX_CONTAINERS = max(1, int(os.environ.get("DITTO_MAX_CONTAINERS", "4")))
+# An in-process lock cannot serialize deletes and volume writes across containers.
+MAX_CONTAINERS = int(os.environ.get("DITTO_MAX_CONTAINERS", "1"))
+if MAX_CONTAINERS != 1:
+    raise ValueError("This private volume requires DITTO_MAX_CONTAINERS=1")
 CLIP_TTL_SEC = max(300, int(os.environ.get("DITTO_CLIP_TTL_SEC", "3600")))
 DAILY_QUOTA_PER_OWNER = max(1, int(os.environ.get("DITTO_DAILY_QUOTA", "60")))
 
 LOCAL_CACHE_HELPER = Path(__file__).resolve().parent / "ditto_cache.py"
+LOCAL_INFERENCE_HELPER = Path(__file__).resolve().parent / "ditto_inference.py"
+LOCAL_ASSETS_HELPER = Path(__file__).resolve().parent / "ditto_assets.py"
+DITTO_REVISION = "c3e47eee2e626500017a0556b470d6d4182f85e8"
 
 app = modal.App("linger-ditto-talking-video")
 avatar_volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
@@ -57,25 +55,29 @@ avatar_volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
 
 def _download_ditto_checkpoints() -> None:
     """Bake Ditto config + TensorRT Ampere+ weights into the container image."""
+    import sys
+
     from huggingface_hub import snapshot_download
+
+    sys.path.insert(0, "/app")
+    from ditto_assets import CHECKPOINTS, MODEL_REVISION, verify_checkpoints
 
     snapshot_download(
         repo_id="digital-avatar/ditto-talkinghead",
+        revision=MODEL_REVISION,
         local_dir=DITTO_CHECKPOINT_DIR,
-        allow_patterns=[
-            "ditto_cfg/v0.4_hubert_cfg_trt.pkl",
-            "ditto_trt_Ampere_Plus/*",
-            "ditto_trt_Ampere_Plus/**/*",
-        ],
+        allow_patterns=list(CHECKPOINTS),
     )
+    verify_checkpoints(Path(DITTO_CHECKPOINT_DIR))
 
 
 ditto_image = (
     modal.Image.from_registry(
-        "nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04",
-        add_python="3.10",
+        "nvidia/cuda:12.1.1-cudnn8-runtime-ubuntu22.04@sha256:f4d8e1264366940438f0353da6f289c7bef069d993d111f8106086ccd18c4a30",
+        add_python="3.11",
     )
     .apt_install(
+        "build-essential",
         "ffmpeg",
         "git",
         "libgl1",
@@ -83,58 +85,50 @@ ditto_image = (
         "libsndfile1",
     )
     .pip_install(
-        "torch==2.5.1",
-        "torchvision==0.20.1",
-        "torchaudio==2.5.1",
-        "tensorrt==8.6.1",
-        "cuda-python",
-        "librosa",
-        "tqdm",
-        "filetype",
-        "imageio",
-        "imageio-ffmpeg",
-        "opencv-python-headless",
-        "scikit-image",
-        "cython",
+        "torch==2.5.1+cu121",
+        "torchvision==0.20.1+cu121",
+        "torchaudio==2.5.1+cu121",
+        extra_index_url="https://download.pytorch.org/whl/cu121",
+    )
+    .pip_install(
+        "tensorrt==8.6.1", "tensorrt-bindings==8.6.1", "tensorrt-libs==8.6.1",
+        extra_index_url="https://pypi.nvidia.com",
+    )
+    .pip_install(
+        "cuda-python==12.6.2.post1",
+        "librosa==0.10.2.post1",
+        "tqdm==4.67.1",
+        "filetype==1.2.0",
+        "imageio==2.36.1",
+        "imageio-ffmpeg==0.5.1",
+        "opencv-python-headless==4.10.0.84",
+        "scikit-image==0.25.0",
+        "cython==3.0.11",
         "colored",
         "polygraphy",
         "numpy==2.0.1",
         "huggingface_hub",
         "fastapi[standard]",
         "python-multipart",
-        "httpx",
-        "boto3",
     )
     .run_commands(
-        f"git clone --depth 1 https://github.com/antgroup/ditto-talkinghead.git {DITTO_REPO_DIR}"
+        f"git init {DITTO_REPO_DIR} && cd {DITTO_REPO_DIR} && "
+        f"git fetch --depth 1 https://github.com/antgroup/ditto-talkinghead.git {DITTO_REVISION} && "
+        f"git checkout --detach {DITTO_REVISION} && "
+        'python -c "from core.utils.blend import blend_images_cy; from cuda import cuda, cudart, nvrtc"'
     )
+    .add_local_file(str(LOCAL_ASSETS_HELPER), remote_path="/app/ditto_assets.py", copy=True)
     .run_function(_download_ditto_checkpoints)
+    # Deployment-time settings are not implicitly present in new containers.
+    .env({
+        "DITTO_DAILY_QUOTA": str(DAILY_QUOTA_PER_OWNER),
+        "DITTO_CLIP_TTL_SEC": str(CLIP_TTL_SEC),
+        "DITTO_MAX_CONTAINERS": str(MAX_CONTAINERS),
+        "DITTO_SCALEDOWN_WINDOW": str(SCALEDOWN_WINDOW_SEC),
+    })
     .add_local_file(str(LOCAL_CACHE_HELPER), remote_path="/app/ditto_cache.py")
+    .add_local_file(str(LOCAL_INFERENCE_HELPER), remote_path="/app/ditto_inference.py")
 )
-
-
-def _is_safe_public_https_url(url: str) -> bool:
-    """Reject non-HTTPS URLs and private/loopback/link-local hosts (SSRF defense)."""
-    if not isinstance(url, str):
-        return False
-    parsed = urlparse(url.strip())
-    if parsed.scheme != "https" or not parsed.hostname:
-        return False
-    if parsed.username is not None or parsed.password is not None:
-        return False
-    host = parsed.hostname.lower()
-    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
-        return False
-    try:
-        infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
-    except OSError:
-        return False
-    for info in infos:
-        addr = info[4][0]
-        ip = ipaddress.ip_address(addr)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            return False
-    return True
 
 
 MAX_OWNER_ID_CHARS = 256
@@ -152,7 +146,7 @@ def _trusted_owner(header_value: str | None) -> str | None:
 
 def _verify_bearer(auth_header: str | None) -> bool:
     expected = (os.environ.get("TALKING_VIDEO_API_KEY") or "").strip()
-    if not expected:
+    if not expected or not (os.environ.get("OWNER_HASH_SALT") or "").strip():
         return False
     if not auth_header or not auth_header.startswith("Bearer "):
         return False
@@ -221,44 +215,10 @@ def _finalize_mp4_for_web(src_mp4: Path, dst_mp4: Path) -> None:
         "yuv420p",
         "-movflags",
         "+faststart",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "96k",
-        "-shortest",
+        "-an",
         str(dst_mp4),
     ]
     subprocess.run(cmd, check=True, timeout=60)
-
-
-def _upload_to_r2_if_configured(clip_id: str, mp4_bytes: bytes) -> str | None:
-    """Optionally upload finished MP4 to Cloudflare R2 (`cdn.holiness.uk`)."""
-    bucket = (os.environ.get("R2_BUCKET") or "").strip()
-    endpoint = (os.environ.get("R2_ENDPOINT") or "").strip()
-    access_key = (os.environ.get("R2_ACCESS_KEY_ID") or "").strip()
-    secret_key = (os.environ.get("R2_SECRET_ACCESS_KEY") or "").strip()
-    public_base = (os.environ.get("R2_PUBLIC_BASE_URL") or "").strip().rstrip("/")
-    if not all([bucket, endpoint, access_key, secret_key, public_base]):
-        return None
-    if not public_base.startswith("https://"):
-        return None
-    import boto3
-
-    client = boto3.client(
-        "s3",
-        endpoint_url=endpoint,
-        aws_access_key_id=access_key,
-        aws_secret_access_key=secret_key,
-    )
-    object_key = f"talking-video/{clip_id}.mp4"
-    client.put_object(
-        Bucket=bucket,
-        Key=object_key,
-        Body=mp4_bytes,
-        ContentType="video/mp4",
-        CacheControl="private, max-age=86400",
-    )
-    return f"{public_base}/{object_key}"
 
 
 @app.cls(
@@ -282,11 +242,13 @@ class DittoService:
         if "/app" not in sys.path:
             sys.path.insert(0, "/app")
 
+        from ditto_assets import verify_checkpoints
+
+        verify_checkpoints(Path(DITTO_CHECKPOINT_DIR))
         from stream_pipeline_offline import StreamSDK
 
         self.sdk = StreamSDK(DITTO_CFG_PKL, DITTO_DATA_ROOT)
         self._lock = threading.Lock()
-        self._mem_cache: dict[str, dict[str, Any]] = {}
 
     def _get_or_bake_source_info(
         self,
@@ -298,21 +260,15 @@ class DittoService:
 
         if portrait_bytes is not None:
             digest = dc.hash_bytes_sha256(portrait_bytes)
+            if portrait_sha256 and dc.normalize_sha256(portrait_sha256) != digest:
+                raise ValueError("Portrait digest mismatch")
         else:
             digest = dc.normalize_sha256(portrait_sha256)
         if not digest:
             raise ValueError("portrait_sha256 or portrait image bytes required")
 
-        mem_key = f"{owner_key}:{digest}"
-        if mem_key in self._mem_cache:
-            return digest, self._mem_cache[mem_key], True
-
-        avatar_volume.reload()
         cached = dc.load_source_info_bundle(VOLUME_ROOT, owner_key, digest)
         if cached is not None:
-            if len(self._mem_cache) >= 32:
-                self._mem_cache.pop(next(iter(self._mem_cache)))
-            self._mem_cache[mem_key] = cached
             return digest, cached, True
 
         if portrait_bytes is None:
@@ -332,64 +288,99 @@ class DittoService:
 
         dc.save_source_info_bundle(VOLUME_ROOT, owner_key, digest, source_info)
         avatar_volume.commit()
-        if len(self._mem_cache) >= 32:
-            self._mem_cache.pop(next(iter(self._mem_cache)))
-        self._mem_cache[mem_key] = source_info
         return digest, source_info, False
-
-    def _run_with_cached_source_info(
-        self,
-        source_info: dict[str, Any],
-        wav_path: Path,
-        out_raw_mp4: Path,
-    ) -> None:
-        """Reuse Ditto's `StreamSDK.setup` & `run` while bypassing repeat face registration."""
-        original_registrar = self.sdk.avatar_registrar
-
-        def _cached_registrar(**_kwargs: Any) -> dict[str, Any]:
-            return source_info
-
-        with tempfile.TemporaryDirectory() as tmp:
-            dummy_source = Path(tmp) / "cached.png"
-            dummy_source.write_bytes(b"")
-            self.sdk.avatar_registrar = _cached_registrar
-            try:
-                self.sdk.setup(str(dummy_source), str(out_raw_mp4))
-            finally:
-                self.sdk.avatar_registrar = original_registrar
-            self.sdk.run(str(wav_path), str(out_raw_mp4))
 
     @modal.asgi_app()
     def api(self):
-        import httpx
         from fastapi import FastAPI, Header, Request
-        from fastapi.responses import FileResponse, JSONResponse
+        from fastapi.responses import JSONResponse, Response
+        from starlette.datastructures import UploadFile
 
         import ditto_cache as dc
+        from ditto_inference import render_cached_offline
 
         web = FastAPI(title="Ling'er Ditto Talking Video Worker")
 
         @web.get("/health")
-        async def health():
+        async def health(authorization: str | None = Header(default=None)):
+            if not _verify_bearer(authorization):
+                return JSONResponse(status_code=401, content={"error": "UNAUTHORIZED"})
             return {"ok": True, "provider": "ditto-modal-l4"}
 
         @web.get("/clips/{clip_filename}")
-        async def get_clip(clip_filename: str, authorization: str | None = Header(default=None)):
+        async def get_clip(
+            clip_filename: str,
+            authorization: str | None = Header(default=None),
+            x_linger_owner: str | None = Header(default=None),
+        ):
             if not _verify_bearer(authorization):
                 return JSONResponse(status_code=401, content={"error": "UNAUTHORIZED"})
+            raw_owner = _trusted_owner(x_linger_owner)
+            if raw_owner is None:
+                return JSONResponse(status_code=401, content={"error": "OWNER_REQUIRED"})
             if not clip_filename.endswith(".mp4"):
                 return JSONResponse(status_code=400, content={"error": "INVALID_CLIP_ID"})
             clip_id = clip_filename[:-4]
             if not dc.is_valid_clip_id(clip_id):
                 return JSONResponse(status_code=400, content={"error": "INVALID_CLIP_ID"})
-            avatar_volume.reload()
-            clip_path = Path(VOLUME_ROOT) / "clips" / f"{clip_id}.mp4"
-            if not clip_path.is_file():
+            owner_key = dc.derive_owner_hash(raw_owner, salt=os.environ["OWNER_HASH_SALT"])
+            with self._lock:
+                avatar_volume.reload()
+                data = dc.read_owner_clip(VOLUME_ROOT, owner_key, clip_id, ttl_sec=CLIP_TTL_SEC)
+            if data is None:
                 return JSONResponse(status_code=404, content={"error": "CLIP_NOT_FOUND"})
-            return FileResponse(
-                path=str(clip_path),
+            return Response(
+                content=data,
                 media_type="video/mp4",
-                headers={"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"},
+                headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+            )
+
+        @web.post("/avatars/me")
+        async def open_media_session(
+            request: Request,
+            authorization: str | None = Header(default=None),
+            x_linger_owner: str | None = Header(default=None),
+        ):
+            if not _verify_bearer(authorization):
+                return JSONResponse(status_code=401, content={"error": "UNAUTHORIZED"})
+            raw_owner = _trusted_owner(x_linger_owner)
+            if raw_owner is None:
+                return JSONResponse(status_code=401, content={"error": "OWNER_REQUIRED"})
+            async for chunk in request.stream():
+                if chunk:
+                    return JSONResponse(status_code=400, content={"error": "BODY_NOT_ALLOWED"})
+            owner_key = dc.derive_owner_hash(raw_owner, salt=os.environ["OWNER_HASH_SALT"])
+            with self._lock:
+                avatar_volume.reload()
+                revision = dc.open_media_revision(VOLUME_ROOT, owner_key)
+                avatar_volume.commit()
+            return JSONResponse(content={"revision": revision}, headers={"Cache-Control": "private, no-store"})
+
+        @web.post("/avatars/check")
+        async def check_media_session(
+            request: Request,
+            authorization: str | None = Header(default=None),
+            x_linger_owner: str | None = Header(default=None),
+            x_linger_media_revision: str | None = Header(default=None),
+        ):
+            if not _verify_bearer(authorization):
+                return JSONResponse(status_code=401, content={"error": "UNAUTHORIZED"})
+            raw_owner = _trusted_owner(x_linger_owner)
+            if raw_owner is None:
+                return JSONResponse(status_code=401, content={"error": "OWNER_REQUIRED"})
+            async for chunk in request.stream():
+                if chunk:
+                    return JSONResponse(status_code=400, content={"error": "BODY_NOT_ALLOWED"})
+            if not dc.is_valid_media_revision(x_linger_media_revision):
+                return JSONResponse(status_code=409, content={"error": "MEDIA_REVISION_REQUIRED"})
+            owner_key = dc.derive_owner_hash(raw_owner, salt=os.environ["OWNER_HASH_SALT"])
+            with self._lock:
+                avatar_volume.reload()
+                stored = dc.confirm_media_revision(VOLUME_ROOT, owner_key, x_linger_media_revision)
+            if stored is None:
+                return JSONResponse(status_code=409, content={"error": "MEDIA_REVISION_EXPIRED"})
+            return JSONResponse(
+                content={"current": True, "revision": stored}, headers={"Cache-Control": "private, no-store"},
             )
 
         @web.delete("/avatars/me")
@@ -404,12 +395,10 @@ class DittoService:
                 return JSONResponse(status_code=401, content={"error": "OWNER_REQUIRED"})
             owner_key = dc.derive_owner_hash(raw_owner, salt=os.environ.get("OWNER_HASH_SALT", ""))
             with self._lock:
-                for key in [k for k in self._mem_cache if k.startswith(f"{owner_key}:")]:
-                    self._mem_cache.pop(key, None)
                 avatar_volume.reload()
-                deleted = dc.delete_owner_avatars(VOLUME_ROOT, owner_key)
-                if deleted:
-                    avatar_volume.commit()
+                deleted = dc.delete_owner_media(VOLUME_ROOT, owner_key)
+                # A previous commit may have failed after local removal.
+                avatar_volume.commit()
             return {"ok": True, "deleted": deleted}
 
         @web.post("/bake")
@@ -417,6 +406,7 @@ class DittoService:
             request: Request,
             authorization: str | None = Header(default=None),
             x_linger_owner: str | None = Header(default=None),
+            x_linger_media_revision: str | None = Header(default=None),
         ):
             if not _verify_bearer(authorization):
                 return JSONResponse(status_code=401, content={"error": "UNAUTHORIZED"})
@@ -424,16 +414,21 @@ class DittoService:
             if raw_owner is None:
                 return JSONResponse(status_code=401, content={"error": "OWNER_REQUIRED"})
             salt = os.environ.get("OWNER_HASH_SALT", "")
-            form = await request.form()
-            portrait_upload = form.get("portrait")
-            if portrait_upload is None:
-                return JSONResponse(status_code=400, content={"error": "MISSING_OWNER_OR_PORTRAIT"})
-            portrait_bytes = await portrait_upload.read()
+            async with request.form(max_files=1) as form:
+                portrait_upload = form.get("portrait")
+                if not isinstance(portrait_upload, UploadFile):
+                    return JSONResponse(status_code=400, content={"error": "MISSING_OWNER_OR_PORTRAIT"})
+                portrait_bytes = await portrait_upload.read(dc.MAX_PORTRAIT_BYTES + 1)
             if not portrait_bytes or len(portrait_bytes) > dc.MAX_PORTRAIT_BYTES:
                 return JSONResponse(status_code=413, content={"error": "INVALID_PORTRAIT_SIZE"})
+            if not x_linger_media_revision:
+                return JSONResponse(status_code=409, content={"error": "MEDIA_REVISION_REQUIRED"})
             owner_key = dc.derive_owner_hash(raw_owner, salt=salt)
             try:
                 with self._lock:
+                    avatar_volume.reload()
+                    if not dc.current_media_revision(VOLUME_ROOT, owner_key, x_linger_media_revision):
+                        return JSONResponse(status_code=409, content={"error": "MEDIA_REVISION_EXPIRED"})
                     digest, _info, cache_hit = self._get_or_bake_source_info(
                         owner_key, portrait_bytes, None
                     )
@@ -441,7 +436,6 @@ class DittoService:
                 return JSONResponse(status_code=400, content={"error": str(err)})
             return {
                 "ok": True,
-                "ownerKey": owner_key,
                 "portraitSha256": digest,
                 "cacheHit": cache_hit,
             }
@@ -451,6 +445,7 @@ class DittoService:
             request: Request,
             authorization: str | None = Header(default=None),
             x_linger_owner: str | None = Header(default=None),
+            x_linger_media_revision: str | None = Header(default=None),
         ):
             if not _verify_bearer(authorization):
                 return JSONResponse(status_code=401, content={"error": "UNAUTHORIZED"})
@@ -462,22 +457,17 @@ class DittoService:
             content_type = (request.headers.get("content-type") or "").lower()
             audio_bytes: bytes | None = None
             portrait_bytes: bytes | None = None
-            portrait_url = ""
             portrait_sha256: str | None = None
-            raw_owner = ""
 
             if "multipart/form-data" in content_type:
-                form = await request.form()
-                audio_part = form.get("audio")
-                if audio_part is not None and hasattr(audio_part, "read"):
-                    audio_bytes = await audio_part.read()
-                portrait_part = form.get("portrait")
-                if portrait_part is not None and hasattr(portrait_part, "read"):
-                    portrait_bytes = await portrait_part.read()
-                portrait_url = str(form.get("portraitUrl") or "").strip()
-                portrait_sha256 = str(form.get("portraitSha256") or "").strip() or None
-                # Never trust a browser-supplied ownerId: the gateway proxy derives it from the session.
-                raw_owner = trusted_owner
+                async with request.form(max_files=2) as form:
+                    audio_part = form.get("audio")
+                    if isinstance(audio_part, UploadFile):
+                        audio_bytes = await audio_part.read(dc.MAX_AUDIO_BYTES + 1)
+                    portrait_part = form.get("portrait")
+                    if isinstance(portrait_part, UploadFile):
+                        portrait_bytes = await portrait_part.read(dc.MAX_PORTRAIT_BYTES + 1)
+                    portrait_sha256 = str(form.get("portraitSha256") or "").strip() or None
             else:
                 return JSONResponse(status_code=400, content={"error": "MULTIPART_AUDIO_REQUIRED"})
 
@@ -488,29 +478,13 @@ class DittoService:
             if not audio_ext:
                 return JSONResponse(status_code=415, content={"error": "UNSUPPORTED_AUDIO_FORMAT"})
 
-            owner_key = dc.derive_owner_hash(raw_owner, salt=salt)
-            avatar_volume.reload()
-            allowed, used_today = dc.check_and_record_turn_quota(
-                VOLUME_ROOT, owner_key, daily_limit=DAILY_QUOTA_PER_OWNER
-            )
-            if not allowed:
-                return JSONResponse(
-                    status_code=429,
-                    content={"error": "DAILY_QUOTA_REACHED", "usedToday": used_today},
-                )
-
             if portrait_bytes is not None and len(portrait_bytes) > dc.MAX_PORTRAIT_BYTES:
                 return JSONResponse(status_code=413, content={"error": "INVALID_PORTRAIT_SIZE"})
-
-            if portrait_bytes is None and not portrait_sha256 and portrait_url:
-                if not _is_safe_public_https_url(portrait_url):
-                    return JSONResponse(status_code=400, content={"error": "INVALID_PORTRAIT_URL"})
-                async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
-                    resp = await client.get(portrait_url)
-                    if resp.status_code != 200 or len(resp.content) > dc.MAX_PORTRAIT_BYTES:
-                        return JSONResponse(status_code=400, content={"error": "PORTRAIT_FETCH_FAILED"})
-                    portrait_bytes = resp.content
-
+            if not portrait_bytes and not dc.normalize_sha256(portrait_sha256):
+                return JSONResponse(status_code=400, content={"error": "PORTRAIT_REQUIRED"})
+            if not x_linger_media_revision:
+                return JSONResponse(status_code=409, content={"error": "MEDIA_REVISION_REQUIRED"})
+            owner_key = dc.derive_owner_hash(trusted_owner, salt=salt)
             started = time.monotonic()
             try:
                 with tempfile.TemporaryDirectory() as tmp:
@@ -523,12 +497,31 @@ class DittoService:
 
                     duration_sec = _transcode_audio_to_wav(src_audio, wav_audio, dc.MAX_DURATION_SEC)
                     with self._lock:
+                        avatar_volume.reload()
+                        # A DELETE may have completed while this upload was in transit or transcoding.
+                        if not dc.current_media_revision(VOLUME_ROOT, owner_key, x_linger_media_revision):
+                            return JSONResponse(status_code=409, content={"error": "MEDIA_REVISION_EXPIRED"})
+                        allowed, used_today = dc.check_and_record_turn_quota(
+                            VOLUME_ROOT, owner_key, daily_limit=DAILY_QUOTA_PER_OWNER
+                        )
+                        if not allowed:
+                            return JSONResponse(
+                                status_code=429,
+                                content={"error": "DAILY_QUOTA_REACHED", "usedToday": used_today},
+                            )
+                        avatar_volume.commit()
                         _digest, source_info, cache_hit = self._get_or_bake_source_info(
                             owner_key, portrait_bytes, portrait_sha256
                         )
-                        self._run_with_cached_source_info(source_info, wav_audio, raw_mp4)
-                    _finalize_mp4_for_web(raw_mp4, final_mp4)
-                    mp4_bytes = final_mp4.read_bytes()
+                        render_cached_offline(self.sdk, source_info, wav_audio, raw_mp4)
+                        _finalize_mp4_for_web(raw_mp4, final_mp4)
+                        if final_mp4.stat().st_size > dc.MAX_CLIP_BYTES:
+                            return JSONResponse(status_code=413, content={"error": "VIDEO_TOO_LARGE"})
+                        mp4_bytes = final_mp4.read_bytes()
+                        clip_id = uuid.uuid4().hex
+                        dc.save_owner_clip(VOLUME_ROOT, owner_key, clip_id, mp4_bytes)
+                        dc.cleanup_expired_clips(VOLUME_ROOT, ttl_sec=CLIP_TTL_SEC)
+                        avatar_volume.commit()
             except FileNotFoundError:
                 return JSONResponse(status_code=404, content={"error": "AVATAR_NOT_BAKED"})
             except ValueError as err:
@@ -536,19 +529,8 @@ class DittoService:
             except subprocess.CalledProcessError:
                 return JSONResponse(status_code=500, content={"error": "TRANSCODE_FAILED"})
 
-            clip_id = uuid.uuid4().hex
             mp4_sha256 = hashlib.sha256(mp4_bytes).hexdigest()
-            video_url = _upload_to_r2_if_configured(clip_id, mp4_bytes)
-
-            if video_url is None:
-                clips_dir = Path(VOLUME_ROOT) / "clips"
-                clips_dir.mkdir(parents=True, exist_ok=True)
-                clip_path = clips_dir / f"{clip_id}.mp4"
-                clip_path.write_bytes(mp4_bytes)
-                dc.cleanup_expired_clips(VOLUME_ROOT, ttl_sec=CLIP_TTL_SEC)
-                video_url = f"/api/v1/digital-human/talking-video/clips/{clip_id}.mp4"
-
-            avatar_volume.commit()
+            video_url = f"/api/v1/digital-human/talking-video/clips/{clip_id}.mp4"
             _elapsed_ms = int((time.monotonic() - started) * 1000)
 
             return {

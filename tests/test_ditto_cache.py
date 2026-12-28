@@ -113,6 +113,135 @@ class DittoCacheTests(unittest.TestCase):
             self.assertFalse(old_clip.exists())
             self.assertTrue(fresh_clip.exists())
 
+    def test_clips_need_a_matching_owner_and_expire_at_the_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner, other = [dc.derive_owner_hash(name) for name in ("alice", "bob")]
+            clip_id = "a" * 32
+            path = dc.save_owner_clip(tmp, owner, clip_id, b"owner-video")
+            saved = path.stat().st_mtime
+            self.assertEqual(dc.read_owner_clip(tmp, owner, clip_id, ttl_sec=600, now_ts=saved + 599), b"owner-video")
+            self.assertIsNone(dc.read_owner_clip(tmp, other, clip_id))
+            self.assertIsNone(dc.read_owner_clip(tmp, owner, clip_id, ttl_sec=600, now_ts=saved + 600))
+            self.assertEqual(dc.cleanup_expired_clips(tmp, ttl_sec=600, now_ts=saved + 600), 1)
+            self.assertFalse(path.exists())
+            # Pre-upgrade files have no verified owner. Leave them inaccessible.
+            legacy = pathlib.Path(tmp) / "clips" / f"{clip_id}.mp4"
+            legacy.write_bytes(b"unbound")
+            self.assertIsNone(dc.read_owner_clip(tmp, owner, clip_id))
+
+    def test_delete_removes_only_owned_portrait_and_video_and_keeps_quota(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner, other = [dc.derive_owner_hash(name) for name in ("alice", "bob")]
+            clip_id = "e" * 32
+            portrait = dc.avatar_cache_dir(tmp, owner, "7" * 64)
+            portrait.mkdir(parents=True)
+            (portrait / "manifest.json").write_text("{}")
+            self.assertTrue(dc.check_and_record_turn_quota(tmp, owner, daily_limit=1)[0])
+            own_clip = dc.save_owner_clip(tmp, owner, clip_id, b"one")
+            other_clip = dc.save_owner_clip(tmp, other, clip_id, b"two")
+            self.assertTrue(dc.delete_owner_media(tmp, owner))
+            self.assertFalse(dc.delete_owner_media(tmp, owner))
+            self.assertFalse(own_clip.exists())
+            self.assertFalse(portrait.exists())
+            self.assertEqual(other_clip.read_bytes(), b"two")
+            self.assertTrue(dc.delete_owner_media(tmp, other))
+            self.assertFalse(dc.check_and_record_turn_quota(tmp, owner, daily_limit=1)[0])
+
+    def test_grant_survives_reopen_and_is_destroyed_even_before_a_first_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner, other = [dc.derive_owner_hash(name) for name in ("alice", "bob")]
+            self.assertFalse(dc.current_media_revision(tmp, owner, None))
+            self.assertFalse(dc.current_media_revision(tmp, owner, "0" * 32))
+            self.assertFalse(dc.delete_owner_media(tmp, owner))
+            rev = dc.open_media_revision(tmp, owner)
+            self.assertRegex(rev, r"^[a-f0-9]{32}$")
+            self.assertTrue(dc.current_media_revision(tmp, owner, rev))
+            self.assertEqual(dc.open_media_revision(pathlib.Path(tmp), owner), rev)
+            other_rev = dc.open_media_revision(tmp, other)
+            self.assertNotEqual(other_rev, rev)
+            for invalid in (None, "", "X" * 32, rev + "\n", other_rev):
+                self.assertFalse(dc.current_media_revision(tmp, owner, invalid))
+            self.assertTrue(dc.delete_owner_media(tmp, owner))
+            self.assertFalse(dc.current_media_revision(tmp, owner, rev))
+            self.assertFalse(dc.delete_owner_media(tmp, owner))
+            self.assertTrue(dc.current_media_revision(tmp, other, other_rev))
+            fresh = dc.open_media_revision(tmp, owner)
+            self.assertNotEqual(fresh, rev)
+            self.assertFalse(dc.current_media_revision(tmp, owner, rev))
+            self.assertTrue(dc.current_media_revision(tmp, owner, fresh))
+            dc.save_owner_clip(tmp, owner, "a" * 32, b"video")
+            self.assertTrue(dc.delete_owner_media(tmp, owner))
+            self.assertFalse(dc.current_media_revision(tmp, owner, fresh))
+            self.assertIsNone(dc.read_owner_clip(tmp, owner, "a" * 32))
+
+    def test_only_confirm_the_existing_owner_revision_without_reopening_deleted_media(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner = dc.derive_owner_hash("current", salt="local-owner-namespace")
+            other = dc.derive_owner_hash("another", salt="local-owner-namespace")
+            base = pathlib.Path(tmp)
+            self.assertIsNone(dc.confirm_media_revision(tmp, owner, "f" * 32))
+            self.assertEqual(list(base.iterdir()), [])
+            original = dc.open_media_revision(tmp, owner)
+            marker = base / "avatars" / owner / ".revision"
+            stat = marker.stat()
+            self.assertEqual(dc.confirm_media_revision(tmp, owner, original), original)
+            self.assertIsNone(dc.confirm_media_revision(tmp, other, original))
+            self.assertFalse((base / "avatars" / other).exists())
+            for candidate in (None, "", "invalid", original + "\n", "0" * 33):
+                self.assertIsNone(dc.confirm_media_revision(tmp, owner, candidate))
+            self.assertEqual(marker.stat().st_mtime_ns, stat.st_mtime_ns)
+            self.assertEqual(list((base / "avatars" / owner).iterdir()), [marker])
+            self.assertTrue(dc.delete_owner_media(tmp, owner))
+            self.assertIsNone(dc.confirm_media_revision(tmp, owner, original))
+            self.assertFalse(marker.exists())
+            self.assertFalse((base / "quotas").exists())
+            fresh = dc.open_media_revision(tmp, owner)
+            self.assertIsNone(dc.confirm_media_revision(tmp, owner, original))
+            self.assertEqual(dc.confirm_media_revision(tmp, owner, fresh), fresh)
+
+    def test_corrupt_or_linked_revision_never_restores_old_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner = dc.derive_owner_hash("alice")
+            rev = dc.open_media_revision(tmp, owner)
+            marker = pathlib.Path(tmp) / "avatars" / owner / ".revision"
+            for data in (b"", b"x" * 32, rev.encode() + b"\n", b"\xff" * 32):
+                marker.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    dc.open_media_revision(tmp, owner)
+                with self.assertRaises(ValueError):
+                    dc.current_media_revision(tmp, owner, rev)
+            target = pathlib.Path(tmp) / "other"
+            target.write_text(rev)
+            marker.unlink()
+            marker.symlink_to(target)
+            with self.assertRaises(ValueError):
+                dc.current_media_revision(tmp, owner, rev)
+            with self.assertRaises(ValueError):
+                dc.open_media_revision(tmp, owner)
+            self.assertTrue(dc.delete_owner_media(tmp, owner))
+            self.assertEqual(target.read_text(), rev)
+
+    def test_clip_paths_and_size_are_bounded_and_never_follow_owner_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner = dc.derive_owner_hash("alice")
+            clip_id = "c" * 32
+            for key, clip, data in [
+                ("invalid", clip_id, b"x"), (owner, "../bad", b"x"),
+                (owner, clip_id, b""), (owner, clip_id, bytes(dc.MAX_CLIP_BYTES + 1)),
+            ]:
+                with self.assertRaises(ValueError):
+                    dc.save_owner_clip(tmp, key, clip, data)
+            old = dc.save_owner_clip(tmp, owner, clip_id, b"one")
+            with self.assertRaises(FileExistsError):
+                dc.save_owner_clip(tmp, owner, clip_id, b"two")
+            other = dc.derive_owner_hash("bob")
+            (old.parent.parent / other).symlink_to(old.parent, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                dc.read_owner_clip(tmp, other, clip_id)
+            with self.assertRaises(ValueError):
+                dc.delete_owner_media(tmp, other)
+            self.assertEqual(old.read_bytes(), b"one")
+
     def test_source_info_bundle_json_no_pickle_guard_on_object_dtype(self):
         if np is None:
             self.skipTest("numpy not installed")

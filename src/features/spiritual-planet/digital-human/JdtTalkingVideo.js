@@ -13,7 +13,7 @@ export function isValidVideoUrl(value) {
   if (typeof value !== 'string') return false
   const raw = value.trim()
   if (!raw || raw.length > 4096) return false
-  if (raw.startsWith('/')) return !raw.startsWith('//')
+  if (raw.startsWith('/')) return !raw.startsWith('//') && !/[\\\u0000-\u001f\u007f]/.test(raw)
   if (raw.startsWith('blob:')) {
     try {
       const parsed = new URL(raw)
@@ -44,7 +44,7 @@ export function validateTalkingVideoResponse(payload) {
   if (!ALLOWED_MIME_TYPES.has(mimeType)) {
     return { ok: false, reason: 'INVALID', error: 'Unsupported video mimeType' }
   }
-  const durationSec = payload.durationSec === undefined ? null : Number(payload.durationSec)
+  const durationSec = payload.durationSec == null ? null : Number(payload.durationSec)
   if (durationSec !== null && (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > MAX_DURATION_SEC)) {
     return { ok: false, reason: 'INVALID', error: 'Invalid durationSec' }
   }
@@ -91,21 +91,49 @@ export function talkingVideoCacheKey({ text = '', voiceId = '', lang = 'zh', por
 }
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/
+const PRIVATE_CLIP = /^\/api\/v1\/digital-human\/talking-video\/clips(?:\?clip=|\/)[a-f0-9]{32}\.mp4$/
+const MAX_CLIP_BYTES = 4 * 1024 * 1024
+export const TALKING_VIDEO_CONSENT = 'audio-portrait-v1'
+// The grant is unique to an opt-in, account and portrait. Its revision is never persisted.
+const mediaRevisions = new WeakMap()
+
+function isGatewayEndpoint(endpoint) {
+  if (!isValidVideoUrl(endpoint)) return false
+  const url = new URL(endpoint, globalThis.location.origin)
+  return url.origin === globalThis.location.origin &&
+    url.pathname.replace(/\/+$/, '') === DEFAULT_TALKING_VIDEO_ENDPOINT && !url.search && !url.hash
+}
+
+async function digestBlob(blob) {
+  if (!globalThis.crypto?.subtle?.digest) return ''
+  const bytes = typeof blob.arrayBuffer === 'function'
+    ? await blob.arrayBuffer()
+    : await new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result)
+      reader.onerror = () => reject(reader.error)
+      reader.readAsArrayBuffer(blob)
+    })
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new Uint8Array(bytes))
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+async function audioCacheKey(audio, scope) {
+  if (!globalThis.crypto?.subtle?.digest) return null
+  // Frame metadata separately so no part of the waveform can be interpreted as scope.
+  const hash = await digestBlob(new Blob([JSON.stringify(scope), '\u0000', audio]))
+  return hash ? `tv:audio-v2:${hash}` : null
+}
 
 /** Load a same-origin portrait image blob and compute its SHA-256 hex digest once. */
 export async function loadPortraitAsset(portraitUrl, { signal, fetchImpl = globalThis.fetch } = {}) {
-  if (!isValidVideoUrl(portraitUrl) || typeof fetchImpl !== 'function') return null
+  if (!isValidVideoUrl(portraitUrl) || !portraitUrl.startsWith('/') || typeof fetchImpl !== 'function') return null
   if (signal?.aborted) return null
-  const response = await fetchImpl(portraitUrl, { signal, cache: 'force-cache' })
+  const response = await fetchImpl(portraitUrl, { signal, cache: 'force-cache', redirect: 'error' })
   if (!response?.ok || typeof response.blob !== 'function') return null
   const blob = await response.blob()
   if (!blob || !blob.size) return null
-  let sha256 = ''
-  if (typeof blob.arrayBuffer === 'function' && globalThis.crypto?.subtle?.digest) {
-    const bytes = await blob.arrayBuffer()
-    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
-    sha256 = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
-  }
+  const sha256 = await digestBlob(blob)
   return { blob, sha256 }
 }
 
@@ -324,6 +352,93 @@ async function toFormDataBlob(candidate, fallbackType = 'application/octet-strea
   return candidate
 }
 
+function failedResponse(status) {
+  if ([404, 501, 503].includes(status)) return { ok: false, reason: 'UNAVAILABLE', status }
+  if ([401, 403].includes(status)) return { ok: false, reason: 'SIGN_IN_REQUIRED', status }
+  if (status === 409) return { ok: false, reason: 'EXPIRED', status }
+  if (status === 429) return { ok: false, reason: 'QUOTA', status }
+  return { ok: false, reason: 'ERROR', status }
+}
+
+async function playableClip(entry, headers, signal, fetchImpl) {
+  if (headers['X-Linger-Video-Consent'] !== TALKING_VIDEO_CONSENT) return entry
+  if (!PRIVATE_CLIP.test(entry.videoUrl)) return { ok: false, reason: 'INVALID' }
+  // Both login methods wait for the actual bytes before a short reading can begin.
+  const response = await fetchImpl(entry.videoUrl, {
+    method: 'GET',
+    headers: headers.Authorization ? { Authorization: headers.Authorization } : {},
+    credentials: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+    signal,
+  })
+  if (!response.ok) return failedResponse(response.status)
+  const blob = await response.blob()
+  if (!blob.size || blob.size > MAX_CLIP_BYTES || blob.type !== entry.mimeType ||
+      (entry.sha256 && await digestBlob(blob) !== entry.sha256)) {
+    return { ok: false, reason: 'INVALID' }
+  }
+  signal.throwIfAborted()
+  return { ...entry, videoUrl: URL.createObjectURL(blob), revoke: true }
+}
+
+async function openMediaRevision(grant, endpoint, headers, signal, fetchImpl) {
+  const previous = mediaRevisions.get(grant)
+  if (previous && !previous.ok) return previous
+  // Only an explicit opt-in may open a generation. Re-use is a bodyless,
+  // read-only check so a page left open after deletion sends neither file.
+  const requestHeaders = { ...headers }
+  if (previous) requestHeaders['X-Linger-Media-Revision'] = previous.revision
+  const response = await fetchImpl(`${endpoint.replace(/\/+$/, '')}/avatars/me`, {
+    method: previous ? 'GET' : 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+    headers: requestHeaders, signal,
+  })
+  if (!response.ok) {
+    const failure = failedResponse(response.status)
+    if (previous && response.status === 409) mediaRevisions.set(grant, failure)
+    return failure
+  }
+  const data = await response.json().catch(() => null)
+  signal.throwIfAborted()
+  if (typeof data?.revision !== 'string' || !/^[a-f0-9]{32}$/.test(data.revision) ||
+      (previous && data.current !== true)) {
+    return { ok: false, reason: 'INVALID' }
+  }
+  if (previous) {
+    if (previous.revision !== data.revision) mediaRevisions.set(grant, failedResponse(409))
+    // A concurrent turn may have expired this grant while the check was in flight.
+    return mediaRevisions.get(grant)
+  }
+  const result = { ok: true, revision: data.revision }
+  mediaRevisions.set(grant, result)
+  return result
+}
+
+/** Bind consent before a turn can read a cached clip or upload any media. */
+export async function prepareTalkingVideoGrant({ mediaGrant, headers, signal }) {
+  if (!mediaGrant || typeof mediaGrant !== 'object' || !signal ||
+      headers?.['X-Linger-Video-Consent'] !== TALKING_VIDEO_CONSENT) {
+    return { ok: false, reason: 'INVALID' }
+  }
+  if (signal.aborted) return { ok: false, reason: 'ABORTED' }
+  let release
+  const cancelled = new Promise((resolve) => {
+    release = () => resolve({ ok: false, reason: 'ABORTED' })
+    signal.addEventListener('abort', release, { once: true })
+  })
+  try {
+    const result = await Promise.race([
+      openMediaRevision(mediaGrant, DEFAULT_TALKING_VIDEO_ENDPOINT, headers, signal, globalThis.fetch),
+      cancelled,
+    ])
+    return result.ok ? { ok: true } : result
+  } catch {
+    return { ok: false, reason: signal.aborted ? 'ABORTED' : 'UNAVAILABLE' }
+  } finally {
+    signal.removeEventListener('abort', release)
+  }
+}
+
 /**
  * Request a turn-based talking video from the backend endpoint.
  * Fails closed to { ok: false, reason } so callers always fall back cleanly to the portrait or 3D preview.
@@ -335,6 +450,7 @@ export async function requestTalkingVideo({
   portraitBlob = null,
   portraitSha256 = '',
   cacheScope = '',
+  mediaGrant = {},
   headers: authHeaders = {},
   text = '',
   lang = 'zh',
@@ -348,15 +464,16 @@ export async function requestTalkingVideo({
 } = {}) {
   if (signal?.aborted) return { ok: false, reason: 'ABORTED' }
   if (typeof fetchImpl !== 'function') return { ok: false, reason: 'UNAVAILABLE' }
-  if (!isValidVideoUrl(endpoint)) return { ok: false, reason: 'INVALID' }
+  if (!isGatewayEndpoint(endpoint)) return { ok: false, reason: 'INVALID' }
+  const privateMedia = authHeaders['X-Linger-Video-Consent'] === TALKING_VIDEO_CONSENT
+  if (privateMedia && (!audioBlob?.size || !mediaGrant || typeof mediaGrant !== 'object')) {
+    return { ok: false, reason: 'INVALID' }
+  }
+  if (privateMedia && mediaRevisions.get(mediaGrant)?.reason === 'EXPIRED') return failedResponse(409)
 
   const scope = String(cacheScope || '').trim()
   const rawSha = String(portraitSha256 || '').trim().toLowerCase()
   const safePortraitSha = SHA256_HEX_RE.test(rawSha) ? rawSha : ''
-
-  const key = talkingVideoCacheKey({ text, voiceId, lang, portraitUrl, portraitSha256: safePortraitSha, ownerId: scope })
-  const cached = cache?.get(key)
-  if (cached) return { ...cached, ok: true, cacheHit: true, cacheKey: key }
 
   const controller = new AbortController()
   let timedOut = false
@@ -368,19 +485,38 @@ export async function requestTalkingVideo({
   }, timeoutMs)
 
   try {
+    const normalizedAudio = await toFormDataBlob(audioBlob, 'audio/wav')
+    const key = audioBlob
+      ? (cache ? await audioCacheKey(normalizedAudio, [scope, safePortraitSha, portraitUrl, voiceId, lang, endpoint]) : null)
+      : talkingVideoCacheKey({ text, voiceId, lang, portraitUrl, portraitSha256: safePortraitSha, ownerId: scope })
+    controller.signal.throwIfAborted()
+    const cached = key && cache?.get(key)
+    if (cached) {
+      const clip = await playableClip(cached, authHeaders, controller.signal, fetchImpl)
+      if (controller.signal.aborted && clip.revoke) URL.revokeObjectURL(clip.videoUrl)
+      controller.signal.throwIfAborted()
+      if (!clip.ok) {
+        cache.delete(key)
+        return clip
+      }
+      return { ...clip, cacheHit: true, cacheKey: key }
+    }
     let body
     let headers = { ...authHeaders }
+    const normalizedPortrait = audioBlob && portraitBlob ? await toFormDataBlob(portraitBlob, 'image/webp') : null
+    controller.signal.throwIfAborted()
+    if (privateMedia) {
+      const generation = await openMediaRevision(mediaGrant, endpoint, authHeaders, controller.signal, fetchImpl)
+      controller.signal.throwIfAborted()
+      if (!generation.ok) return generation
+      headers['X-Linger-Media-Revision'] = generation.revision
+    }
     if (audioBlob) {
       const form = new FormData()
-      const normalizedAudio = await toFormDataBlob(audioBlob, 'audio/wav')
-      const normalizedPortrait = portraitBlob ? await toFormDataBlob(portraitBlob, 'image/webp') : null
       form.append('audio', normalizedAudio, 'reply.wav')
       form.append('lang', String(lang || 'zh'))
       if (safePortraitSha) form.append('portraitSha256', safePortraitSha)
       if (normalizedPortrait) form.append('portrait', normalizedPortrait, 'portrait.webp')
-      if (portraitUrl) form.append('portraitUrl', String(portraitUrl))
-      if (voiceId) form.append('voiceId', String(voiceId))
-      if (text) form.append('text', String(text))
       body = form
     } else {
       headers = { ...headers, 'Content-Type': 'application/json' }
@@ -393,33 +529,30 @@ export async function requestTalkingVideo({
       })
     }
 
+    controller.signal.throwIfAborted()
     const response = await fetchImpl(endpoint, {
       method: 'POST',
       credentials: 'same-origin',
+      redirect: 'error',
       headers,
       body,
       signal: controller.signal,
     })
 
-    if (response.status === 404 || response.status === 501 || response.status === 503) {
-      return { ok: false, reason: 'UNAVAILABLE', status: response.status }
-    }
-    if (response.status === 401 || response.status === 403) {
-      return { ok: false, reason: 'SIGN_IN_REQUIRED', status: response.status }
-    }
-    if (response.status === 429) {
-      return { ok: false, reason: 'QUOTA', status: response.status }
-    }
-    if (!response.ok) {
-      return { ok: false, reason: 'ERROR', status: response.status }
-    }
+    controller.signal.throwIfAborted()
+    if (privateMedia && response.status === 409) mediaRevisions.set(mediaGrant, failedResponse(409))
+    if (!response.ok) return failedResponse(response.status)
 
     const data = await response.json().catch(() => null)
+    controller.signal.throwIfAborted()
     const validated = validateTalkingVideoResponse(data)
     if (!validated.ok) return validated
-
-    cache?.set(key, validated)
-    return { ...validated, cacheKey: key }
+    const clip = await playableClip(validated, authHeaders, controller.signal, fetchImpl)
+    if (!clip.ok) return clip
+    if (controller.signal.aborted && clip.revoke) URL.revokeObjectURL(clip.videoUrl)
+    controller.signal.throwIfAborted()
+    if (key) cache?.set(key, validated)
+    return { ...clip, cacheKey: key }
   } catch (error) {
     if (timedOut) return { ok: false, reason: 'TIMEOUT' }
     if (signal?.aborted || error?.name === 'AbortError') return { ok: false, reason: 'ABORTED' }
@@ -462,15 +595,21 @@ export async function deleteMyTalkingVideoData({
   signal,
   fetchImpl = globalThis.fetch,
 } = {}) {
-  if (typeof fetchImpl !== 'function' || !isValidVideoUrl(endpoint)) return { ok: false, reason: 'UNAVAILABLE' }
+  if (typeof fetchImpl !== 'function' || !isGatewayEndpoint(endpoint)) return { ok: false, reason: 'UNAVAILABLE' }
   try {
     const response = await fetchImpl(`${endpoint.replace(/\/+$/, '')}/avatars/me`, {
       method: 'DELETE',
       credentials: 'same-origin',
+      redirect: 'error',
       headers: { ...headers },
       signal,
     })
-    if (response.ok) return { ok: true }
+    if (response.ok) {
+      const receipt = await response.json()
+      if (signal?.aborted) return { ok: false, reason: 'ABORTED' }
+      if (receipt?.ok !== true || typeof receipt.deleted !== 'boolean') return { ok: false, reason: 'INVALID' }
+      return receipt.deleted ? { ok: true } : { ok: true, empty: true }
+    }
     if (response.status === 404 || response.status === 501 || response.status === 503) return { ok: false, reason: 'UNAVAILABLE' }
     if (response.status === 401 || response.status === 403) return { ok: false, reason: 'SIGN_IN_REQUIRED' }
     return { ok: false, reason: 'ERROR', status: response.status }

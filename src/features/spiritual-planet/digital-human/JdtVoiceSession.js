@@ -13,6 +13,24 @@ const CAPTURE_STARTUP_TIMEOUT_MS = 15000
 const RECORDING_LIMIT_MS = 30000
 const RECORDING_FLUSH_TIMEOUT_MS = 5000
 const TRANSCRIPTION_RETRY_WINDOW_MS = 30000
+const VIDEO_PREPARATION_TIMEOUT_MS = 30000
+
+// The clip is optional. Its promise may reject, ignore cancellation or never
+// settle. All three cases must leave the caller free to play or stop the audio.
+function preparePhotoVideo(onAudioLoaded, payload) {
+  const { signal } = payload
+  return new Promise((resolve) => {
+    const release = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', release)
+      resolve()
+    }
+    const timer = setTimeout(release, VIDEO_PREPARATION_TIMEOUT_MS)
+    signal.addEventListener('abort', release, { once: true })
+    const prepare = async () => onAudioLoaded(payload)
+    prepare().then(release, release)
+  })
+}
 
 function playbackCompletionTimeoutMs(durationSeconds) {
   const durationMs = Number.isFinite(durationSeconds) && durationSeconds > 0
@@ -427,6 +445,7 @@ export class JdtVoiceSession {
       const usePresenter = Boolean(presenter && loaded?.skipPresenter !== true)
       let started = false
       let clock = null
+      let videoReady = null
       if (!usePresenter) {
         clock = createSyntheticMediaClock({
           getTimeSec: () => (started && revision === this.playRevision
@@ -436,7 +455,7 @@ export class JdtVoiceSession {
         this.playbackClock = clock
         if (typeof onAudioLoaded === 'function' && bytes instanceof ArrayBuffer && bytes.byteLength > 0) {
           // Copy before decodeAudioData detaches `bytes` in real browsers.
-          onAudioLoaded({
+          videoReady = preparePhotoVideo(onAudioLoaded, {
             bytes: bytes.slice(0),
             contentType: loaded?.contentType || 'audio/mpeg',
             signal: controller.signal,
@@ -448,6 +467,10 @@ export class JdtVoiceSession {
       if (controller.signal.aborted || revision !== this.playRevision || this.disposed) return
       clearTimeout(this.playbackStartupTimer); this.playbackStartupTimer = null
       this.timing = timing ? validateSpeechTiming(timing, buffer.duration) : null
+      if (videoReady) {
+        await videoReady
+        if (controller.signal.aborted || revision !== this.playRevision || this.disposed) return
+      }
       if (usePresenter) {
         this.presenter = presenter; this.timing = null
         await presenter.play(buffer, controller.signal, { onState: (next) => {

@@ -517,6 +517,73 @@ it('drives actual playback callbacks from the audio sample clock and resets time
   expect(session.timing).toBeNull();session.dispose()
 })
 
+it.each(['ready', 'reject', 'throw', 'timeout', 'interrupt', 'dispose'])(
+  'coordinates the decoded sample clock with optional video on %s', async (event) => {
+    vi.useFakeTimers()
+    let finish, fail, payload, context
+    const source = { connect: vi.fn(), start: vi.fn(), stop: vi.fn(), disconnect: vi.fn() }
+    const decode = vi.fn(async (buf) => {
+      new Uint8Array(buf).fill(0)
+      return { duration: 2 }
+    })
+    class Context {
+      constructor() { context = this }
+      destination = {}
+      currentTime = 10
+      async resume() {}
+      async close() {}
+      decodeAudioData = decode
+      createBufferSource() { return source }
+      createAnalyser() { return { connect: vi.fn(), disconnect: vi.fn() } }
+    }
+    vi.stubGlobal('AudioContext', Context)
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    const onState = vi.fn()
+    const onError = vi.fn()
+    const session = new JdtVoiceSession({ onState, onError })
+    try {
+      const pending = session.play(async () => new Uint8Array([7, 9]).buffer, {
+        onAudioLoaded: (data) => {
+          payload = data
+          if (event === 'throw') throw new Error('optional video failed')
+          return new Promise((resolve, reject) => { finish = resolve; fail = reject })
+        },
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(decode).toHaveBeenCalledOnce()
+      expect([...new Uint8Array(payload.bytes)]).toEqual([7, 9])
+      if (event !== 'throw') {
+        expect(source.start).not.toHaveBeenCalled()
+        expect(payload.clock.paused).toBe(true)
+        expect(onState).toHaveBeenLastCalledWith('PREPARING_AUDIO')
+        context.currentTime = 15
+        expect(payload.clock.currentTime).toBe(0)
+        if (event === 'timeout') await vi.advanceTimersByTimeAsync(30000)
+        else if (event === 'reject') fail(new Error('worker unavailable'))
+        else if (event === 'ready') finish()
+        else session[event]()
+      }
+      await pending
+      expect(onError).not.toHaveBeenCalled()
+      if (event === 'interrupt' || event === 'dispose') {
+        expect(payload.signal.aborted).toBe(true)
+        expect(payload.clock.ended).toBe(true)
+        finish()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(source.start).not.toHaveBeenCalled()
+      } else {
+        expect(source.start).toHaveBeenCalledOnce()
+        expect(onState).toHaveBeenLastCalledWith('SPEAKING')
+        context.currentTime += 0.25
+        expect(payload.clock.currentTime).toBeCloseTo(0.25)
+      }
+    } finally {
+      session.dispose()
+      vi.useRealTimers()
+    }
+  },
+)
+
 it('delegates the same decoded audio once and blocks late presenter states after interruption', async () => {
   const decoded = { duration: 1 }, localSource = vi.fn(), states = []
   class Context { resume() { return Promise.resolve() } decodeAudioData() { return Promise.resolve(decoded) } createBufferSource = localSource; close() { return Promise.resolve() } }
@@ -527,8 +594,10 @@ it('delegates the same decoded audio once and blocks late presenter states after
     return new Promise((resolve) => { finish = resolve })
   }), stop: vi.fn() }
   const session = new JdtVoiceSession({ onState: (state) => states.push(state) })
-  const pending = session.play(async () => new ArrayBuffer(100), { presenter })
+  const onAudioLoaded = vi.fn()
+  const pending = session.play(async () => new ArrayBuffer(100), { presenter, onAudioLoaded })
   for (let i = 0; i < 5; i++) await Promise.resolve()
+  expect(onAudioLoaded).not.toHaveBeenCalled()
   expect(presenter.play).toHaveBeenCalledOnce(); expect(localSource).not.toHaveBeenCalled()
   report('SPEAKING'); expect(states.at(-1)).toBe('SPEAKING')
   session.interrupt(); expect(signal.aborted).toBe(true); expect(presenter.stop).toHaveBeenCalledOnce()
