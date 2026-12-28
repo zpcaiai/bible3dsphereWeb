@@ -27,7 +27,8 @@ from typing import Any
 
 import modal
 
-VOLUME_NAME = "linger-ditto-avatars"
+# The legacy owner scheme cannot identify a tenant safely. Keep its data offline.
+VOLUME_NAME = "linger-ditto-private-v2"
 VOLUME_ROOT = "/vol"
 SECRET_NAME = "linger-ditto-secret"
 DITTO_REPO_DIR = "/app/ditto"
@@ -266,7 +267,6 @@ class DittoService:
         if not digest:
             raise ValueError("portrait_sha256 or portrait image bytes required")
 
-        avatar_volume.reload()
         cached = dc.load_source_info_bundle(VOLUME_ROOT, owner_key, digest)
         if cached is not None:
             return digest, cached, True
@@ -294,6 +294,7 @@ class DittoService:
     def api(self):
         from fastapi import FastAPI, Header, Request
         from fastapi.responses import JSONResponse, Response
+        from starlette.datastructures import UploadFile
 
         import ditto_cache as dc
         from ditto_inference import render_cached_offline
@@ -334,6 +335,27 @@ class DittoService:
                 headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
             )
 
+        @web.post("/avatars/me")
+        async def open_media_session(
+            request: Request,
+            authorization: str | None = Header(default=None),
+            x_linger_owner: str | None = Header(default=None),
+        ):
+            if not _verify_bearer(authorization):
+                return JSONResponse(status_code=401, content={"error": "UNAUTHORIZED"})
+            raw_owner = _trusted_owner(x_linger_owner)
+            if raw_owner is None:
+                return JSONResponse(status_code=401, content={"error": "OWNER_REQUIRED"})
+            async for chunk in request.stream():
+                if chunk:
+                    return JSONResponse(status_code=400, content={"error": "BODY_NOT_ALLOWED"})
+            owner_key = dc.derive_owner_hash(raw_owner, salt=os.environ["OWNER_HASH_SALT"])
+            with self._lock:
+                avatar_volume.reload()
+                revision = dc.open_media_revision(VOLUME_ROOT, owner_key)
+                avatar_volume.commit()
+            return JSONResponse(content={"revision": revision}, headers={"Cache-Control": "private, no-store"})
+
         @web.delete("/avatars/me")
         async def delete_avatar(
             authorization: str | None = Header(default=None),
@@ -348,8 +370,8 @@ class DittoService:
             with self._lock:
                 avatar_volume.reload()
                 deleted = dc.delete_owner_media(VOLUME_ROOT, owner_key)
-                if deleted:
-                    avatar_volume.commit()
+                # A previous commit may have failed after local removal.
+                avatar_volume.commit()
             return {"ok": True, "deleted": deleted}
 
         @web.post("/bake")
@@ -357,6 +379,7 @@ class DittoService:
             request: Request,
             authorization: str | None = Header(default=None),
             x_linger_owner: str | None = Header(default=None),
+            x_linger_media_revision: str | None = Header(default=None),
         ):
             if not _verify_bearer(authorization):
                 return JSONResponse(status_code=401, content={"error": "UNAUTHORIZED"})
@@ -364,16 +387,21 @@ class DittoService:
             if raw_owner is None:
                 return JSONResponse(status_code=401, content={"error": "OWNER_REQUIRED"})
             salt = os.environ.get("OWNER_HASH_SALT", "")
-            form = await request.form()
-            portrait_upload = form.get("portrait")
-            if portrait_upload is None:
-                return JSONResponse(status_code=400, content={"error": "MISSING_OWNER_OR_PORTRAIT"})
-            portrait_bytes = await portrait_upload.read()
+            async with request.form(max_files=1) as form:
+                portrait_upload = form.get("portrait")
+                if not isinstance(portrait_upload, UploadFile):
+                    return JSONResponse(status_code=400, content={"error": "MISSING_OWNER_OR_PORTRAIT"})
+                portrait_bytes = await portrait_upload.read(dc.MAX_PORTRAIT_BYTES + 1)
             if not portrait_bytes or len(portrait_bytes) > dc.MAX_PORTRAIT_BYTES:
                 return JSONResponse(status_code=413, content={"error": "INVALID_PORTRAIT_SIZE"})
+            if not x_linger_media_revision:
+                return JSONResponse(status_code=409, content={"error": "MEDIA_REVISION_REQUIRED"})
             owner_key = dc.derive_owner_hash(raw_owner, salt=salt)
             try:
                 with self._lock:
+                    avatar_volume.reload()
+                    if not dc.current_media_revision(VOLUME_ROOT, owner_key, x_linger_media_revision):
+                        return JSONResponse(status_code=409, content={"error": "MEDIA_REVISION_EXPIRED"})
                     digest, _info, cache_hit = self._get_or_bake_source_info(
                         owner_key, portrait_bytes, None
                     )
@@ -381,7 +409,6 @@ class DittoService:
                 return JSONResponse(status_code=400, content={"error": str(err)})
             return {
                 "ok": True,
-                "ownerKey": owner_key,
                 "portraitSha256": digest,
                 "cacheHit": cache_hit,
             }
@@ -391,6 +418,7 @@ class DittoService:
             request: Request,
             authorization: str | None = Header(default=None),
             x_linger_owner: str | None = Header(default=None),
+            x_linger_media_revision: str | None = Header(default=None),
         ):
             if not _verify_bearer(authorization):
                 return JSONResponse(status_code=401, content={"error": "UNAUTHORIZED"})
@@ -405,14 +433,14 @@ class DittoService:
             portrait_sha256: str | None = None
 
             if "multipart/form-data" in content_type:
-                form = await request.form()
-                audio_part = form.get("audio")
-                if audio_part is not None and hasattr(audio_part, "read"):
-                    audio_bytes = await audio_part.read()
-                portrait_part = form.get("portrait")
-                if portrait_part is not None and hasattr(portrait_part, "read"):
-                    portrait_bytes = await portrait_part.read()
-                portrait_sha256 = str(form.get("portraitSha256") or "").strip() or None
+                async with request.form(max_files=2) as form:
+                    audio_part = form.get("audio")
+                    if isinstance(audio_part, UploadFile):
+                        audio_bytes = await audio_part.read(dc.MAX_AUDIO_BYTES + 1)
+                    portrait_part = form.get("portrait")
+                    if isinstance(portrait_part, UploadFile):
+                        portrait_bytes = await portrait_part.read(dc.MAX_PORTRAIT_BYTES + 1)
+                    portrait_sha256 = str(form.get("portraitSha256") or "").strip() or None
             else:
                 return JSONResponse(status_code=400, content={"error": "MULTIPART_AUDIO_REQUIRED"})
 
@@ -427,6 +455,8 @@ class DittoService:
                 return JSONResponse(status_code=413, content={"error": "INVALID_PORTRAIT_SIZE"})
             if not portrait_bytes and not dc.normalize_sha256(portrait_sha256):
                 return JSONResponse(status_code=400, content={"error": "PORTRAIT_REQUIRED"})
+            if not x_linger_media_revision:
+                return JSONResponse(status_code=409, content={"error": "MEDIA_REVISION_REQUIRED"})
             owner_key = dc.derive_owner_hash(trusted_owner, salt=salt)
             started = time.monotonic()
             try:
@@ -441,6 +471,9 @@ class DittoService:
                     duration_sec = _transcode_audio_to_wav(src_audio, wav_audio, dc.MAX_DURATION_SEC)
                     with self._lock:
                         avatar_volume.reload()
+                        # A DELETE may have completed while this upload was in transit or transcoding.
+                        if not dc.current_media_revision(VOLUME_ROOT, owner_key, x_linger_media_revision):
+                            return JSONResponse(status_code=409, content={"error": "MEDIA_REVISION_EXPIRED"})
                         allowed, used_today = dc.check_and_record_turn_quota(
                             VOLUME_ROOT, owner_key, daily_limit=DAILY_QUOTA_PER_OWNER
                         )

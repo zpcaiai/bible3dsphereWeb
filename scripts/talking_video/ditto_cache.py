@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import time
 from pathlib import Path
@@ -65,6 +66,41 @@ def _owner_dir(volume_root: str | os.PathLike[str], area: str, owner_key: str) -
     if target.resolve() != target:
         raise ValueError("Unexpected link in media directory")
     return target
+
+
+def _media_revision(path: Path) -> str | None:
+    if path.is_symlink():
+        raise ValueError("Linked media revision")
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(33)
+    except FileNotFoundError:
+        return None
+    if not re.fullmatch(rb"[0-9a-f]{32}", data):
+        raise ValueError("Corrupt media revision")
+    return data.decode("ascii")
+
+
+def open_media_revision(volume_root: str | os.PathLike[str], owner_key: str) -> str:
+    """Open the current generation under the writer lock. Deletion also removes this file."""
+    path = _owner_dir(volume_root, "avatars", owner_key) / ".revision"
+    existing = _media_revision(path)
+    if existing is not None:
+        return existing
+    path.parent.mkdir(parents=True, exist_ok=True)
+    revision = secrets.token_hex(16)
+    with path.open("xb") as stream:
+        stream.write(revision.encode("ascii"))
+    return revision
+
+
+def current_media_revision(
+    volume_root: str | os.PathLike[str], owner_key: str, revision: str | None,
+) -> bool:
+    """Check freshness after reload under the writer lock, never create or refresh a grant."""
+    path = _owner_dir(volume_root, "avatars", owner_key) / ".revision"
+    return (isinstance(revision, str) and bool(re.fullmatch(r"[0-9a-f]{32}", revision))
+            and _media_revision(path) == revision)
 
 
 def avatar_cache_dir(volume_root: str | os.PathLike[str], owner_key: str, portrait_sha256: str) -> Path:
