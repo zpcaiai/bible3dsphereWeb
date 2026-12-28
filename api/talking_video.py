@@ -1,7 +1,7 @@
 """Fail-closed backend adapter for turn-based HD photo lip-sync video.
 
-Intended for the server-side runtime (HF Space backend or Python serverless) behind
-`POST /api/v1/digital-human/talking-video`.
+Vercel filesystem function for `/api/v1/digital-human/talking-video`.
+GET reports configuration only, without a provider call or any credential data.
 
 Required environment variables (never expose in frontend VITE_* variables):
   - TALKING_VIDEO_PROVIDER: e.g. "custom_gpu", "fal", "replicate", or "aliyun"
@@ -11,9 +11,9 @@ Required environment variables (never expose in frontend VITE_* variables):
 If unconfigured, responds with HTTP 503 so the frontend silently falls back to Ling'er's
 photo/3D preview without errors or fake video output.
 
-Owner identity is never taken from the browser. Render, bake and delete require a signed-in
+Owner identity is never taken from the browser. Render, bake, read and delete require a signed-in
 session, verified against TALKING_VIDEO_AUTH_ME_URL (default: the HF Space /api/auth/me), and the
-verified user id is forwarded to the GPU worker in the X-Linger-Owner header. Guests get 401.
+scoped account hash is forwarded in the X-Linger-Owner header. Guests get 401.
 """
 
 from __future__ import annotations
@@ -21,14 +21,15 @@ from __future__ import annotations
 from http.server import BaseHTTPRequestHandler
 from http.client import HTTPException, HTTPSConnection
 from urllib.parse import parse_qs, urlparse
+import hashlib
 import json
 import os
 import re
 
-MAX_POST_BYTES = 6 * 1024 * 1024  # 6 MB ceiling for multipart audio upload
-MAX_CLIP_BYTES = 20 * 1024 * 1024  # 20 MB ceiling for proxied MP4 clip playback
+MAX_POST_BYTES = 4 * 1024 * 1024
+MAX_CLIP_BYTES = 4 * 1024 * 1024
 MAX_OWNER_ID_CHARS = 256
-DEFAULT_TIMEOUT_SEC = 25
+DEFAULT_TIMEOUT_SEC = 90
 AUTH_TIMEOUT_SEC = 8
 DEFAULT_AUTH_ME_URL = "https://stephenzao-biblesphere.hf.space/api/auth/me"
 OWNER_HEADER = "X-Linger-Owner"
@@ -117,11 +118,16 @@ def parse_identity_payload(payload) -> str | None:
     user = payload.get("user")
     if not isinstance(user, dict):
         return None
+    tenants = [user[k] for k in ("tenant_id", "tenantId") if k in user and user[k] is not None]
+    if any(not isinstance(t, str) or not t.strip() or len(t) > 300 or t != tenants[0] for t in tenants):
+        return None
     for field in ("id", "email"):
         value = user.get(field)
         if isinstance(value, (str, int)) and not isinstance(value, bool):
             text = str(value).strip()
             if text and len(text) <= MAX_OWNER_ID_CHARS and all(ord(ch) >= 32 for ch in text):
+                if tenants:
+                    return json.dumps([tenants[0], field, text], separators=(",", ":"))
                 return text
     return None
 
@@ -206,7 +212,14 @@ def is_safe_https_url(value: str) -> bool:
     raw = value.strip()
     if not raw or len(raw) > 4096:
         return False
-    parsed = urlparse(raw)
+    if any(ch in '<>\\' or ch.isspace() or ord(ch) < 32 for ch in raw):
+        return False
+    try:
+        parsed = urlparse(raw)
+        if parsed.port == 0:
+            return False
+    except ValueError:
+        return False
     return (
         parsed.scheme == "https"
         and bool(parsed.hostname)
@@ -231,9 +244,20 @@ def load_provider_config(env=None):
     provider = (source.get("TALKING_VIDEO_PROVIDER") or "").strip().lower()
     endpoint = (source.get("TALKING_VIDEO_ENDPOINT") or "").strip()
     api_key = (source.get("TALKING_VIDEO_API_KEY") or "").strip()
-    if not provider or not is_safe_https_url(endpoint):
+    auth_url = (source.get("TALKING_VIDEO_AUTH_ME_URL") or DEFAULT_AUTH_ME_URL).strip()
+    if provider not in {"custom_gpu", "fal", "replicate", "aliyun"}:
         return None
-    if provider != "custom_gpu" and not api_key:
+    if not is_safe_https_url(endpoint) or not is_safe_https_url(auth_url):
+        return None
+    target = urlparse(endpoint)
+    if target.fragment or target.query or target.params:
+        return None
+    internal = provider == "custom_gpu" and target.hostname.endswith(".internal")
+    if not api_key and not internal:
+        return None
+    if any(ord(ch) < 33 or ord(ch) > 126 or ch in "<>" for ch in api_key):
+        return None
+    if target.hostname.endswith(".modal.run") and (provider != "custom_gpu" or not target.path.endswith("/render")):
         return None
     return {
         "provider": provider,
@@ -300,13 +324,13 @@ def _forward_to_provider(config, body_bytes: bytes, content_type: str, owner: st
         conn.close()
 
 
-def _fetch_provider_clip(config, clip_id: str, timeout_sec=DEFAULT_TIMEOUT_SEC):
+def _fetch_provider_clip(config, clip_id: str, owner: str, timeout_sec=DEFAULT_TIMEOUT_SEC):
     clip_url = build_clip_upstream_url(config["endpoint"], clip_id)
     if not clip_url:
         return 400, "", b""
     parsed = urlparse(clip_url)
     port = parsed.port or 443
-    headers = {"Accept": "video/mp4"}
+    headers = {"Accept": "video/mp4", OWNER_HEADER: owner}
     if config["api_key"]:
         headers["Authorization"] = f"Bearer {config['api_key']}"
     conn = HTTPSConnection(parsed.hostname, port, timeout=timeout_sec)
@@ -354,9 +378,15 @@ class handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _resolve_owner(self):
-        return resolve_owner_identity(self.headers.get("Cookie"), self.headers.get("Authorization"))
+        identity = resolve_owner_identity(self.headers.get("Cookie"), self.headers.get("Authorization"))
+        if identity is None:
+            return None
+        return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
     def do_GET(self):
+        if is_render_post_path(self.path):
+            self._send_json(200, {"schema": "linger-video/v1", "configured": load_provider_config() is not None})
+            return
         clip_id = extract_clip_id(self.path)
         if not clip_id:
             self._send_json(404, {"error": "CLIP_NOT_FOUND"})
@@ -365,8 +395,12 @@ class handler(BaseHTTPRequestHandler):
         if config is None:
             self._send_json(503, {"error": "TALKING_VIDEO_NOT_CONFIGURED"})
             return
+        owner = self._resolve_owner()
+        if owner is None:
+            self._send_json(401, {"error": "SIGN_IN_REQUIRED"})
+            return
         try:
-            status, content_type, data = _fetch_provider_clip(config, clip_id)
+            status, content_type, data = _fetch_provider_clip(config, clip_id, owner)
         except (OSError, HTTPException):
             self._send_json(502, {"error": "PROVIDER_UNREACHABLE"})
             return
@@ -378,7 +412,7 @@ class handler(BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.send_header("Content-Type", content_type)
-        self.send_header("Cache-Control", "private, max-age=3600")
+        self.send_header("Cache-Control", "private, no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -397,7 +431,7 @@ class handler(BaseHTTPRequestHandler):
             self._send_json(401, {"error": "SIGN_IN_REQUIRED"})
             return
         try:
-            status, _ = _delete_provider_avatar(config, owner)
+            status, raw = _delete_provider_avatar(config, owner)
         except (OSError, HTTPException):
             self._send_json(502, {"error": "PROVIDER_UNREACHABLE"})
             return
@@ -407,7 +441,15 @@ class handler(BaseHTTPRequestHandler):
         if status < 200 or status >= 300:
             self._send_json(502, {"error": "PROVIDER_ERROR", "upstreamStatus": status})
             return
-        self._send_json(200, {"ok": True, "deleted": True})
+        try:
+            receipt = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            receipt = None
+        if (not isinstance(receipt, dict) or receipt.get("ok") is not True
+                or not isinstance(receipt.get("deleted"), bool)):
+            self._send_json(502, {"error": "PROVIDER_INVALID_DELETE_RECEIPT"})
+            return
+        self._send_json(200, {"ok": True, "deleted": receipt["deleted"]})
 
     def do_POST(self):
         is_bake = is_avatar_bake_path(self.path)
@@ -436,11 +478,20 @@ class handler(BaseHTTPRequestHandler):
             })
             return
 
-        body_bytes = self.rfile.read(content_length)
-        content_type = self.headers.get("Content-Type", "application/json")
         owner = self._resolve_owner()
         if owner is None:
             self._send_json(401, {"error": "SIGN_IN_REQUIRED"})
+            return
+        if self.headers.get("X-Linger-Video-Consent") != "audio-portrait-v1":
+            self._send_json(403, {"error": "VIDEO_CONSENT_REQUIRED"})
+            return
+        content_type = self.headers.get("Content-Type", "")
+        if self.headers.get_content_type() != "multipart/form-data" or not self.headers.get_boundary():
+            self._send_json(415, {"error": "MULTIPART_REQUIRED"})
+            return
+        body_bytes = self.rfile.read(content_length)
+        if len(body_bytes) != content_length:
+            self._send_json(400, {"error": "TRUNCATED_PAYLOAD"})
             return
         if is_bake:
             bake_url = build_avatar_upstream_url(config["endpoint"], "bake")
@@ -486,7 +537,8 @@ class handler(BaseHTTPRequestHandler):
             return
 
         validated = validate_provider_response(parsed, config["provider"])
-        if validated is None:
+        if validated is None or (config["provider"] == "custom_gpu" and not re.fullmatch(
+                r"/api/v1/digital-human/talking-video/clips\?clip=[a-f0-9]{32}\.mp4", validated["videoUrl"])):
             self._send_json(502, {"error": "PROVIDER_INVALID_RESPONSE"})
             return
 

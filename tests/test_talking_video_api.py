@@ -1,7 +1,12 @@
 import json
 import importlib.util
+import os
 import pathlib
+import threading
 import unittest
+from http.client import HTTPConnection
+from http.server import HTTPServer
+from unittest.mock import patch
 
 MODULE_PATH = pathlib.Path(__file__).resolve().parents[1] / "api" / "talking_video.py"
 spec = importlib.util.spec_from_file_location("talking_video", MODULE_PATH)
@@ -193,6 +198,115 @@ class TalkingVideoAdapterTests(unittest.TestCase):
             {"source": "/api/:path*", "destination": "https://stephenzao-biblesphere.hf.space/api/:path*"},
             {"source": "/(.*)", "destination": "/index.html"},
         ])
+
+
+class TalkingVideoGatewayTests(unittest.TestCase):
+    route = "/api/v1/digital-human/talking-video"
+    clip_id = "0123456789abcdef0123456789abcdef"
+    config = {
+        "TALKING_VIDEO_PROVIDER": "custom_gpu",
+        "TALKING_VIDEO_ENDPOINT": "https://worker.modal.run/render",
+        "TALKING_VIDEO_API_KEY": "gateway-test-only",
+    }
+
+    def setUp(self):
+        server = HTTPServer(("127.0.0.1", 0), tv.handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.shutdown)
+        self.address = server.server_address
+        env = patch.dict(os.environ, self.config, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def request(self, method, path="", headers=None, body=None):
+        conn = HTTPConnection(*self.address, timeout=3)
+        try:
+            conn.request(method, self.route + path, body=body, headers=headers or {})
+            response = conn.getresponse()
+            return response.status, response.headers, response.read()
+        finally:
+            conn.close()
+
+    def test_status_exposes_only_configuration_and_never_starts_a_render(self):
+        with patch.object(tv, "_forward_to_provider", side_effect=AssertionError("unexpected render")):
+            for key in ("", "TALKING_VIDEO_API_KEY", "TALKING_VIDEO_ENDPOINT", "TALKING_VIDEO_PROVIDER"):
+                with patch.dict(os.environ, {key: ""} if key else {}):
+                    status, headers, raw = self.request("GET")
+                    self.assertEqual(status, 200)
+                    self.assertEqual(headers["Cache-Control"], "no-store")
+                    self.assertEqual(json.loads(raw), {"schema": "linger-video/v1", "configured": not key})
+        for endpoint in ("https://worker.modal.run", "https://worker.modal.run:bad/render",
+                         "https://<workspace>.modal.run/render", "https://worker.modal.run/render?access=example"):
+            self.assertIsNone(tv.load_provider_config({**self.config, "TALKING_VIDEO_ENDPOINT": endpoint}))
+        self.assertIsNone(tv.load_provider_config({**self.config, "TALKING_VIDEO_AUTH_ME_URL": "http://invalid/me"}))
+        self.assertIsNone(tv.load_provider_config({**self.config, "TALKING_VIDEO_PROVIDER": "unknown"}))
+
+    def test_clip_requires_verified_owner_and_forwards_their_scope_without_caching(self):
+        path = "/clips?clip=" + self.clip_id + ".mp4"
+        with patch.object(tv, "_fetch_provider_clip", side_effect=AssertionError("no guest playback")):
+            self.assertEqual(self.request("GET", path, {tv.OWNER_HEADER: "untrusted"})[0], 401)
+        with patch.object(tv, "resolve_owner_identity", return_value="user-17"), \
+                patch.object(tv, "_fetch_provider_clip", return_value=(200, "video/mp4", b"test media")) as fetch:
+            status, headers, data = self.request("GET", path, {tv.OWNER_HEADER: "another"})
+            self.assertEqual((status, data), (200, b"test media"))
+            self.assertIn("no-store", headers["Cache-Control"])
+            owner = fetch.call_args.args[2]
+            self.assertNotIn("user-17", owner)
+            self.assertNotIn("another", owner)
+            self.assertEqual(fetch.call_args.args[1], self.clip_id)
+        with patch.object(tv, "HTTPSConnection") as transport:
+            transport.return_value.getresponse.return_value.status = 404
+            tv._fetch_provider_clip(tv.load_provider_config(), self.clip_id, owner)
+            self.assertEqual(transport.return_value.request.call_args.kwargs["headers"][tv.OWNER_HEADER], owner)
+
+    def test_tenant_scopes_disjoint_and_ambiguous_identity_rejected(self):
+        def identity(**fields):
+            return tv.parse_identity_payload({"ok": True, "user": {"id": 12, **fields}})
+        self.assertNotEqual(identity(tenantId="A"), identity(tenantId="B"))
+        self.assertEqual(identity(tenantId="A"), identity(tenant_id="A"))
+        self.assertIsNone(identity(tenantId="A", tenant_id="B"))
+        self.assertIsNone(identity(tenant_id=[]))
+
+    def test_upload_requires_sign_in_and_an_explicit_video_choice(self):
+        headers = {"Content-Type": "multipart/form-data; boundary=x"}
+        self.assertEqual(self.request("POST", headers=headers, body=b"audio")[0], 401)
+        with patch.object(tv, "resolve_owner_identity", return_value="user-17"), \
+                patch.object(tv, "_forward_to_provider", return_value=(200, json.dumps({
+                    "videoUrl": "/clips/" + self.clip_id + ".mp4", "durationSec": 2,
+                }).encode())) as forward:
+            for path in ("", "/avatars/bake"):
+                status, _, data = self.request("POST", path, headers, b"audio")
+                self.assertEqual(status, 403)
+                self.assertEqual(json.loads(data)["error"], "VIDEO_CONSENT_REQUIRED")
+            forward.assert_not_called()
+            headers["X-Linger-Video-Consent"] = "audio-portrait-v1"
+            status, _, data = self.request("POST", headers=headers, body=b"audio")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(data)["videoUrl"], self.route + "/clips?clip=" + self.clip_id + ".mp4")
+            forward.assert_called_once()
+            forward.return_value = (200, json.dumps({
+                "videoUrl": "https://cdn.example.org/clips/" + self.clip_id + ".mp4",
+            }).encode())
+            self.assertEqual(self.request("POST", headers=headers, body=b"audio")[0], 502)
+            headers["Content-Type"] = "application/json"
+            self.assertEqual(self.request("POST", headers=headers, body=b"{}")[0], 415)
+            self.assertEqual(forward.call_count, 2)
+
+    def test_delete_requires_a_concrete_acknowledgement_even_on_http_200(self):
+        with patch.object(tv, "resolve_owner_identity", return_value="user-17"):
+            for raw in [b"<html>", b"{}", b'{"ok":false,"deleted":true}', b'{"ok":true,"deleted":1}']:
+                with patch.object(tv, "_delete_provider_avatar", return_value=(200, raw)):
+                    self.assertEqual(self.request("DELETE", "/avatars/me")[0], 502)
+            for deleted in (True, False):
+                expected = {"ok": True, "deleted": deleted}
+                raw = json.dumps(expected).encode()
+                with patch.object(tv, "_delete_provider_avatar", return_value=(200, raw)):
+                    status, _, data = self.request("DELETE", "/avatars/me")
+                    self.assertEqual(status, 200)
+                    self.assertEqual(json.loads(data), expected)
 
 
 if __name__ == "__main__":
