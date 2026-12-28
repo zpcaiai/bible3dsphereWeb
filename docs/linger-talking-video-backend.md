@@ -11,7 +11,7 @@
 | `TALKING_VIDEO_PROVIDER` | `custom_gpu`，要求实现下方私有接口 |
 | `TALKING_VIDEO_ENDPOINT` | 使用实际 HTTPS 服务地址，以 `/render` 结尾，不带参数和片段 |
 | `TALKING_VIDEO_API_KEY` | 与 GPU 服务端同名密钥一致，仅由密钥管理器注入 |
-| `TALKING_VIDEO_AUTH_ME_URL` | 默认 `https://stephenzao-biblesphere.hf.space/api/auth/me`，必须为本产品受信任的会话服务 |
+| `TALKING_VIDEO_AUTH_ME_URL` | 默认 `https://stephenzao-biblesphere.hf.space/api/auth/me`，必须为本产品受信任的 HTTPS 会话服务，禁止附带参数、查询串或片段 |
 
 在仓库根目录、对应角色已注入变量的隔离环境中运行下面的检查。每个角色单独运行，程序不加载 dotenv 文件，不访问网络，只列出问题字段名。
 
@@ -29,7 +29,7 @@ python3 -B -m scripts.talking_video.check_linger_config worker
 | 方法和路径 | 约束和结果 |
 | --- | --- |
 | `GET` 根路径 | 返回 `{"schema":"linger-video/v1","configured":false}` 或同结构的 true。只检查本地配置，不请求 GPU。 |
-| `POST /avatars/me` | 携带 `X-Linger-Video-Consent: audio-portrait-v1`，空正文。返回 `revision`，为当前账号的 32 位小写十六进制媒体版本。仅保存在本次授权的内存中。 |
+| `POST /avatars/me` | 勾选时发出，携带 `X-Linger-Video-Consent: audio-portrait-v1`，空正文。返回 `revision`，为当前账号的 32 位小写十六进制媒体版本。仅保存在本次授权的内存中。 |
 | `POST` 根路径 | 携带同意头及 `X-Linger-Media-Revision`。multipart 包含 `audio`、`lang`、`portrait` 和 `portraitSha256`。可复用已登记的同摘要头像。网页不上传回复正文、对话记录或账号 ID。 |
 | `POST /avatars/bake` | 同样要求同意和当前版本。multipart 的 `portrait` 必须为图片文件。返回 `ok`、`portraitSha256` 和 `cacheHit`。 |
 | `GET /clips?clip=<32位小写十六进制>.mp4` | 同源代理每次核验所属人。网关只接受私有路径。Cookie 和 Bearer 会话都先下载，检查非空、大小、MIME 以及服务端给出的 SHA-256，再创建临时 Blob URL。 |
@@ -37,7 +37,9 @@ python3 -B -m scripts.talking_video.check_linger_config worker
 
 同一轮渲染返回 `videoUrl`、`mimeType`、`durationSec`、`sha256`、`provider`、`cacheHit`。网关将服务端路径规范为表中的同源查询地址。网页会话只缓存按账号、租户、头像、声线和音频摘要分隔的短片引用，默认 45 分钟，最多 16 条。再次播放仍要重新取回文件。
 
-网关限制整个 multipart 和单个短片分别不超过 4 MiB。视频没有第二条音轨。等待头像、渲染和下载合计最多 15 到 30 秒，取决于文本长度。按“直接朗读”可提前跳过。取消、切换账号或失效后忽略迟到结果。已经送到服务端的任务可能仍会运行或计费。服务端在写入锁内核对媒体版本，删除前的旧版本无法重新写入。收到 409 后关闭本次授权，用户可以重新选择。
+每个页面在勾选时先申请媒体版本，最多等待 15 秒。此时可触发远端实例启动，不发送头像和语音。失败后恢复普通朗读，需重新勾选。服务端在写入锁内核对媒体版本。删除会使各页面已经取得的旧版本失效，即使当时还没有播放过。旧页面发起新渲染时可能仍会传输素材，服务端会拒绝旧版本写入并返回 409，网页随即关闭这次授权。页面之间不会实时同步勾选状态。
+
+网关限制整个 multipart 和单个短片分别不超过 4 MiB。视频没有第二条音轨。每次朗读从准备到播放器取得可显示首帧的总等待上限为 15 到 30 秒，取决于文本长度。按“直接朗读”可提前跳过。解码失败或超时会释放当前视频，继续普通朗读。停止、切换账号或失效后忽略迟到结果。已经送到服务端的任务可能仍会运行或计费。
 
 ## 故障与回退
 

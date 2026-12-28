@@ -23,7 +23,17 @@ function buildSilentWavBytes(durationMs = 800, sampleRate = 8000) {
 
 test.describe('Ling’er turn-based talking video', () => {
   test('plays synced talking video for signed-in reply, caches in sessionStorage, and deletes user data', async ({ page }) => {
+    await runLifecycle(page, false)
+  })
+
+  test('continues reading once when the optional player fails to load', async ({ page }) => {
+    await runLifecycle(page, true)
+  })
+
+  async function runLifecycle(page, failPlayer) {
     test.setTimeout(120_000)
+    const errors = []
+    page.on('pageerror', (error) => errors.push(error.message))
     let talkingVideoPosts = 0
     let consentHeader
     let multipart
@@ -37,8 +47,30 @@ test.describe('Ling’er turn-based talking video', () => {
     let downloads = 0
     let opened = 0
     let uploadRevision
+    let playerRequests = 0
+    let releasePlayer
+    const pendingPlayer = new Promise((resolve) => { releasePlayer = resolve })
+    await page.route(/\/JdtTalkingVideoPlayer-[\w-]+\.js(?:\?.*)?$/, async (route) => {
+      playerRequests += 1
+      await pendingPlayer
+      if (failPlayer) return route.abort('failed')
+      return route.continue()
+    })
 
     await page.addInitScript(() => {
+      // Observe play() on real detached Audio elements, retaining native playback.
+      const play = HTMLMediaElement.prototype.play
+      window.audioStartFrames = []
+      HTMLMediaElement.prototype.play = function (...args) {
+        if (this instanceof HTMLAudioElement && this.src.startsWith('blob:')) {
+          const frame = document.querySelector('[data-talking-video] video')
+          window.audioStartFrames.push(frame ? {
+            ready: frame.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA,
+            width: frame.videoWidth, height: frame.videoHeight,
+          } : null)
+        }
+        return Reflect.apply(play, this, args)
+      }
       localStorage.setItem('app-lang', 'zh')
       localStorage.setItem('bible-sphere-user', JSON.stringify({
         id: 'u-e2e-1',
@@ -155,11 +187,16 @@ test.describe('Ling’er turn-based talking video', () => {
     expect(talkingVideoPosts).toBe(0)
     expect(opened).toBe(0)
     expect(downloads).toBe(0)
+    const audioStarts = () => page.evaluate(() => window.audioStartFrames)
+    expect(await audioStarts()).toEqual([null])
     const settings = page.getByRole('button', { name: '设置语音、记忆与工具' })
     await settings.click()
     const optIn = page.getByRole('checkbox', { name: /灵儿头像和朗读音频/ })
     await expect(optIn).not.toBeChecked()
     await optIn.check()
+    await expect.poll(() => opened).toBe(1)
+    expect(talkingVideoPosts).toBe(0)
+    expect(downloads).toBe(0)
     await settings.click()
     await readBtn.click()
 
@@ -182,6 +219,27 @@ test.describe('Ling’er turn-based talking video', () => {
     } finally {
       releaseDownload()
     }
+    try {
+      await expect.poll(() => playerRequests).toBe(1)
+      await expect(skip).toBeVisible()
+      await expect(video).toBeHidden()
+      await expect(page.getByText('正在生成语音', { exact: true })).toBeVisible()
+      expect(await audioStarts()).toEqual([null])
+    } finally {
+      releasePlayer()
+    }
+    if (failPlayer) {
+      await expect.poll(audioStarts).toEqual([null, null])
+      await expect(skip).toHaveCount(0)
+      await expect(video).toBeHidden()
+      await expect(page.getByRole('button', { name: /停止朗读/ })).toHaveCount(0, { timeout: 15_000 })
+      expect(await audioStarts()).toEqual([null, null])
+      expect(errors).toEqual([])
+      expect(opened).toBe(1)
+      expect(talkingVideoPosts).toBe(1)
+      expect(downloads).toBe(1)
+      return
+    }
     await expect(video).toBeVisible({ timeout: 15_000 })
     await expect(video).toHaveAttribute('src', /^blob:/)
     await expect.poll(() => video.evaluate((el) => el.videoWidth)).toBe(64)
@@ -189,6 +247,7 @@ test.describe('Ling’er turn-based talking video', () => {
     expect(uploadRevision).toBe(revision)
     expect(downloads).toBe(1)
     await expect(skip).toHaveCount(0)
+    await expect.poll(audioStarts).toEqual([null, { ready: true, width: 64, height: 64 }])
     expect(talkingVideoPosts).toBe(1)
     expect(consentHeader).toBe('audio-portrait-v1')
     expect(multipart).toContain('name="audio"')
@@ -217,9 +276,14 @@ test.describe('Ling’er turn-based talking video', () => {
     await expect(optIn).not.toBeChecked()
     expect(deleteCalls).toBe(1)
     expect(await page.evaluate(() => sessionStorage.getItem('sp:linger:talking-video:v1'))).toBeNull()
+    expect(opened).toBe(1)
     await optIn.check()
     await expect(page.getByText('已删除你的口型视频数据。')).toHaveCount(0)
-    expect(opened).toBe(1)
+    await expect.poll(() => opened).toBe(2)
     expect(deleteCalls).toBe(1)
-  })
+    expect(talkingVideoPosts).toBe(1)
+    expect(downloads).toBe(1)
+    expect(await audioStarts()).toEqual([null, { ready: true, width: 64, height: 64 }])
+    expect(errors).toEqual([])
+  }
 })
