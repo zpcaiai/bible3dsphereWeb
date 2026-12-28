@@ -143,7 +143,7 @@ export function useJdtTalkingVideo({
     const live = () => active.current === turn && currentGrant.current === grant &&
       !controller.signal.aborted && !mediaElement?.ended && isCurrent()
     setTalkingVideo({ status: 'GENERATING' })
-    // Bound the entire wait, including the portrait and private clip download. A
+    // Bound everything through the first decoded frame, including player loading. A
     // slow provider may ignore abort, so release the audio caller independently.
     const waitMs = Math.min(talkingVideoTimeoutMs(text), 30000)
     const deadline = setTimeout(cancel, waitMs)
@@ -192,7 +192,20 @@ export function useJdtTalkingVideo({
       talkingVideoServiceRef.current = 'available'
       turn.cacheKey = video.cacheKey
       if (video.revoke) turn.objectUrl = video.videoUrl
-      setTalkingVideo({ url: video.videoUrl, status: 'READY', mediaElement })
+      // A downloaded blob can still be waiting on a lazy chunk or the decoder.
+      // Keep skip, stop and the original deadline alive until this exact player
+      // has a frame. A stale callback must never release another turn's audio.
+      return new Promise((resolve) => {
+        const onFirstFrame = () => {
+          if (!live()) return cancel()
+          controller.signal.removeEventListener('abort', resolve)
+          setTalkingVideo((current) => current?.onFirstFrame === onFirstFrame
+            ? { ...current, status: 'READY' } : current)
+          resolve()
+        }
+        controller.signal.addEventListener('abort', resolve, { once: true })
+        setTalkingVideo({ url: video.videoUrl, status: 'DECODING', mediaElement, onFirstFrame })
+      })
     })().catch(cancel)
     return Promise.race([prepared, cancelled]).finally(() => clearTimeout(deadline))
   }, [grant, portraitUrl, cacheScope, clearTalkingVideo, onMediaExpired])
@@ -228,8 +241,8 @@ export function useJdtTalkingVideo({
   }, [cacheScope, clearTalkingVideo, lang, onDeleteConfirmed])
 
   return {
-    talkingVideo: talkingVideo?.status === 'READY' ? talkingVideo : null,
-    preparingTalkingVideo: talkingVideo?.status === 'GENERATING',
+    talkingVideo: talkingVideo?.url ? talkingVideo : null,
+    preparingTalkingVideo: talkingVideo?.status === 'GENERATING' || talkingVideo?.status === 'DECODING',
     talkingVideoDeleteState,
     clearTalkingVideo,
     invalidateTalkingVideo,

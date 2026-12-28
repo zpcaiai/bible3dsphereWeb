@@ -50,6 +50,15 @@ function setupAudioAndMediaMocks() {
   return createdAudios
 }
 
+async function decodeFrame(video) {
+  Object.defineProperties(video, {
+    readyState: { value: 2 },
+    videoWidth: { value: 64 },
+    videoHeight: { value: 64 },
+  })
+  await act(async () => { fireEvent.loadedData(video) })
+}
+
 describe('JdtChat talking-video end-to-end integration', () => {
   beforeAll(async () => {
     await import('../digital-human/JdtTalkingVideoPlayer')
@@ -172,6 +181,9 @@ describe('JdtChat talking-video end-to-end integration', () => {
     fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
     fireEvent.click(screen.getAllByRole('button', { name: /朗读/ }).at(-1))
     const video = await screen.findByLabelText('灵儿说话视频', {}, { timeout: 4000 })
+    expect(createdAudios[1].playAttempts || 0).toBe(0)
+    await decodeFrame(video)
+    expect(createdAudios[1].playAttempts).toBe(1)
     expect(fetchMock).toHaveBeenCalledWith(clipUrl, expect.objectContaining({
       method: 'GET', credentials: 'same-origin', headers: {}, cache: 'no-store', redirect: 'error',
     }))
@@ -201,7 +213,10 @@ describe('JdtChat talking-video end-to-end integration', () => {
     // Second read-aloud of the same reply hits the cache (no second POST)
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:https://holiness.uk/verified-clip')
     fireEvent.click(screen.getAllByRole('button', { name: /朗读/ }).at(-1))
-    await screen.findByLabelText('灵儿说话视频', {}, { timeout: 4000 })
+    const replay = await screen.findByLabelText('灵儿说话视频', {}, { timeout: 4000 })
+    expect(createdAudios[2].playAttempts || 0).toBe(0)
+    await decodeFrame(replay)
+    expect(createdAudios[2].playAttempts).toBe(1)
     expect(talkingVideoPosts).toBe(1)
     expect(fetchMock.mock.calls.filter(([url]) => url === clipUrl)).toHaveLength(2)
     act(() => { createdAudios[2].finish() })
@@ -333,7 +348,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     expect(opened).toBe(2)
   })
 
-  it.each(['ready', 'skip', 'stop', 'unavailable', 'expired'])(
+  it.each(['ready', 'skip', 'stop', 'unavailable', 'expired', 'frame skip', 'frame stop', 'decode error'])(
     'holds the short audio until video preparation ends with %s', async (outcome) => {
       const audios = setupAudioAndMediaMocks()
       let settle, signal
@@ -382,19 +397,32 @@ describe('JdtChat talking-video end-to-end integration', () => {
           mimeType: 'video/mp4', durationSec: 1,
         }))
       })
-      if (outcome === 'ready') {
+      if (['ready', 'frame skip', 'frame stop', 'decode error'].includes(outcome)) {
         await waitFor(() => expect(finishDownload).toBeTypeOf('function'))
         expect(audios[0].playAttempts || 0).toBe(0)
         expect(screen.getByRole('button', { name: '直接朗读' })).toBeTruthy()
         await act(async () => finishDownload(new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'video/mp4' } })))
+        const waiting = await screen.findByLabelText('灵儿说话视频')
+        expect(waiting.closest('figure').dataset.talkingVideo).toBe('DECODING')
+        expect(audios[0].playAttempts || 0).toBe(0)
+        expect(screen.getByRole('button', { name: '直接朗读' })).toBeTruthy()
+        if (outcome === 'frame skip') fireEvent.click(screen.getByRole('button', { name: '直接朗读' }))
+        if (outcome === 'frame stop') fireEvent.click(screen.getByRole('button', { name: /停止朗读/ }))
+        if (outcome === 'decode error') fireEvent.error(waiting)
+        await decodeFrame(waiting)
+        if (outcome === 'ready') {
+          expect(waiting.closest('figure').dataset.talkingVideo).toBe('READY')
+        } else {
+          expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:https://holiness.uk/verified-clip')
+        }
       } else {
         expect(finishDownload).toBeUndefined()
       }
       expect(screen.queryByRole('button', { name: '直接朗读' })).toBeNull()
-      expect(audios[0].playAttempts || 0).toBe(outcome === 'stop' ? 0 : 1)
+      expect(audios[0].playAttempts || 0).toBe(outcome === 'stop' || outcome === 'frame stop' ? 0 : 1)
       if (outcome === 'ready') expect(await screen.findByLabelText('灵儿说话视频')).toBeTruthy()
       else expect(screen.queryByLabelText('灵儿说话视频')).toBeNull()
-      if (outcome !== 'stop') act(() => audios[0].finish())
+      if (outcome !== 'stop' && outcome !== 'frame stop') act(() => audios[0].finish())
       if (outcome === 'expired') {
         fireEvent.click(settings)
         const grant = await screen.findByRole('checkbox', { name: /灵儿头像和朗读音频/ })
@@ -408,6 +436,27 @@ describe('JdtChat talking-video end-to-end integration', () => {
       }
     },
   )
+
+  it('unchecks a failed activation and distinguishes it from deletion without sending media', async () => {
+    const writes = []
+    vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+      if (url.endsWith('/agent/meta')) return Response.json({ jdtConfigured: true })
+      if (init.method === 'POST') {
+        writes.push({ url, body: init.body })
+        return new Response('', { status: 503 })
+      }
+      if (url.endsWith('/talking-video')) return Response.json({ schema: 'linger-video/v1', configured: true })
+      return new Response('{}')
+    }))
+    render(<JdtChat user={{ id: 'alice' }} />)
+    fireEvent.click(screen.getByRole('checkbox'))
+    fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+    const grant = await screen.findByRole('checkbox', { name: /灵儿头像和朗读音频/ })
+    fireEvent.click(grant)
+    expect(await screen.findByText('暂时无法开启口型视频，仍可普通朗读。请稍后重新勾选。')).toBeTruthy()
+    expect(grant.checked).toBe(false)
+    expect(writes).toEqual([{ url: '/api/v1/digital-human/talking-video/avatars/me', body: undefined }])
+  })
 
   it('fails closed on missing or malformed configuration, retries without uploads and revokes on clearing a chat', async () => {
     let checks = 0
@@ -456,6 +505,42 @@ describe('JdtChat talking-video end-to-end integration', () => {
     expect(result).toBeUndefined()
     expect(fetchImpl).not.toHaveBeenCalled()
     expect(hook.result.current.talkingVideo).toBeNull()
+  })
+
+  it('uses the same deadline for a stalled decoder and ignores a frame delivered after timeout', async () => {
+    setupAudioAndMediaMocks()
+    vi.useFakeTimers()
+    try {
+      vi.stubGlobal('fetch', vi.fn(async (url) => {
+        if (url.endsWith('/avatars/me')) return Response.json({ revision: 'a'.repeat(32) })
+        if (url.endsWith('.webp')) return new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': 'image/webp' } })
+        if (url.includes('/clips?clip=')) return new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': 'video/mp4' } })
+        return Response.json({
+          videoUrl: '/api/v1/digital-human/talking-video/clips?clip=0123456789abcdef0123456789abcdef.mp4',
+          mimeType: 'video/mp4', durationSec: 1,
+        })
+      }))
+      const hook = renderHook(() => useJdtTalkingVideo({ signedIn: true, enabled: true, user: { id: 'a' } }))
+      let released = false
+      act(() => {
+        hook.result.current.launchTurnTalkingVideo({ audioBlob: new Blob(['hello']), text: '短句' })
+          .then(() => { released = true })
+      })
+      await vi.waitFor(async () => {
+        await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+        expect(hook.result.current.talkingVideo?.status).toBe('DECODING')
+      })
+      const { onFirstFrame } = hook.result.current.talkingVideo
+      expect(released).toBe(false)
+      await act(async () => { await vi.advanceTimersByTimeAsync(30000) })
+      expect(released).toBe(true)
+      expect(hook.result.current.talkingVideo).toBeNull()
+      act(() => onFirstFrame())
+      expect(hook.result.current.talkingVideo).toBeNull()
+      expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('shows preparation for the first clip and never waits indefinitely for a stalled portrait', async () => {

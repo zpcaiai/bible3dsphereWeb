@@ -18,7 +18,12 @@ import './jdt.css'
 
 const JdtAvatarStage = lazy(() => import('./JdtAvatarStage'))
 const ExpressiveAvatarStage = lazy(() => import('./ExpressiveAvatarStage'))
-const JdtTalkingVideoPlayer = lazy(() => import('./JdtTalkingVideoPlayer'))
+const JdtTalkingVideoPlayer = lazy(() => import('./JdtTalkingVideoPlayer').catch((error) => ({
+  default: function MissingVideoPlayer({ onError }) {
+    useEffect(() => { onError?.(error) }, [onError])
+    return null
+  },
+})))
 const JdtRealtimeInput = lazy(() => import('./JdtRealtimeInput'))
 const PORTRAIT_LOOP_URL = '/assets/digital-human/xiaodi/linger-preview-loop.webp'
 const DRAFT_LIMIT = 4000
@@ -1462,6 +1467,9 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
             {talkingVideoDeleteState && <p role="status">{({
               DELETING: lang === 'en' ? 'Deleting stored media…' : '正在删除口型视频数据…',
               DELETED: lang === 'en' ? 'Your talking-video data was deleted.' : '已删除你的口型视频数据。',
+              GRANT_FAILED: lang === 'en'
+                ? 'Video could not be enabled. You can still use audio. Select the checkbox again later.'
+                : '暂时无法开启口型视频，仍可普通朗读。请稍后重新勾选。',
               EXPIRED: lang === 'en'
                 ? 'Video permission expired. Audio will keep playing. Select the checkbox again to resume video.'
                 : '口型视频授权已失效，已切回普通朗读。需要时请重新勾选。',
@@ -1568,6 +1576,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
                     posterUrl={JDT_PORTRAIT_URL}
                     mediaElement={talkingVideo.mediaElement || null}
                     status={talkingVideo.status}
+                    onFirstFrame={talkingVideo.onFirstFrame}
                     lang={lang}
                     muted
                     onEnded={clearTalkingVideo}
