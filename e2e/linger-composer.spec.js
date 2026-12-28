@@ -11,8 +11,15 @@ async function checkComposer(page, state) {
     const button = box('.jdt-send-row button')
     const help = box('.jdt-input-help')
     const log = box('.jdt-messages')
+    const voiceOverflow = Array.from(card.querySelectorAll('.jdt-compose-voice-help button'), action => {
+      const row = action.parentElement.getBoundingClientRect()
+      const rect = action.getBoundingClientRect()
+      return Math.max(row.left - rect.left, rect.right - row.right,
+        action.scrollWidth - action.clientWidth, action.scrollHeight - action.clientHeight)
+    })
     return {
       screen: [innerWidth, innerHeight],
+      voiceOverflow: Math.max(0, ...voiceOverflow),
       bottomSpace: bounds.bottom - help.bottom,
       sendSpace: bounds.bottom - button.bottom,
       logHeight: log.height,
@@ -30,6 +37,7 @@ async function checkComposer(page, state) {
   expect.soft(geometry.bottomSpace, where + ' hint').toBeGreaterThanOrEqual(1)
   expect.soft(geometry.sendSpace, where + ' submit').toBeGreaterThanOrEqual(1)
   expect.soft(geometry.horizontalOverflow, where + ' width').toBeLessThanOrEqual(1)
+  expect.soft(geometry.voiceOverflow, where + ' voice permission label').toBeLessThanOrEqual(1)
   expect.soft(geometry.logHeight, where + ' history').toBeGreaterThanOrEqual(150)
   expect.soft(geometry.avatarWidth, where + ' avatar').toBe(96)
   expect.soft(geometry.inputGap, where + ' input').toBeGreaterThan(0)
@@ -38,6 +46,16 @@ async function checkComposer(page, state) {
   if (geometry.screen[0] <= 760) {
     expect.soft(geometry.sendWidth, where + ' full-width submit').toBeCloseTo(geometry.rowWidth, 0)
   }
+}
+
+async function checkNarrowResize(page, state) {
+  const original = page.viewportSize()
+  // The label can wrap again as the window narrows without crossing a breakpoint.
+  for (const width of [760, 390, 320]) {
+    await page.setViewportSize({ width, height: 720 })
+    await checkComposer(page, state)
+  }
+  await page.setViewportSize(original)
 }
 
 for (const lang of ['en', 'zh']) {
@@ -74,15 +92,25 @@ for (const lang of ['en', 'zh']) {
     await expect(button(english ? 'Hold to talk' : '按住说话')).toBeDisabled()
     await expect(send).toBeDisabled()
     await expect(page.locator('[data-expressive="ready"] canvas')).toBeVisible({ timeout: 60_000 })
+    const allow = button(english ? 'Allow recording and transcription' : '同意录音转写')
+    await expect(allow).toBeVisible()
+    await page.evaluate(() => document.fonts.ready.then(() => true))
     const mobile = page.viewportSize().width <= 760
-    for (const [width, height] of (mobile ? [[320, 640], [390, 844]] : [[1280, 920], [1280, 720], [800, 650]])) {
+    // A narrow desktop window reserves scrollbar space that a touch viewport can reclaim.
+    // Also cross the layout breakpoint and return without remounting the composer.
+    const sizes = mobile ? [[320, 640], [390, 844]] : [
+      [1280, 920], [1280, 720], [800, 650], [761, 650], [760, 650], [320, 640], [1280, 720], [800, 650],
+    ]
+    for (const [width, height] of sizes) {
       await page.setViewportSize({ width, height })
+      await expect(allow).toBeVisible()
       await checkComposer(page, 'voice')
     }
 
     await button(english ? 'Enable voice settings' : '开启语音设置').click()
     await expect(page.locator('.jdt-voice-controls')).toBeVisible()
     await checkComposer(page, 'settings')
+    await checkNarrowResize(page, 'open settings')
     await button(english ? 'Hide voice settings' : '收起语音设置').click()
     await button(english ? 'Switch to text' : '切换文字').click()
     await draft.fill(english ? 'Test' : '测试')
@@ -90,6 +118,7 @@ for (const lang of ['en', 'zh']) {
     await page.locator('.jdt-consent input').check()
     await expect(send).toBeEnabled()
     await checkComposer(page, 'text')
+    await checkNarrowResize(page, 'draft')
     await draft.press('Tab')
     await expect(send).toBeFocused()
     await send.press('Enter')
@@ -97,6 +126,7 @@ for (const lang of ['en', 'zh']) {
     await button(english ? 'Switch to voice' : '切换语音').click()
     await expect(voice).toBeVisible()
     await checkComposer(page, 'long reply')
+    await checkNarrowResize(page, 'long reply')
     const log = page.locator('.jdt-messages')
     await expect.poll(() => log.evaluate(node => {
       node.scrollTop = node.scrollHeight
