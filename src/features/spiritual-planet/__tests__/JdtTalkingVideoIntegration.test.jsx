@@ -21,7 +21,7 @@ function setupAudioAndMediaMocks() {
       this._listeners = new Map()
       createdAudios.push(this)
     }
-    play() { return Promise.resolve() }
+    play() { this.playAttempts = (this.playAttempts || 0) + 1; return Promise.resolve() }
     pause() { this.paused = true }
     load() {}
     removeAttribute(attr) { if (attr === 'src') this.src = '' }
@@ -203,6 +203,59 @@ describe('JdtChat talking-video end-to-end integration', () => {
     expect(sessionStorage.getItem(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).toBeNull()
     expect(screen.getByRole('checkbox', { name: /灵儿头像和朗读音频/ }).checked).toBe(false)
   })
+
+  it.each(['ready', 'skip', 'stop', 'unavailable'])(
+    'holds the short audio until video preparation ends with %s', async (outcome) => {
+      const audios = setupAudioAndMediaMocks()
+      let settle, signal
+      vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+        if (url.endsWith('/agent/meta')) return Response.json({ jdtConfigured: true })
+        if (url.endsWith('/agent/chat')) return Response.json({
+          agent: 'jdt', reply: '你好。', state: 'DRAFT', contentReviewState: 'UNREVIEWED_AI_DRAFT', speechApproved: false,
+        })
+        if (url.endsWith('/tts')) return new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': 'audio/mpeg' } })
+        if (url.endsWith('.webp')) return new Response(new Uint8Array([3, 4]), { headers: { 'Content-Type': 'image/webp' } })
+        if (url.endsWith('/talking-video')) {
+          if (init.method !== 'POST') return Response.json({ schema: 'linger-video/v1', configured: true })
+          signal = init.signal
+          return new Promise((resolve) => { settle = resolve })
+        }
+        return new Response('', { status: 404 })
+      }))
+      render(<JdtChat user={{ id: 'reader' }} />)
+      fireEvent.click(await screen.findByRole('checkbox'))
+      const input = screen.getByLabelText('发给灵儿的消息')
+      fireEvent.change(input, { target: { value: '你好' } })
+      fireEvent.submit(input.closest('form'))
+      await screen.findByText('你好。')
+      const settings = screen.getByRole('button', { name: '设置语音、记忆与工具' })
+      fireEvent.click(settings)
+      fireEvent.click(await screen.findByRole('checkbox', { name: /灵儿头像和朗读音频/ }))
+      fireEvent.click(settings)
+      fireEvent.click(screen.getAllByRole('button', { name: /朗读/ }).at(-1))
+      await waitFor(() => expect(settle).toBeTypeOf('function'))
+      expect(audios).toHaveLength(1)
+      expect(audios[0].playAttempts || 0).toBe(0)
+      const skip = screen.getByRole('button', { name: '直接朗读' })
+      if (outcome === 'skip') fireEvent.click(skip)
+      if (outcome === 'stop') fireEvent.click(screen.getByRole('button', { name: /停止朗读/ }))
+      if (outcome === 'skip' || outcome === 'stop') {
+        await waitFor(() => expect(signal.aborted).toBe(true))
+        expect(audios[0].playAttempts || 0).toBe(outcome === 'skip' ? 1 : 0)
+      }
+      await act(async () => {
+        settle(outcome === 'unavailable' ? new Response('', { status: 503 }) : Response.json({
+          videoUrl: '/api/v1/digital-human/talking-video/clips?clip=0123456789abcdef0123456789abcdef.mp4',
+          mimeType: 'video/mp4', durationSec: 1,
+        }))
+      })
+      expect(screen.queryByRole('button', { name: '直接朗读' })).toBeNull()
+      expect(audios[0].playAttempts || 0).toBe(outcome === 'stop' ? 0 : 1)
+      if (outcome === 'ready') expect(await screen.findByLabelText('灵儿说话视频')).toBeTruthy()
+      else expect(screen.queryByLabelText('灵儿说话视频')).toBeNull()
+      if (outcome !== 'stop') act(() => audios[0].finish())
+    },
+  )
 
   it('fails closed on missing or malformed configuration, retries without uploads and revokes on clearing a chat', async () => {
     let checks = 0

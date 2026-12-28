@@ -27,7 +27,9 @@ test.describe('Ling’er turn-based talking video', () => {
     let consentHeader
     let multipart
     let deleteCalls = 0
-    const clipPath = '/api/v1/digital-human/talking-video/clips/0123456789abcdef0123456789abcdef.mp4'
+    const clipPath = '/api/v1/digital-human/talking-video/clips?clip=0123456789abcdef0123456789abcdef.mp4'
+    let releaseRender
+    const pendingRender = new Promise((resolve) => { releaseRender = resolve })
 
     await page.addInitScript(() => {
       localStorage.setItem('app-lang', 'zh')
@@ -101,7 +103,7 @@ test.describe('Ling’er turn-based talking video', () => {
       }
       return r.continue()
     })
-    await page.route('**/api/v1/digital-human/talking-video', (r) => {
+    await page.route('**/api/v1/digital-human/talking-video', async (r) => {
       if (r.request().method() === 'GET') {
         return r.fulfill({ status: 200, json: { schema: 'linger-video/v1', configured: true } })
       }
@@ -109,6 +111,7 @@ test.describe('Ling’er turn-based talking video', () => {
         talkingVideoPosts += 1
         consentHeader = r.request().headers()['x-linger-video-consent']
         multipart = r.request().postDataBuffer()?.toString('latin1')
+        await pendingRender
         return r.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -138,7 +141,19 @@ test.describe('Ling’er turn-based talking video', () => {
     await readBtn.click()
 
     const video = page.getByLabel('灵儿说话视频')
+    const skip = page.getByRole('button', { name: '直接朗读' })
+    try {
+      await expect(skip).toBeVisible()
+      await expect.poll(() => talkingVideoPosts).toBe(1)
+      await expect(video).toBeHidden()
+      await settings.click()
+      await expect(page.getByText('正在生成语音', { exact: true })).toBeVisible()
+      await settings.click()
+    } finally {
+      releaseRender()
+    }
     await expect(video).toBeVisible({ timeout: 15_000 })
+    await expect(skip).toHaveCount(0)
     expect(talkingVideoPosts).toBe(1)
     expect(consentHeader).toBe('audio-portrait-v1')
     expect(multipart).toContain('name="audio"')

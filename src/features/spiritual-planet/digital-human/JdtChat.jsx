@@ -401,6 +401,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const videoEnabled = signedIn && consent && videoConsent && videoConfig === 'CONFIGURED' && !lipEnabled
   const {
     talkingVideo,
+    preparingTalkingVideo,
     talkingVideoDeleteState,
     clearTalkingVideo,
     invalidateTalkingVideo,
@@ -1046,11 +1047,13 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
 
     if (typeof globalThis.Audio === 'function') {
       let serverFailed = false
-      // Cover the response, audio body and media startup with one deadline.
-      session.startupTimer = setTimeout(() => {
+      // Video preparation has its own cancellable deadline. Keep the audio
+      // watchdog active for download and media startup, not that optional wait.
+      const armAudioStartup = () => setTimeout(() => {
         controller.abort()
         startBrowserUtterance()
       }, BUBBLE_STARTUP_TIMEOUT_MS)
+      session.startupTimer = armAudioStartup()
       try {
         const response = await fetch(`${API_BASE}/tts`, {
           method: 'POST',
@@ -1074,8 +1077,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
             session.revoke = source.revoke
             const audio = new globalThis.Audio(source.url)
             session.audio = audio
-            // Fire turn-based HD photo lip-sync video in parallel without delaying audio playback.
-            launchTurnTalkingVideo({
+            const videoReady = launchTurnTalkingVideo({
               audioBlob: blob,
               text: spokenText,
               langCode,
@@ -1084,6 +1086,12 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
               mediaElement: audio,
               isCurrent: () => bubbleGenRef.current === gen,
             })
+            if (videoReady) {
+              clearTimeout(session.startupTimer)
+              await videoReady
+              if (bubbleGenRef.current !== gen || controller.signal.aborted || session.audio !== audio) return
+              session.startupTimer = armAudioStartup()
+            }
             audio.onended = () => {
               finishPlayback(session.mediaStarted)
             }
@@ -1576,11 +1584,6 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
                   />
                 </Suspense>
               ) : portrait}
-              {talkingVideo?.status === 'GENERATING' && !talkingVideo.url && !lipEnabled && (
-                <p role="status" className="jdt-talking-video-status" data-talking-video="GENERATING">
-                  {lang === 'en' ? 'Generating talking video…' : '正在生成口型视频…'}
-                </p>
-              )}
               {lipEnabled && <div
                 className="jdt-compose-lipsync"
                 ref={lipHost}
@@ -1589,6 +1592,14 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
             </div>
             <div className="jdt-compose-avatar-actions">
               <span>{c.name}</span>
+              {preparingTalkingVideo && videoEnabled && <>
+                <span role="status" className="jdt-talking-video-status" data-talking-video="GENERATING">
+                  {lang === 'en' ? 'Preparing lip-sync video…' : '正在生成口型视频…'}
+                </span>
+                <button type="button" className="jdt-quiet" onClick={clearTalkingVideo}>
+                  {lang === 'en' ? 'Play audio now' : '直接朗读'}
+                </button>
+              </>}
               <button
                 type="button"
                 className={`jdt-quiet jdt-3d-toggle ${threeD && !lipEnabled ? 'is-active' : ''}`}
