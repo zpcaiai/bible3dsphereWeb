@@ -1203,9 +1203,9 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
       return { bytes, timing, contentType: bundle.contentType }
     }, {
       presenter,
-      onAudioLoaded: ({ bytes: copiedBytes, contentType, signal: playSignal, clock }) => {
+      onAudioLoaded: videoEnabled ? ({ bytes: copiedBytes, contentType, signal: playSignal, clock }) => {
         const { langCode, voiceName } = detectSpeechLocale(message.content, lang)
-        launchTurnTalkingVideo({
+        return launchTurnTalkingVideo({
           audioBlob: new Blob([copiedBytes], { type: contentType || 'audio/mpeg' }),
           text: message.content,
           langCode,
@@ -1214,7 +1214,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
           mediaElement: clock,
           isCurrent: () => !playSignal.aborted,
         })
-      },
+      } : null,
     })
   }
 
