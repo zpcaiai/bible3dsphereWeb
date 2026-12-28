@@ -1,4 +1,4 @@
-"""Vercel filesystem entrypoint for DELETE /api/v1/digital-human/talking-video/avatars/me."""
+"""Open or delete the signed-in caller's private media generation."""
 
 from __future__ import annotations
 
@@ -13,9 +13,16 @@ _SPEC.loader.exec_module(_ADAPTER)
 
 
 class handler(_ADAPTER.handler):
-    def do_DELETE(self):
+    def _route_me(self):
         parsed = urlparse(self.path or "")
         if parsed.path in ("", "/"):
             suffix = f"?{parsed.query}" if parsed.query else ""
             self.path = f"/api/v1/digital-human/talking-video/avatars/me{suffix}"
+
+    def do_POST(self):
+        self._route_me()
+        super().do_POST()
+
+    def do_DELETE(self):
+        self._route_me()
         super().do_DELETE()

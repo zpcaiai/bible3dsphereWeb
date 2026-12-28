@@ -4,7 +4,7 @@ Vercel filesystem function for `/api/v1/digital-human/talking-video`.
 GET reports configuration only, without a provider call or any credential data.
 
 Required environment variables (never expose in frontend VITE_* variables):
-  - TALKING_VIDEO_PROVIDER: e.g. "custom_gpu", "fal", "replicate", or "aliyun"
+  - TALKING_VIDEO_PROVIDER: "custom_gpu" implementing owner-scoped revisions and private clips
   - TALKING_VIDEO_ENDPOINT: HTTPS URL of the configured GPU lip-sync service
   - TALKING_VIDEO_API_KEY:  Bearer API key for the provider (optional only if explicitly omitted by custom internal GPU gateway)
 
@@ -33,6 +33,8 @@ DEFAULT_TIMEOUT_SEC = 90
 AUTH_TIMEOUT_SEC = 8
 DEFAULT_AUTH_ME_URL = "https://stephenzao-biblesphere.hf.space/api/auth/me"
 OWNER_HEADER = "X-Linger-Owner"
+REVISION_HEADER = "X-Linger-Media-Revision"
+REVISION_RE = re.compile(r"[a-f0-9]{32}")
 ALLOWED_MIME_TYPES = {"video/mp4", "video/webm", "video/quicktime"}
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 CLIP_PATH_RE = re.compile(r"^/(?:api/v1/digital-human/talking-video/)?clips/([a-f0-9]{32})\.mp4$")
@@ -245,19 +247,19 @@ def load_provider_config(env=None):
     endpoint = (source.get("TALKING_VIDEO_ENDPOINT") or "").strip()
     api_key = (source.get("TALKING_VIDEO_API_KEY") or "").strip()
     auth_url = (source.get("TALKING_VIDEO_AUTH_ME_URL") or DEFAULT_AUTH_ME_URL).strip()
-    if provider not in {"custom_gpu", "fal", "replicate", "aliyun"}:
+    if provider != "custom_gpu":
         return None
     if not is_safe_https_url(endpoint) or not is_safe_https_url(auth_url):
         return None
     target = urlparse(endpoint)
     if target.fragment or target.query or target.params:
         return None
-    internal = provider == "custom_gpu" and target.hostname.endswith(".internal")
+    internal = target.hostname.endswith(".internal")
     if not api_key and not internal:
         return None
     if any(ord(ch) < 33 or ord(ch) > 126 or ch in "<>" for ch in api_key):
         return None
-    if target.hostname.endswith(".modal.run") and (provider != "custom_gpu" or not target.path.endswith("/render")):
+    if not target.path.endswith("/render"):
         return None
     return {
         "provider": provider,
@@ -301,7 +303,8 @@ def validate_provider_response(payload, provider_name: str):
     }
 
 
-def _forward_to_provider(config, body_bytes: bytes, content_type: str, owner: str, timeout_sec=DEFAULT_TIMEOUT_SEC):
+def _forward_to_provider(config, body_bytes: bytes, content_type: str, owner: str,
+                         timeout_sec=DEFAULT_TIMEOUT_SEC, *, revision: str | None = None):
     parsed = urlparse(config["endpoint"])
     port = parsed.port or 443
     path = parsed.path or "/"
@@ -312,6 +315,8 @@ def _forward_to_provider(config, body_bytes: bytes, content_type: str, owner: st
         "Accept": "application/json",
         OWNER_HEADER: owner,
     }
+    if revision is not None:
+        headers[REVISION_HEADER] = revision
     if config["api_key"]:
         headers["Authorization"] = f"Bearer {config['api_key']}"
     conn = HTTPSConnection(parsed.hostname, port, timeout=timeout_sec)
@@ -451,9 +456,30 @@ class handler(BaseHTTPRequestHandler):
             return
         self._send_json(200, {"ok": True, "deleted": receipt["deleted"]})
 
+    def _open_media_session(self, config, owner):
+        target = build_avatar_upstream_url(config["endpoint"], "me")
+        if not target:
+            self._send_json(503, {"error": "TALKING_VIDEO_NOT_CONFIGURED"})
+            return
+        try:
+            status, raw = _forward_to_provider({**config, "endpoint": target}, b"", "", owner)
+        except (OSError, HTTPException):
+            self._send_json(502, {"error": "PROVIDER_UNREACHABLE"})
+            return
+        try:
+            receipt = json.loads(raw.decode("utf-8")) if status == 200 else None
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            receipt = None
+        revision = receipt.get("revision") if isinstance(receipt, dict) else None
+        if not isinstance(revision, str) or not REVISION_RE.fullmatch(revision):
+            self._send_json(502, {"error": "PROVIDER_INVALID_REVISION"})
+            return
+        self._send_json(200, {"revision": revision})
+
     def do_POST(self):
         is_bake = is_avatar_bake_path(self.path)
-        if not is_bake and not is_render_post_path(self.path):
+        is_open = is_avatar_delete_path(self.path)
+        if not is_open and not is_bake and not is_render_post_path(self.path):
             self._send_json(404, {"error": "NOT_FOUND"})
             return
 
@@ -472,7 +498,10 @@ class handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "INVALID_CONTENT_LENGTH"})
             return
 
-        if content_length <= 0 or content_length > MAX_POST_BYTES:
+        if is_open and (content_length != 0 or self.headers.get("Transfer-Encoding")):
+            self._send_json(400, {"error": "BODY_NOT_ALLOWED"})
+            return
+        if not is_open and not (0 < content_length <= MAX_POST_BYTES):
             self._send_json(413 if content_length > MAX_POST_BYTES else 400, {
                 "error": "INVALID_PAYLOAD_SIZE",
             })
@@ -484,6 +513,13 @@ class handler(BaseHTTPRequestHandler):
             return
         if self.headers.get("X-Linger-Video-Consent") != "audio-portrait-v1":
             self._send_json(403, {"error": "VIDEO_CONSENT_REQUIRED"})
+            return
+        if is_open:
+            self._open_media_session(config, owner)
+            return
+        revision = self.headers.get(REVISION_HEADER, "")
+        if not REVISION_RE.fullmatch(revision):
+            self._send_json(409, {"error": "MEDIA_REVISION_REQUIRED"})
             return
         content_type = self.headers.get("Content-Type", "")
         if self.headers.get_content_type() != "multipart/form-data" or not self.headers.get_boundary():
@@ -498,31 +534,16 @@ class handler(BaseHTTPRequestHandler):
             if not bake_url:
                 self._send_json(503, {"error": "TALKING_VIDEO_NOT_CONFIGURED"})
                 return
-            bake_config = {**config, "endpoint": bake_url}
-            try:
-                status, raw = _forward_to_provider(bake_config, body_bytes, content_type, owner)
-            except (OSError, HTTPException):
-                self._send_json(502, {"error": "PROVIDER_UNREACHABLE"})
-                return
-            if status < 200 or status >= 300:
-                self._send_json(502, {"error": "PROVIDER_ERROR", "upstreamStatus": status})
-                return
-            try:
-                parsed = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                self._send_json(502, {"error": "PROVIDER_INVALID_JSON"})
-                return
-            if not isinstance(parsed, dict):
-                self._send_json(502, {"error": "PROVIDER_INVALID_RESPONSE"})
-                return
-            self._send_json(200, parsed)
-            return
+            config = {**config, "endpoint": bake_url}
         try:
-            status, raw = _forward_to_provider(config, body_bytes, content_type, owner)
+            status, raw = _forward_to_provider(config, body_bytes, content_type, owner, revision=revision)
         except (OSError, HTTPException):
             self._send_json(502, {"error": "PROVIDER_UNREACHABLE"})
             return
 
+        if status == 409:
+            self._send_json(409, {"error": "MEDIA_REVISION_EXPIRED"})
+            return
         if status == 429:
             self._send_json(429, {"error": "DAILY_QUOTA_REACHED"})
             return
@@ -536,9 +557,17 @@ class handler(BaseHTTPRequestHandler):
             self._send_json(502, {"error": "PROVIDER_INVALID_JSON"})
             return
 
+        if is_bake:
+            digest = parsed.get("portraitSha256") if isinstance(parsed, dict) else None
+            if (not isinstance(digest, str) or not SHA256_RE.fullmatch(digest)
+                    or parsed.get("ok") is not True or not isinstance(parsed.get("cacheHit"), bool)):
+                self._send_json(502, {"error": "PROVIDER_INVALID_RESPONSE"})
+                return
+            self._send_json(200, {"ok": True, "portraitSha256": digest, "cacheHit": parsed["cacheHit"]})
+            return
         validated = validate_provider_response(parsed, config["provider"])
-        if validated is None or (config["provider"] == "custom_gpu" and not re.fullmatch(
-                r"/api/v1/digital-human/talking-video/clips\?clip=[a-f0-9]{32}\.mp4", validated["videoUrl"])):
+        if validated is None or not re.fullmatch(
+                r"/api/v1/digital-human/talking-video/clips\?clip=[a-f0-9]{32}\.mp4", validated["videoUrl"]):
             self._send_json(502, {"error": "PROVIDER_INVALID_RESPONSE"})
             return
 

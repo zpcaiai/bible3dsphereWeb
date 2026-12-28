@@ -243,6 +243,80 @@ class TalkingVideoGatewayTests(unittest.TestCase):
             self.assertIsNone(tv.load_provider_config({**self.config, "TALKING_VIDEO_ENDPOINT": endpoint}))
         self.assertIsNone(tv.load_provider_config({**self.config, "TALKING_VIDEO_AUTH_ME_URL": "http://invalid/me"}))
         self.assertIsNone(tv.load_provider_config({**self.config, "TALKING_VIDEO_PROVIDER": "unknown"}))
+        for provider in ("fal", "replicate", "aliyun"):
+            with patch.dict(os.environ, {"TALKING_VIDEO_PROVIDER": provider,
+                                         "TALKING_VIDEO_ENDPOINT": "https://gpu.example.org/render"}):
+                self.assertEqual(json.loads(self.request("GET")[2]), {"schema": "linger-video/v1", "configured": False})
+                self.assertEqual(self.request("POST", "/avatars/me")[0], 503)
+        self.assertIsNone(tv.load_provider_config({**self.config, "TALKING_VIDEO_ENDPOINT": "https://gpu.example.org"}))
+
+    def test_open_requires_auth_consent_no_upload_and_a_real_revision_receipt(self):
+        headers = {"X-Linger-Video-Consent": "audio-portrait-v1", tv.OWNER_HEADER: "browser"}
+        self.assertEqual(self.request("POST", "/avatars/me", headers)[0], 401)
+        with patch.object(tv, "resolve_owner_identity", return_value="user-17"), \
+                patch.object(tv, "_forward_to_provider") as forward:
+            self.assertEqual(self.request("POST", "/avatars/me")[0], 403)
+            self.assertEqual(self.request("POST", "/avatars/me", headers, b"audio")[0], 400)
+            forward.assert_not_called()
+            for bad in (b"{}", b"null", b"invalid", b'{"revision":1}', b'{"revision":"expired"}'):
+                forward.return_value = (200, bad)
+                self.assertEqual(self.request("POST", "/avatars/me", headers)[0], 502)
+            forward.return_value = (200, json.dumps({"revision": "a" * 32, "owner": "private"}).encode())
+            status, response_headers, data = self.request("POST", "/avatars/me", headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(data), {"revision": "a" * 32})
+            self.assertIn("no-store", response_headers["Cache-Control"])
+            config, body, _, owner = forward.call_args.args
+            self.assertEqual(config["endpoint"], "https://worker.modal.run/avatars/me")
+            self.assertEqual(body, b"")
+            self.assertRegex(owner, r"^[0-9a-f]{64}$")
+            self.assertNotEqual(owner, "browser")
+            forward.side_effect = OSError("closed")
+            self.assertEqual(self.request("POST", "/avatars/me", headers)[0], 502)
+
+    def test_literal_me_function_handles_root_path_for_post_and_delete(self):
+        path = MODULE_PATH.parent / "v1/digital-human/talking-video/avatars/me.py"
+        spec = importlib.util.spec_from_file_location("me_entry", path)
+        entry = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(entry)
+        server = HTTPServer(("127.0.0.1", 0), entry.handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.shutdown)
+        self.address = server.server_address
+        self.route = "/"
+        with patch.object(entry._ADAPTER, "resolve_owner_identity", return_value="user-17"), \
+                patch.object(entry._ADAPTER, "_forward_to_provider", return_value=(
+                    200, json.dumps({"revision": self.clip_id}).encode())), \
+                patch.object(entry._ADAPTER, "_delete_provider_avatar", return_value=(
+                    200, b'{"ok":true,"deleted":true}')):
+            headers = {"X-Linger-Video-Consent": "audio-portrait-v1"}
+            self.assertEqual(json.loads(self.request("POST", headers=headers)[2]), {"revision": self.clip_id})
+            self.assertEqual(json.loads(self.request("DELETE")[2]), {"ok": True, "deleted": True})
+
+    def test_expired_revision_is_never_renewed_by_an_upload(self):
+        headers = {"X-Linger-Video-Consent": "audio-portrait-v1", "Content-Type": "multipart/form-data; boundary=x"}
+        with patch.object(tv, "resolve_owner_identity", return_value="user-17"), \
+                patch.object(tv, "_forward_to_provider", return_value=(409, b"expired upstream")) as forward:
+            for path in ("", "/avatars/bake"):
+                for rev in ("", "b" * 31, "x" * 32, "0" * 33):
+                    headers["X-Linger-Media-Revision"] = rev
+                    self.assertEqual(self.request("POST", path, headers, b"audio")[0], 409)
+            forward.assert_not_called()
+            headers["X-Linger-Media-Revision"] = "b" * 32
+            for path in ("", "/avatars/bake"):
+                status, _, data = self.request("POST", path, headers, b"audio")
+                self.assertEqual(status, 409)
+                self.assertEqual(json.loads(data), {"error": "MEDIA_REVISION_EXPIRED"})
+                self.assertEqual(forward.call_args.kwargs["revision"], "b" * 32)
+            self.assertEqual(forward.call_count, 2)
+        with patch.object(tv, "HTTPSConnection") as transport:
+            tv._forward_to_provider(tv.load_provider_config(), b"audio", headers["Content-Type"], "user-17",
+                                    revision="b" * 32)
+            sent = transport.return_value.request.call_args.kwargs["headers"]
+            self.assertEqual(sent["X-Linger-Media-Revision"], "b" * 32)
 
     def test_clip_requires_verified_owner_and_forwards_their_scope_without_caching(self):
         path = "/clips?clip=" + self.clip_id + ".mp4"
@@ -283,10 +357,12 @@ class TalkingVideoGatewayTests(unittest.TestCase):
                 self.assertEqual(json.loads(data)["error"], "VIDEO_CONSENT_REQUIRED")
             forward.assert_not_called()
             headers["X-Linger-Video-Consent"] = "audio-portrait-v1"
+            headers["X-Linger-Media-Revision"] = "a" * 32
             status, _, data = self.request("POST", headers=headers, body=b"audio")
             self.assertEqual(status, 200)
             self.assertEqual(json.loads(data)["videoUrl"], self.route + "/clips?clip=" + self.clip_id + ".mp4")
             forward.assert_called_once()
+            self.assertEqual(forward.call_args.kwargs["revision"], "a" * 32)
             forward.return_value = (200, json.dumps({
                 "videoUrl": "https://cdn.example.org/clips/" + self.clip_id + ".mp4",
             }).encode())
@@ -294,6 +370,22 @@ class TalkingVideoGatewayTests(unittest.TestCase):
             headers["Content-Type"] = "application/json"
             self.assertEqual(self.request("POST", headers=headers, body=b"{}")[0], 415)
             self.assertEqual(forward.call_count, 2)
+
+    def test_bake_validates_and_limits_receipts(self):
+        headers = {"X-Linger-Video-Consent": "audio-portrait-v1", "X-Linger-Media-Revision": self.clip_id,
+                   "Content-Type": "multipart/form-data; boundary=x"}
+        receipt = {"ok": True, "portraitSha256": "c" * 64, "cacheHit": False}
+        with patch.object(tv, "resolve_owner_identity", return_value="user-17"), \
+                patch.object(tv, "_forward_to_provider") as forward:
+            for bad in ([], {}, {**receipt, "portraitSha256": "bad"}, {**receipt, "ok": False},
+                        {**receipt, "cacheHit": 1}):
+                forward.return_value = (200, json.dumps(bad).encode())
+                self.assertEqual(self.request("POST", "/avatars/bake", headers, b"portrait")[0], 502)
+            forward.return_value = (200, json.dumps({**receipt, "extra": "unknown"}).encode())
+            status, _, data = self.request("POST", "/avatars/bake", headers, b"portrait")
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(data), receipt)
+            self.assertEqual(forward.call_args.args[0]["endpoint"], "https://worker.modal.run/bake")
 
     def test_delete_requires_a_concrete_acknowledgement_even_on_http_200(self):
         with patch.object(tv, "resolve_owner_identity", return_value="user-17"):
