@@ -9,6 +9,7 @@ import {
   deleteMyTalkingVideoData,
   estimateSpeechSeconds,
   isValidVideoUrl,
+  prepareTalkingVideoGrant,
   requestTalkingVideo,
   talkingVideoCacheKey,
   talkingVideoTimeoutMs,
@@ -358,6 +359,62 @@ describe('JdtTalkingVideo', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(4)
   })
 
+  it.each([
+    ['expired', 'EXPIRED'], ['substituted', 'EXPIRED'], ['unconfirmed', 'INVALID'],
+    ['malformed', 'INVALID'], ['dropped', 'ERROR'], ['cancelled', 'ABORTED'],
+    ['signed out', 'SIGN_IN_REQUIRED'],
+  ])('keeps both files local when a previously bound grant is %s', async (outcome, expected) => {
+    const revision = 'c'.repeat(32)
+    const headers = { Authorization: 'Bearer session', 'X-Linger-Video-Consent': 'audio-portrait-v1' }
+    const mediaGrant = {}
+    const controller = new AbortController()
+    const fetchImpl = vi.fn(async () => {
+      if (outcome === 'expired') return new Response('', { status: 409 })
+      if (outcome === 'signed out') return new Response('', { status: 401 })
+      if (outcome === 'substituted') return Response.json({ current: true, revision: 'd'.repeat(32) })
+      if (outcome === 'unconfirmed') return Response.json({ revision, current: 'true' })
+      if (outcome === 'malformed') return new Response('not JSON')
+      if (outcome === 'dropped') throw new TypeError('offline')
+      controller.abort()
+      return Response.json({ current: true, revision })
+    })
+    fetchImpl.mockResolvedValueOnce(Response.json({ revision }))
+    vi.stubGlobal('fetch', fetchImpl)
+    const args = { mediaGrant, headers, signal: controller.signal }
+    expect(await prepareTalkingVideoGrant(args)).toEqual({ ok: true })
+    const turn = () => requestTalkingVideo({ ...args, audioBlob: new Blob(['voice']), portraitBlob: new Blob(['face']) })
+    expect(await turn()).toMatchObject({ ok: false, reason: expected })
+    if (expected === 'EXPIRED') expect(await turn()).toMatchObject({ ok: false, reason: 'EXPIRED' })
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    expect(fetchImpl).toHaveBeenNthCalledWith(2, '/api/v1/digital-human/talking-video/avatars/me', expect.objectContaining({
+      method: 'GET', cache: 'no-store', redirect: 'error', credentials: 'same-origin',
+      headers: { ...headers, 'X-Linger-Media-Revision': revision },
+    }))
+    for (const [, init] of fetchImpl.mock.calls) expect(init.body).toBeUndefined()
+    expect(fetchImpl.mock.calls[1][1].signal.aborted).toBe(outcome === 'cancelled')
+  })
+
+  it('never reactivates a grant on a delayed check after another turn has seen expiry', async () => {
+    const revision = 'a'.repeat(32)
+    const args = { mediaGrant: {}, headers: { 'X-Linger-Video-Consent': 'audio-portrait-v1' }, signal: new AbortController().signal }
+    let release
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(Response.json({ revision }))
+      .mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+      .mockResolvedValueOnce(new Response('', { status: 409 }))
+    vi.stubGlobal('fetch', fetchImpl)
+    expect(await prepareTalkingVideoGrant(args)).toEqual({ ok: true })
+    const turn = () => requestTalkingVideo({ ...args, audioBlob: new Blob(['voice']) })
+    const pending = turn()
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    expect((await turn()).reason).toBe('EXPIRED')
+    release(Response.json({ current: true, revision }))
+    expect((await pending).reason).toBe('EXPIRED')
+    expect((await turn()).reason).toBe('EXPIRED')
+    expect(fetchImpl.mock.calls.map(([, init]) => init.method)).toEqual(['POST', 'GET', 'GET'])
+    for (const [, init] of fetchImpl.mock.calls) expect(init.body).toBeUndefined()
+  })
+
   it('sends no audio if grant acquisition fails, is malformed or was cancelled', async () => {
     for (const outcome of ['denied', 'invalid', 'aborted']) {
       const controller = new AbortController()
@@ -416,11 +473,14 @@ describe('JdtTalkingVideo', () => {
     expect((await requestTalkingVideo(args)).reason).toBe('SIGN_IN_REQUIRED')
     expect(args.cache.get(result.cacheKey)).toBeNull()
     expect(fetchImpl).toHaveBeenCalledTimes(4)
+    fetchImpl.mockResolvedValueOnce(Response.json({ current: true, revision: 'a'.repeat(32) }))
     fetchImpl.mockResolvedValueOnce(new Response(JSON.stringify({ videoUrl: 'https://cdn.example.org/clip.mp4' })))
     expect((await requestTalkingVideo(args)).ok).toBe(false)
-    expect(fetchImpl).toHaveBeenCalledTimes(5)
-    expect(fetchImpl.mock.calls.filter(([url]) => url.endsWith('/avatars/me'))).toHaveLength(1)
+    expect(fetchImpl).toHaveBeenCalledTimes(6)
+    expect(fetchImpl.mock.calls.filter(([url]) => url.endsWith('/avatars/me')).map(([, init]) => init.method)).toEqual(['POST', 'GET'])
     expect(fetchImpl.mock.calls[4][1].headers['X-Linger-Media-Revision']).toBe('a'.repeat(32))
+    expect(fetchImpl.mock.calls[5][1].headers['X-Linger-Media-Revision']).toBe('a'.repeat(32))
+    expect(fetchImpl.mock.calls[5][1].body).toBeInstanceOf(FormData)
     expect(createObjectURL).toHaveBeenCalledTimes(1)
   })
 

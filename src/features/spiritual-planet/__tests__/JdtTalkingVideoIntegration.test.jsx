@@ -130,6 +130,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
         return new Response(bytes, { headers: { 'Content-Type': 'video/mp4' } })
       }
       if (url.endsWith('/talking-video/avatars/me') && method === 'POST') return Response.json({ revision })
+      if (url.endsWith('/talking-video/avatars/me') && method === 'GET') return Response.json({ current: true, revision })
       if (url.endsWith('/v1/digital-human/talking-video/avatars/me') && method === 'DELETE') {
         deleteCalls += 1
         return new Response(JSON.stringify({ ok: true, deleted: true }), {
@@ -219,6 +220,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     expect(createdAudios[2].playAttempts).toBe(1)
     expect(talkingVideoPosts).toBe(1)
     expect(fetchMock.mock.calls.filter(([url]) => url === clipUrl)).toHaveLength(2)
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/avatars/me')).map(([, init]) => init.method)).toEqual(['POST', 'GET'])
     act(() => { createdAudios[2].finish() })
 
     // Signed-in user deletes their talking-video data
@@ -238,12 +240,19 @@ describe('JdtChat talking-video end-to-end integration', () => {
     const original = 'a'.repeat(32)
     let current = original
     const attempted = []
+    const checked = []
     const fetchImpl = vi.fn(async (url, init) => {
       if (init.method === 'DELETE') {
         current = 'b'.repeat(32)
         return Response.json({ ok: true, deleted: true })
       }
-      if (url.endsWith('/avatars/me')) return Response.json({ revision: current })
+      if (url.endsWith('/avatars/me') && init.method === 'GET') {
+        const expected = init.headers['X-Linger-Media-Revision']
+        checked.push(expected)
+        expect(init.body).toBeUndefined()
+        return expected === current ? Response.json({ current: true, revision: current }) : new Response('', { status: 409 })
+      }
+      if (url.endsWith('/avatars/me') && init.method === 'POST') return Response.json({ revision: current })
       if (url.endsWith('.webp')) return new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': 'image/webp' } })
       const revision = init.headers['X-Linger-Media-Revision']
       attempted.push(revision)
@@ -269,13 +278,16 @@ describe('JdtChat talking-video end-to-end integration', () => {
     const speak = () => other.result.current.launchTurnTalkingVideo({ audioBlob: new Blob(['first']) })
     await act(async () => { await speak() })
     expect(other.result.current.talkingVideoDeleteState).toBe('EXPIRED')
-    expect(attempted).toEqual([original])
+    expect(checked).toEqual([original])
+    expect(attempted).toEqual([])
     await act(async () => { await speak() })
-    expect(attempted).toEqual([original])
+    expect(checked).toEqual([original])
+    expect(attempted).toEqual([])
     other.rerender({ ...options, enabled: false })
     other.rerender(options)
     await act(async () => { await speak() })
-    expect(attempted).toEqual([original, current])
+    expect(checked).toEqual([original, current])
+    expect(attempted).toEqual([current])
     expect(fetchImpl.mock.calls.filter(([url, init]) => url.endsWith('/avatars/me') && init.method === 'POST')).toHaveLength(3)
   })
 
@@ -323,9 +335,9 @@ describe('JdtChat talking-video end-to-end integration', () => {
     const fetchImpl = vi.fn(async (url, init) => {
       if (url.endsWith('.webp')) return new Response(new Uint8Array([3, 4]), { headers: { 'Content-Type': 'image/webp' } })
       if (url.endsWith('/avatars/me')) {
-        opened += 1
+        if (init.method === 'POST') opened += 1
         expect(init.body).toBeUndefined()
-        return Response.json({ revision: String(opened).repeat(32) })
+        return Response.json({ current: init.method === 'GET', revision: String(opened).repeat(32) })
       }
       revisions.push(init.headers['X-Linger-Media-Revision'])
       return new Response('', { status: revisions.length === 2 ? 409 : 429 })
@@ -360,7 +372,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
         })
         if (url.endsWith('/tts')) return new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': 'audio/mpeg' } })
         if (url.endsWith('.webp')) return new Response(new Uint8Array([3, 4]), { headers: { 'Content-Type': 'image/webp' } })
-        if (url.endsWith('/avatars/me')) return Response.json({ revision: 'a'.repeat(32) })
+        if (url.endsWith('/avatars/me')) return Response.json({ current: true, revision: 'a'.repeat(32) })
         if (url.includes('/talking-video/clips?clip=')) return new Promise((resolve) => { finishDownload = resolve })
         if (url.endsWith('/talking-video')) {
           if (init.method !== 'POST') return Response.json({ schema: 'linger-video/v1', configured: true })
@@ -512,7 +524,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     vi.useFakeTimers()
     try {
       vi.stubGlobal('fetch', vi.fn(async (url) => {
-        if (url.endsWith('/avatars/me')) return Response.json({ revision: 'a'.repeat(32) })
+        if (url.endsWith('/avatars/me')) return Response.json({ current: true, revision: 'a'.repeat(32) })
         if (url.endsWith('.webp')) return new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': 'image/webp' } })
         if (url.includes('/clips?clip=')) return new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': 'video/mp4' } })
         return Response.json({
@@ -578,7 +590,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     const fetchMock = vi.fn(async (input, init = {}) => {
       const url = typeof input === 'string' ? input : input?.url || ''
       const method = (init.method || 'GET').toUpperCase()
-      if (url.endsWith('/avatars/me') && method === 'POST') return Response.json({ revision: 'a'.repeat(32) })
+      if (url.endsWith('/avatars/me')) return Response.json({ current: method === 'GET', revision: 'a'.repeat(32) })
       if (url.endsWith('.webp')) {
         return new Response(new Uint8Array([82, 73, 70, 70]), { status: 200, headers: { 'Content-Type': 'image/webp' } })
       }
@@ -648,7 +660,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
       let request
       const fetchImpl = vi.fn(async (_url, init) => {
         if (init.method === 'DELETE') return new Response(JSON.stringify({ ok: true, deleted: true }))
-        if (_url.endsWith('/avatars/me')) return Response.json({ revision: 'a'.repeat(32) })
+        if (_url.endsWith('/avatars/me')) return Response.json({ current: true, revision: 'a'.repeat(32) })
         if (init.method !== 'POST') return new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': 'image/webp' } })
         request = init
         return new Promise((resolve) => { settle = resolve })
@@ -684,7 +696,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
       if (['switch tenant', 'disable', 'unmount'].includes(event)) {
         await act(async () => { await launch(args) })
         expect(fetchImpl.mock.calls.filter(([url, init]) => init.method === 'POST' && url.endsWith('/talking-video'))).toHaveLength(1)
-        expect(fetchImpl.mock.calls.filter(([url]) => url.endsWith('/avatars/me'))).toHaveLength(1)
+        expect(fetchImpl.mock.calls.filter(([url]) => url.endsWith('/avatars/me')).map(([, init]) => init.method)).toEqual(['POST', 'GET'])
       }
     },
   )

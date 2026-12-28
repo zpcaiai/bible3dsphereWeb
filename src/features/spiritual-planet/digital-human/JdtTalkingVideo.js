@@ -384,16 +384,30 @@ async function playableClip(entry, headers, signal, fetchImpl) {
 
 async function openMediaRevision(grant, endpoint, headers, signal, fetchImpl) {
   const previous = mediaRevisions.get(grant)
-  if (previous) return previous
+  if (previous && !previous.ok) return previous
+  // Only an explicit opt-in may open a generation. Re-use is a bodyless,
+  // read-only check so a page left open after deletion sends neither file.
+  const requestHeaders = { ...headers }
+  if (previous) requestHeaders['X-Linger-Media-Revision'] = previous.revision
   const response = await fetchImpl(`${endpoint.replace(/\/+$/, '')}/avatars/me`, {
-    method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
-    headers: { ...headers }, signal,
+    method: previous ? 'GET' : 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+    headers: requestHeaders, signal,
   })
-  if (!response.ok) return failedResponse(response.status)
+  if (!response.ok) {
+    const failure = failedResponse(response.status)
+    if (previous && response.status === 409) mediaRevisions.set(grant, failure)
+    return failure
+  }
   const data = await response.json().catch(() => null)
   signal.throwIfAborted()
-  if (typeof data?.revision !== 'string' || !/^[a-f0-9]{32}$/.test(data.revision)) {
+  if (typeof data?.revision !== 'string' || !/^[a-f0-9]{32}$/.test(data.revision) ||
+      (previous && data.current !== true)) {
     return { ok: false, reason: 'INVALID' }
+  }
+  if (previous) {
+    if (previous.revision !== data.revision) mediaRevisions.set(grant, failedResponse(409))
+    // A concurrent turn may have expired this grant while the check was in flight.
+    return mediaRevisions.get(grant)
   }
   const result = { ok: true, revision: data.revision }
   mediaRevisions.set(grant, result)
@@ -489,6 +503,8 @@ export async function requestTalkingVideo({
     }
     let body
     let headers = { ...authHeaders }
+    const normalizedPortrait = audioBlob && portraitBlob ? await toFormDataBlob(portraitBlob, 'image/webp') : null
+    controller.signal.throwIfAborted()
     if (privateMedia) {
       const generation = await openMediaRevision(mediaGrant, endpoint, authHeaders, controller.signal, fetchImpl)
       controller.signal.throwIfAborted()
@@ -497,7 +513,6 @@ export async function requestTalkingVideo({
     }
     if (audioBlob) {
       const form = new FormData()
-      const normalizedPortrait = portraitBlob ? await toFormDataBlob(portraitBlob, 'image/webp') : null
       form.append('audio', normalizedAudio, 'reply.wav')
       form.append('lang', String(lang || 'zh'))
       if (safePortraitSha) form.append('portraitSha256', safePortraitSha)
