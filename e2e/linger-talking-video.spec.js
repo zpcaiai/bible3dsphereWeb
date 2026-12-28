@@ -148,7 +148,6 @@ test.describe('Ling’er turn-based talking video', () => {
       await expect(video).toBeHidden()
       await settings.click()
       await expect(page.getByText('正在生成语音', { exact: true })).toBeVisible()
-      await settings.click()
     } finally {
       releaseRender()
     }
@@ -162,6 +161,9 @@ test.describe('Ling’er turn-based talking video', () => {
 
     // Wait for natural completion -> returns cleanly to portrait/3D preview
     await expect(video).toBeHidden({ timeout: 15_000 })
+    await expect(page.getByRole('button', { name: /停止朗读/ })).toHaveCount(0, { timeout: 15_000 })
+    // Closing signed-in voice settings is a stop action. Only close after playback.
+    await settings.click()
 
     // Verify opaque sessionStorage persistence without raw reply text
     const stored = await page.evaluate(() => sessionStorage.getItem('sp:linger:talking-video:v1'))
