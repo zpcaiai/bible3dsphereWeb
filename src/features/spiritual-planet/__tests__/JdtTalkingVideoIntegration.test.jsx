@@ -42,16 +42,11 @@ function setupAudioAndMediaMocks() {
   vi.stubGlobal('Audio', FakeAudio)
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
-  if (!globalThis.URL.createObjectURL) {
-    globalThis.URL.createObjectURL = () => 'blob:https://holiness.uk/fake-tts'
-  } else {
-    vi.spyOn(globalThis.URL, 'createObjectURL').mockReturnValue('blob:https://holiness.uk/fake-tts')
-  }
-  if (!globalThis.URL.revokeObjectURL) {
-    globalThis.URL.revokeObjectURL = () => {}
-  } else {
-    vi.spyOn(globalThis.URL, 'revokeObjectURL').mockImplementation(() => {})
-  }
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = vi.fn((blob) => blob.type === 'video/mp4'
+      ? 'blob:https://holiness.uk/verified-clip' : 'blob:https://holiness.uk/fake-tts')
+    static revokeObjectURL = vi.fn()
+  })
   return createdAudios
 }
 
@@ -80,6 +75,8 @@ describe('JdtChat talking-video end-to-end integration', () => {
     let configChecks = 0
     let sent
     const clipUrl = '/api/v1/digital-human/talking-video/clips/0123456789abcdef0123456789abcdef.mp4'
+    const revision = 'b'.repeat(32)
+    const bytes = new Uint8Array([0, 1, 2, 3])
 
     const fetchMock = vi.fn(async (input, init = {}) => {
       const url = typeof input === 'string' ? input : input?.url || ''
@@ -120,6 +117,10 @@ describe('JdtChat talking-video end-to-end integration', () => {
         ])
         return new Response(wav, { status: 200, headers: { 'Content-Type': 'audio/wav' } })
       }
+      if (url === clipUrl && method === 'GET') {
+        return new Response(bytes, { headers: { 'Content-Type': 'video/mp4' } })
+      }
+      if (url.endsWith('/talking-video/avatars/me') && method === 'POST') return Response.json({ revision })
       if (url.endsWith('/v1/digital-human/talking-video/avatars/me') && method === 'DELETE') {
         deleteCalls += 1
         return new Response(JSON.stringify({ ok: true, deleted: true }), {
@@ -171,16 +172,24 @@ describe('JdtChat talking-video end-to-end integration', () => {
     fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
     fireEvent.click(screen.getAllByRole('button', { name: /朗读/ }).at(-1))
     const video = await screen.findByLabelText('灵儿说话视频', {}, { timeout: 4000 })
-    expect(video.getAttribute('src')).toBe(clipUrl)
+    expect(fetchMock).toHaveBeenCalledWith(clipUrl, expect.objectContaining({
+      method: 'GET', credentials: 'same-origin', headers: {}, cache: 'no-store', redirect: 'error',
+    }))
+    expect(video.getAttribute('src')).toBe('blob:https://holiness.uk/verified-clip')
+    const [clipBlob] = URL.createObjectURL.mock.calls.find(([blob]) => blob.type === 'video/mp4')
+    expect(new Uint8Array(await clipBlob.arrayBuffer())).toEqual(bytes)
     expect(video.currentTime).toBeCloseTo(0.6, 2)
     expect(talkingVideoPosts).toBe(1)
     expect(sent.headers['X-Linger-Video-Consent']).toBe('audio-portrait-v1')
+    expect(sent.headers['X-Linger-Media-Revision']).toBe(revision)
     expect([...sent.body.keys()].sort()).toEqual(['audio', 'lang', 'portrait', 'portraitSha256'])
 
     // Persisted under opaque key without raw reply text
     const persisted = sessionStorage.getItem(DEFAULT_TALKING_VIDEO_STORAGE_KEY)
     expect(persisted).toBeTruthy()
     expect(persisted).toContain(clipUrl)
+    expect(persisted).not.toContain(revision)
+    expect(persisted).not.toContain('blob:')
     expect(persisted).not.toContain('愿平安与喜乐')
 
     // When TTS audio finishes, the video player unmounts cleanly back to portrait/3D
@@ -190,9 +199,11 @@ describe('JdtChat talking-video end-to-end integration', () => {
     })
 
     // Second read-aloud of the same reply hits the cache (no second POST)
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:https://holiness.uk/verified-clip')
     fireEvent.click(screen.getAllByRole('button', { name: /朗读/ }).at(-1))
     await screen.findByLabelText('灵儿说话视频', {}, { timeout: 4000 })
     expect(talkingVideoPosts).toBe(1)
+    expect(fetchMock.mock.calls.filter(([url]) => url === clipUrl)).toHaveLength(2)
     act(() => { createdAudios[2].finish() })
 
     // Signed-in user deletes their talking-video data
@@ -208,6 +219,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     'holds the short audio until video preparation ends with %s', async (outcome) => {
       const audios = setupAudioAndMediaMocks()
       let settle, signal
+      let finishDownload
       vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
         if (url.endsWith('/agent/meta')) return Response.json({ jdtConfigured: true })
         if (url.endsWith('/agent/chat')) return Response.json({
@@ -215,6 +227,8 @@ describe('JdtChat talking-video end-to-end integration', () => {
         })
         if (url.endsWith('/tts')) return new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': 'audio/mpeg' } })
         if (url.endsWith('.webp')) return new Response(new Uint8Array([3, 4]), { headers: { 'Content-Type': 'image/webp' } })
+        if (url.endsWith('/avatars/me')) return Response.json({ revision: 'a'.repeat(32) })
+        if (url.includes('/talking-video/clips?clip=')) return new Promise((resolve) => { finishDownload = resolve })
         if (url.endsWith('/talking-video')) {
           if (init.method !== 'POST') return Response.json({ schema: 'linger-video/v1', configured: true })
           signal = init.signal
@@ -249,6 +263,14 @@ describe('JdtChat talking-video end-to-end integration', () => {
           mimeType: 'video/mp4', durationSec: 1,
         }))
       })
+      if (outcome === 'ready') {
+        await waitFor(() => expect(finishDownload).toBeTypeOf('function'))
+        expect(audios[0].playAttempts || 0).toBe(0)
+        expect(screen.getByRole('button', { name: '直接朗读' })).toBeTruthy()
+        await act(async () => finishDownload(new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'video/mp4' } })))
+      } else {
+        expect(finishDownload).toBeUndefined()
+      }
       expect(screen.queryByRole('button', { name: '直接朗读' })).toBeNull()
       expect(audios[0].playAttempts || 0).toBe(outcome === 'stop' ? 0 : 1)
       if (outcome === 'ready') expect(await screen.findByLabelText('灵儿说话视频')).toBeTruthy()
@@ -339,6 +361,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     const fetchMock = vi.fn(async (input, init = {}) => {
       const url = typeof input === 'string' ? input : input?.url || ''
       const method = (init.method || 'GET').toUpperCase()
+      if (url.endsWith('/avatars/me') && method === 'POST') return Response.json({ revision: 'a'.repeat(32) })
       if (url.endsWith('.webp')) {
         return new Response(new Uint8Array([82, 73, 70, 70]), { status: 200, headers: { 'Content-Type': 'image/webp' } })
       }
@@ -407,6 +430,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
       let request
       const fetchImpl = vi.fn(async (_url, init) => {
         if (init.method === 'DELETE') return new Response(JSON.stringify({ ok: true, deleted: true }))
+        if (_url.endsWith('/avatars/me')) return Response.json({ revision: 'a'.repeat(32) })
         if (init.method !== 'POST') return new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': 'image/webp' } })
         request = init
         return new Promise((resolve) => { settle = resolve })
@@ -441,7 +465,8 @@ describe('JdtChat talking-video end-to-end integration', () => {
       expect(request.signal.aborted).toBe(true)
       if (['switch tenant', 'disable', 'unmount'].includes(event)) {
         await act(async () => { await launch(args) })
-        expect(fetchImpl.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1)
+        expect(fetchImpl.mock.calls.filter(([url, init]) => init.method === 'POST' && url.endsWith('/talking-video'))).toHaveLength(1)
+        expect(fetchImpl.mock.calls.filter(([url]) => url.endsWith('/avatars/me'))).toHaveLength(1)
       }
     },
   )

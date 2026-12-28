@@ -94,6 +94,8 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/
 const PRIVATE_CLIP = /^\/api\/v1\/digital-human\/talking-video\/clips(?:\?clip=|\/)[a-f0-9]{32}\.mp4$/
 const MAX_CLIP_BYTES = 4 * 1024 * 1024
 export const TALKING_VIDEO_CONSENT = 'audio-portrait-v1'
+// The grant is unique to an opt-in, account and portrait. Its revision is never persisted.
+const mediaRevisions = new WeakMap()
 
 function isGatewayEndpoint(endpoint) {
   if (!isValidVideoUrl(endpoint)) return false
@@ -353,6 +355,7 @@ async function toFormDataBlob(candidate, fallbackType = 'application/octet-strea
 function failedResponse(status) {
   if ([404, 501, 503].includes(status)) return { ok: false, reason: 'UNAVAILABLE', status }
   if ([401, 403].includes(status)) return { ok: false, reason: 'SIGN_IN_REQUIRED', status }
+  if (status === 409) return { ok: false, reason: 'EXPIRED', status }
   if (status === 429) return { ok: false, reason: 'QUOTA', status }
   return { ok: false, reason: 'ERROR', status }
 }
@@ -360,11 +363,10 @@ function failedResponse(status) {
 async function playableClip(entry, headers, signal, fetchImpl) {
   if (headers['X-Linger-Video-Consent'] !== TALKING_VIDEO_CONSENT) return entry
   if (!PRIVATE_CLIP.test(entry.videoUrl)) return { ok: false, reason: 'INVALID' }
-  // A video element sends same-origin cookies, but cannot attach a bearer header.
-  if (!headers.Authorization) return entry
+  // Both login methods wait for the actual bytes before a short reading can begin.
   const response = await fetchImpl(entry.videoUrl, {
     method: 'GET',
-    headers: { Authorization: headers.Authorization },
+    headers: headers.Authorization ? { Authorization: headers.Authorization } : {},
     credentials: 'same-origin',
     cache: 'no-store',
     redirect: 'error',
@@ -380,6 +382,24 @@ async function playableClip(entry, headers, signal, fetchImpl) {
   return { ...entry, videoUrl: URL.createObjectURL(blob), revoke: true }
 }
 
+async function openMediaRevision(grant, endpoint, headers, signal, fetchImpl) {
+  const previous = mediaRevisions.get(grant)
+  if (previous) return previous
+  const response = await fetchImpl(`${endpoint.replace(/\/+$/, '')}/avatars/me`, {
+    method: 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+    headers: { ...headers }, signal,
+  })
+  if (!response.ok) return failedResponse(response.status)
+  const data = await response.json().catch(() => null)
+  signal.throwIfAborted()
+  if (typeof data?.revision !== 'string' || !/^[a-f0-9]{32}$/.test(data.revision)) {
+    return { ok: false, reason: 'INVALID' }
+  }
+  const result = { ok: true, revision: data.revision }
+  mediaRevisions.set(grant, result)
+  return result
+}
+
 /**
  * Request a turn-based talking video from the backend endpoint.
  * Fails closed to { ok: false, reason } so callers always fall back cleanly to the portrait or 3D preview.
@@ -391,6 +411,7 @@ export async function requestTalkingVideo({
   portraitBlob = null,
   portraitSha256 = '',
   cacheScope = '',
+  mediaGrant = {},
   headers: authHeaders = {},
   text = '',
   lang = 'zh',
@@ -405,9 +426,11 @@ export async function requestTalkingVideo({
   if (signal?.aborted) return { ok: false, reason: 'ABORTED' }
   if (typeof fetchImpl !== 'function') return { ok: false, reason: 'UNAVAILABLE' }
   if (!isGatewayEndpoint(endpoint)) return { ok: false, reason: 'INVALID' }
-  if (authHeaders['X-Linger-Video-Consent'] === TALKING_VIDEO_CONSENT && !audioBlob?.size) {
+  const privateMedia = authHeaders['X-Linger-Video-Consent'] === TALKING_VIDEO_CONSENT
+  if (privateMedia && (!audioBlob?.size || !mediaGrant || typeof mediaGrant !== 'object')) {
     return { ok: false, reason: 'INVALID' }
   }
+  if (privateMedia && mediaRevisions.get(mediaGrant)?.reason === 'EXPIRED') return failedResponse(409)
 
   const scope = String(cacheScope || '').trim()
   const rawSha = String(portraitSha256 || '').trim().toLowerCase()
@@ -441,6 +464,12 @@ export async function requestTalkingVideo({
     }
     let body
     let headers = { ...authHeaders }
+    if (privateMedia) {
+      const generation = await openMediaRevision(mediaGrant, endpoint, authHeaders, controller.signal, fetchImpl)
+      controller.signal.throwIfAborted()
+      if (!generation.ok) return generation
+      headers['X-Linger-Media-Revision'] = generation.revision
+    }
     if (audioBlob) {
       const form = new FormData()
       const normalizedPortrait = portraitBlob ? await toFormDataBlob(portraitBlob, 'image/webp') : null
@@ -471,6 +500,7 @@ export async function requestTalkingVideo({
     })
 
     controller.signal.throwIfAborted()
+    if (privateMedia && response.status === 409) mediaRevisions.set(mediaGrant, failedResponse(409))
     if (!response.ok) return failedResponse(response.status)
 
     const data = await response.json().catch(() => null)

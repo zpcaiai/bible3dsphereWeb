@@ -336,9 +336,48 @@ describe('JdtTalkingVideo', () => {
     expect(fetchImpl).not.toHaveBeenCalled()
   })
 
-  it('rejects a non-video or mismatched clip and never caches it for a signed-in bearer', async () => {
+  it('obtains a bodyless opt-in before upload and never renews an expired generation for that choice', async () => {
+    const endpoint = '/api/v1/digital-human/talking-video'
+    const revision = 'a'.repeat(32)
+    const headers = { 'X-Linger-Video-Consent': 'audio-portrait-v1' }
+    const fetchImpl = vi.fn(async (url) => url.endsWith('/avatars/me')
+      ? Response.json({ revision }) : new Response('', { status: 409 }))
+    const args = { mediaGrant: {}, audioBlob: new Blob(['voice']), headers, fetchImpl, cacheScope: 'alice' }
+    expect(await requestTalkingVideo(args)).toMatchObject({ ok: false, reason: 'EXPIRED', status: 409 })
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    expect(fetchImpl).toHaveBeenNthCalledWith(1, endpoint + '/avatars/me', expect.objectContaining({
+      method: 'POST', cache: 'no-store', redirect: 'error', credentials: 'same-origin', headers,
+    }))
+    expect(fetchImpl.mock.calls[0][1].body).toBeUndefined()
+    expect(fetchImpl).toHaveBeenNthCalledWith(2, endpoint, expect.objectContaining({
+      method: 'POST', headers: { ...headers, 'X-Linger-Media-Revision': revision }, body: expect.any(FormData),
+    }))
+    expect(await requestTalkingVideo(args)).toMatchObject({ ok: false, reason: 'EXPIRED' })
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    await requestTalkingVideo({ ...args, mediaGrant: {} })
+    expect(fetchImpl).toHaveBeenCalledTimes(4)
+  })
+
+  it('sends no audio if grant acquisition fails, is malformed or was cancelled', async () => {
+    for (const outcome of ['denied', 'invalid', 'aborted']) {
+      const controller = new AbortController()
+      const headers = { 'X-Linger-Video-Consent': 'audio-portrait-v1' }
+      const fetchImpl = vi.fn(async () => {
+        if (outcome === 'denied') return new Response('', { status: 401 })
+        if (outcome === 'invalid') return Response.json({ revision: 'wrong' })
+        controller.abort()
+        return Response.json({ revision: 'a'.repeat(32) })
+      })
+      const result = await requestTalkingVideo({ audioBlob: new Blob(['voice']), headers, fetchImpl, signal: controller.signal })
+      expect(result.reason).toBe({ denied: 'SIGN_IN_REQUIRED', invalid: 'INVALID', aborted: 'ABORTED' }[outcome])
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
+      expect(fetchImpl.mock.calls[0][1].body).toBeUndefined()
+    }
+  })
+
+  it.each([true, false])('rejects a non-video or mismatched clip without caching, bearer=%s', async (bearer) => {
     vi.stubGlobal('crypto', webcrypto)
-    const headers = { Authorization: 'Bearer t', 'X-Linger-Video-Consent': 'audio-portrait-v1' }
+    const headers = { ...(bearer ? { Authorization: 'Bearer t' } : {}), 'X-Linger-Video-Consent': 'audio-portrait-v1' }
     const cache = createTalkingVideoCache()
     for (const type of ['video/mp4', 'text/html']) {
       const fetchImpl = vi.fn(async (_url, init) => init.method === 'POST'
@@ -347,8 +386,10 @@ describe('JdtTalkingVideo', () => {
           durationSec: null, sha256: 'a'.repeat(64),
         }))
         : new Response(new Uint8Array([0, 1, 2]), { headers: { 'Content-Type': type } }))
+      fetchImpl.mockResolvedValueOnce(Response.json({ revision: 'a'.repeat(32) }))
       expect((await requestTalkingVideo({ audioBlob: new Blob(['audio']), headers, cache, fetchImpl })).reason).toBe('INVALID')
-      expect(fetchImpl).toHaveBeenCalledTimes(2)
+      expect(fetchImpl).toHaveBeenCalledTimes(3)
+      expect(fetchImpl.mock.calls[2][1].headers).toEqual(bearer ? { Authorization: 'Bearer t' } : {})
       expect(cache.size).toBe(0)
     }
   })
@@ -360,10 +401,11 @@ describe('JdtTalkingVideo', () => {
     const path = '/api/v1/digital-human/talking-video/clips?clip=0123456789abcdef0123456789abcdef.mp4'
     const headers = { Authorization: 'Bearer session', 'X-Linger-Video-Consent': 'audio-portrait-v1' }
     const fetchImpl = vi.fn(async (url, init) => {
+      if (url.endsWith('/avatars/me')) return Response.json({ revision: 'a'.repeat(32) })
       if (init.method === 'POST') return new Response(JSON.stringify({ videoUrl: path, durationSec: 1 }))
       return new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'video/mp4' } })
     })
-    const args = { audioBlob: new Blob(['voice']), cacheScope: 'alice', headers, fetchImpl, cache: createTalkingVideoCache() }
+    const args = { audioBlob: new Blob(['voice']), mediaGrant: {}, cacheScope: 'alice', headers, fetchImpl, cache: createTalkingVideoCache() }
     const result = await requestTalkingVideo(args)
     expect(result).toMatchObject({ ok: true, videoUrl: 'blob:https://holiness.uk/clip', revoke: true })
     expect(fetchImpl).toHaveBeenLastCalledWith(path, expect.objectContaining({
@@ -373,10 +415,12 @@ describe('JdtTalkingVideo', () => {
     fetchImpl.mockResolvedValueOnce(new Response('', { status: 401 }))
     expect((await requestTalkingVideo(args)).reason).toBe('SIGN_IN_REQUIRED')
     expect(args.cache.get(result.cacheKey)).toBeNull()
-    expect(fetchImpl).toHaveBeenCalledTimes(3)
+    expect(fetchImpl).toHaveBeenCalledTimes(4)
     fetchImpl.mockResolvedValueOnce(new Response(JSON.stringify({ videoUrl: 'https://cdn.example.org/clip.mp4' })))
     expect((await requestTalkingVideo(args)).ok).toBe(false)
-    expect(fetchImpl).toHaveBeenCalledTimes(4)
+    expect(fetchImpl).toHaveBeenCalledTimes(5)
+    expect(fetchImpl.mock.calls.filter(([url]) => url.endsWith('/avatars/me'))).toHaveLength(1)
+    expect(fetchImpl.mock.calls[4][1].headers['X-Linger-Media-Revision']).toBe('a'.repeat(32))
     expect(createObjectURL).toHaveBeenCalledTimes(1)
   })
 
