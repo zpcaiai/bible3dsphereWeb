@@ -77,6 +77,8 @@ describe('JdtChat talking-video end-to-end integration', () => {
     const createdAudios = setupAudioAndMediaMocks()
     let talkingVideoPosts = 0
     let deleteCalls = 0
+    let configChecks = 0
+    let sent
     const clipUrl = '/api/v1/digital-human/talking-video/clips/0123456789abcdef0123456789abcdef.mp4'
 
     const fetchMock = vi.fn(async (input, init = {}) => {
@@ -124,7 +126,12 @@ describe('JdtChat talking-video end-to-end integration', () => {
           status: 200, headers: { 'Content-Type': 'application/json' },
         })
       }
+      if (url.endsWith('/v1/digital-human/talking-video') && method === 'GET') {
+        configChecks += 1
+        return new Response(JSON.stringify({ schema: 'linger-video/v1', configured: true }))
+      }
       if (url.endsWith('/v1/digital-human/talking-video') && method === 'POST') {
+        sent = init
         talkingVideoPosts += 1
         return new Response(JSON.stringify({
           videoUrl: clipUrl,
@@ -150,10 +157,25 @@ describe('JdtChat talking-video end-to-end integration', () => {
     await waitFor(() => expect(screen.getAllByRole('button', { name: /朗读/ }).length).toBeGreaterThanOrEqual(2))
     fireEvent.click(screen.getAllByRole('button', { name: /朗读/ }).at(-1))
 
+    await waitFor(() => expect(createdAudios).toHaveLength(1))
+    expect(talkingVideoPosts).toBe(0)
+    expect(configChecks).toBe(0)
+    act(() => { createdAudios[0].finish() })
+    fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+    const grant = await screen.findByRole('checkbox', { name: /灵儿头像和朗读音频/ })
+    await waitFor(() => expect(grant.disabled).toBe(false))
+    expect(grant.checked).toBe(false)
+    expect(configChecks).toBe(1)
+    fireEvent.click(grant)
+    expect(grant.checked).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+    fireEvent.click(screen.getAllByRole('button', { name: /朗读/ }).at(-1))
     const video = await screen.findByLabelText('灵儿说话视频', {}, { timeout: 4000 })
     expect(video.getAttribute('src')).toBe(clipUrl)
     expect(video.currentTime).toBeCloseTo(0.6, 2)
     expect(talkingVideoPosts).toBe(1)
+    expect(sent.headers['X-Linger-Video-Consent']).toBe('audio-portrait-v1')
+    expect([...sent.body.keys()].sort()).toEqual(['audio', 'lang', 'portrait', 'portraitSha256'])
 
     // Persisted under opaque key without raw reply text
     const persisted = sessionStorage.getItem(DEFAULT_TALKING_VIDEO_STORAGE_KEY)
@@ -162,7 +184,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     expect(persisted).not.toContain('愿平安与喜乐')
 
     // When TTS audio finishes, the video player unmounts cleanly back to portrait/3D
-    act(() => { createdAudios[0].finish() })
+    act(() => { createdAudios[1].finish() })
     await waitFor(() => {
       expect(screen.queryByLabelText('灵儿说话视频')).toBeNull()
     })
@@ -171,7 +193,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /朗读/ }).at(-1))
     await screen.findByLabelText('灵儿说话视频', {}, { timeout: 4000 })
     expect(talkingVideoPosts).toBe(1)
-    act(() => { createdAudios[1].finish() })
+    act(() => { createdAudios[2].finish() })
 
     // Signed-in user deletes their talking-video data
     fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
@@ -179,6 +201,46 @@ describe('JdtChat talking-video end-to-end integration', () => {
     await screen.findByText('已删除你的口型视频数据。')
     expect(deleteCalls).toBe(1)
     expect(sessionStorage.getItem(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).toBeNull()
+    expect(screen.getByRole('checkbox', { name: /灵儿头像和朗读音频/ }).checked).toBe(false)
+  })
+
+  it('fails closed on missing or malformed configuration, retries without uploads and revokes on clearing a chat', async () => {
+    let checks = 0
+    const requests = []
+    vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+      if (url.endsWith('/agent/meta')) return new Response(JSON.stringify({ jdtConfigured: true }))
+      if (url.endsWith('/v1/digital-human/talking-video')) {
+        requests.push(init)
+        checks += 1
+        if (checks === 1) return new Response(JSON.stringify({ configured: true }))
+        return new Response(JSON.stringify({ schema: 'linger-video/v1', configured: checks > 2 }))
+      }
+      return new Response('{}')
+    }))
+    render(<JdtChat user={{ id: 'alice' }} />)
+    const consent = screen.getByRole('checkbox')
+    fireEvent.click(screen.getByRole('button', { name: '设置语音、记忆与工具' }))
+    const retry = await screen.findByRole('button', { name: '重新检查口型视频' })
+    const optIn = () => screen.queryByRole('checkbox', { name: /灵儿头像和朗读音频/ })
+    expect(optIn()).toBeNull()
+    fireEvent.click(retry)
+    await screen.findByText(/口型视频未配置/)
+    expect(optIn()).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '重新检查口型视频' }))
+    await waitFor(() => expect(optIn()?.disabled).toBe(true))
+    fireEvent.click(consent)
+    fireEvent.click(optIn())
+    expect(optIn().checked).toBe(true)
+    fireEvent.click(consent)
+    expect(optIn().checked).toBe(false)
+    fireEvent.click(consent)
+    expect(optIn().checked).toBe(false)
+    expect(requests).toHaveLength(3)
+    for (const req of requests) {
+      expect(req.method || 'GET').toBe('GET')
+      expect(req.body).toBeUndefined()
+      expect(req.credentials).toBe('omit')
+    }
   })
 
   it('useJdtTalkingVideo skips guests/lipEnabled and circuit-breaks after a 503 UNAVAILABLE response', async () => {

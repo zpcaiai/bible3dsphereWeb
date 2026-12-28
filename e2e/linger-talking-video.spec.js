@@ -24,6 +24,8 @@ test.describe('Ling’er turn-based talking video', () => {
   test('plays synced talking video for signed-in reply, caches in sessionStorage, and deletes user data', async ({ page }) => {
     test.setTimeout(120_000)
     let talkingVideoPosts = 0
+    let consentHeader
+    let multipart
     let deleteCalls = 0
     const clipPath = '/api/v1/digital-human/talking-video/clips/0123456789abcdef0123456789abcdef.mp4'
 
@@ -100,8 +102,13 @@ test.describe('Ling’er turn-based talking video', () => {
       return r.continue()
     })
     await page.route('**/api/v1/digital-human/talking-video', (r) => {
+      if (r.request().method() === 'GET') {
+        return r.fulfill({ status: 200, json: { schema: 'linger-video/v1', configured: true } })
+      }
       if (r.request().method() === 'POST') {
         talkingVideoPosts += 1
+        consentHeader = r.request().headers()['x-linger-video-consent']
+        multipart = r.request().postDataBuffer()?.toString('latin1')
         return r.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -119,10 +126,24 @@ test.describe('Ling’er turn-based talking video', () => {
     await expect(page.getByRole('button', { name: /朗读/ })).toHaveCount(2)
     const readBtn = page.getByRole('button', { name: /朗读/ }).last()
     await readBtn.click()
+    await expect(page.getByRole('button', { name: /停止朗读/ }).last()).toBeVisible()
+    await expect(page.getByRole('button', { name: /停止朗读/ })).toHaveCount(0, { timeout: 15_000 })
+    expect(talkingVideoPosts).toBe(0)
+    const settings = page.getByRole('button', { name: '设置语音、记忆与工具' })
+    await settings.click()
+    const optIn = page.getByRole('checkbox', { name: /灵儿头像和朗读音频/ })
+    await expect(optIn).not.toBeChecked()
+    await optIn.check()
+    await settings.click()
+    await readBtn.click()
 
     const video = page.getByLabel('灵儿说话视频')
     await expect(video).toBeVisible({ timeout: 15_000 })
     expect(talkingVideoPosts).toBe(1)
+    expect(consentHeader).toBe('audio-portrait-v1')
+    expect(multipart).toContain('name="audio"')
+    expect(multipart).toContain('name="portrait"')
+    expect(multipart).not.toMatch(/name="(text|voiceId|portraitUrl|ownerId)"/)
 
     // Wait for natural completion -> returns cleanly to portrait/3D preview
     await expect(video).toBeHidden({ timeout: 15_000 })
@@ -138,6 +159,7 @@ test.describe('Ling’er turn-based talking video', () => {
     await page.getByRole('button', { name: '设置语音、记忆与工具' }).click()
     await page.getByRole('button', { name: '删除我的口型视频数据' }).click()
     await expect(page.getByText('已删除你的口型视频数据。')).toBeVisible()
+    await expect(optIn).not.toBeChecked()
     expect(deleteCalls).toBe(1)
     expect(await page.evaluate(() => sessionStorage.getItem('sp:linger:talking-video:v1'))).toBeNull()
   })

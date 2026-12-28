@@ -11,7 +11,7 @@ import { JdtVoiceSession, rms, SpeechActivity } from './JdtVoiceSession'
 import { classifyCueViseme } from './JdtAvatarGeometry'
 import JdtCapabilitiesPanel from './JdtCapabilitiesPanel'
 import { JDT_PORTRAIT_URL } from './jdtPortrait'
-import { createSyntheticMediaClock } from './JdtTalkingVideo'
+import { DEFAULT_TALKING_VIDEO_ENDPOINT } from './JdtTalkingVideo'
 import { useJdtTalkingVideo } from './useJdtTalkingVideo'
 import { NEUTRAL_ANIMATION_FRAME, VISEME_SHAPES, createPreviewAnimationLoop } from './LocalPortraitVisemeAdapter'
 import './jdt.css'
@@ -152,8 +152,6 @@ function cleanupBubbleSession(active, { cancelSynth = true } = {}) {
   clearTimeout(active.completionTimer)
   clearInterval(active.keepaliveTimer)
   active.controller?.abort()
-  active.synthVideoController?.abort()
-  active.utteranceClock?.notifyEnded()
   releaseBubbleAudio(active)
   active.loop?.stop()
   if (cancelSynth && active.utteranceActive) {
@@ -398,13 +396,48 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const [playbackCue, setPlaybackCue] = useState(null)
   const [lipRuntime, setLipRuntime] = useState(null), [lipEnabled, setLipEnabled] = useState(false)
   const signedIn = Boolean(user?.id || user?.email)
+  const [videoConfig, setVideoConfig] = useState('UNKNOWN')
+  const [videoConsent, setVideoConsent] = useState(false)
+  const videoEnabled = signedIn && consent && videoConsent && videoConfig === 'CONFIGURED' && !lipEnabled
   const {
     talkingVideo,
     talkingVideoDeleteState,
     clearTalkingVideo,
+    invalidateTalkingVideo,
     launchTurnTalkingVideo,
     deleteTalkingVideoData,
-  } = useJdtTalkingVideo({ signedIn, user, lang, lipEnabled })
+  } = useJdtTalkingVideo({
+    signedIn, user, lang, lipEnabled, enabled: videoEnabled, onDeleteConfirmed: () => setVideoConsent(false),
+  })
+
+  useEffect(() => {
+    if (!signedIn || !features || videoConfig !== 'UNKNOWN') return undefined
+    const controller = new AbortController()
+    const timer = setTimeout(() => {
+      controller.abort()
+      setVideoConfig('UNAVAILABLE')
+    }, 8000)
+    async function checkVideoConfig() {
+      try {
+        const response = await fetch(DEFAULT_TALKING_VIDEO_ENDPOINT, {
+          credentials: 'omit', signal: controller.signal, cache: 'no-store', redirect: 'error',
+        })
+        const data = response.ok ? await response.json() : null
+        if (controller.signal.aborted) return
+        if (data?.schema !== 'linger-video/v1' || typeof data.configured !== 'boolean') {
+          setVideoConfig('UNAVAILABLE')
+          return
+        }
+        setVideoConfig(data.configured ? 'CONFIGURED' : 'OFF')
+      } catch {
+        if (!controller.signal.aborted) setVideoConfig('UNAVAILABLE')
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    void checkVideoConfig()
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [signedIn, features, videoConfig])
   const lipHost = useRef(null)
   const voice = useRef(null), mouth = useRef(0), options = useRef(null)
   const memoryChange = useRef(null)
@@ -541,6 +574,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     setMessages([]); replaceDraft(''); setBusy(false); setChatError(''); setFailedTurn(null)
     setCaptureError(''); setPlaybackError('')
     setLipEnabled(false)
+    setVideoConsent(false)
     voice.current?.reset()
     setVoiceRevision((value) => value + 1)
   }
@@ -941,6 +975,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
           : '当前浏览器暂不支持语音朗读，已保留文字内容。')
         return
       }
+      clearTalkingVideo()
       releaseBubbleAudio(session)
       loop.stop()
       setBubblePlaybackStarted(false)
@@ -960,25 +995,11 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
       utterance.lang = matchedVoice?.lang || langCode
       utterance.rate = 0.95
       utterance.pitch = 1.02
-      const utteranceClock = createSyntheticMediaClock()
-      const synthVideoController = new AbortController()
-      session.utteranceClock = utteranceClock
-      session.synthVideoController = synthVideoController
-      launchTurnTalkingVideo({
-        audioBlob: null,
-        text: spokenText,
-        langCode: utterance.lang,
-        voiceName: matchedVoice?.name || voiceName,
-        signal: synthVideoController.signal,
-        mediaElement: utteranceClock,
-        isCurrent: () => bubbleGenRef.current === gen,
-      })
       utterance.onstart = () => {
         if (bubbleGenRef.current !== gen || session.utteranceStarted) return
         session.utteranceStarted = true
         clearTimeout(session.synthStartupTimer)
         setBubblePlaybackStarted(true)
-        utteranceClock.notifyPlay()
         loop.start()
         session.keepaliveTimer = setInterval(() => {
           if (bubbleGenRef.current === gen && synth.speaking && !synth.paused) {
@@ -998,11 +1019,9 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
         }
       }
       utterance.onend = () => {
-        utteranceClock.notifyEnded()
         finishPlayback(session.utteranceStarted)
       }
       utterance.onerror = (event) => {
-        utteranceClock.notifyEnded()
         if (bubbleGenRef.current !== gen) return
         const code = event?.error
         stopBubbleTts({ cancelSynth: false })
@@ -1290,7 +1309,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const animatedPortrait = <JdtAvatar {...portraitProps} animated />
   return <section className="jdt-workspace" aria-label={c.title}>
     <aside className="jdt-persona">
-      <span className="jdt-eyebrow">SPIRITUAL PLANET / XIAODI</span>
+      <span className="jdt-eyebrow">SPIRITUAL PLANET / LING’ER</span>
       <span className="jdt-ai-badge">✦ {c.badge}</span>
       <h2>{c.name}<span> {c.tagline}</span></h2>
       <p>{c.intro}</p>
@@ -1396,17 +1415,45 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
             </select>
           </label>}
           {signedIn && <>
-            <label><input type="checkbox" checked={lipEnabled} disabled={!consent || !lipRuntime?.configured} onChange={(e) => { stopBubbleTts(); voice.current?.reset(); setLipEnabled(e.target.checked) }} />{lang === 'en' ? 'Allow reviewed speech audio to be sent to the third-party avatar provider' : '允许将核对后朗读的语音发送给第三方数字人口型服务'}</label>
+            <label><input type="checkbox" checked={lipEnabled} disabled={!consent || !lipRuntime?.configured} onChange={(e) => {
+              stopBubbleTts()
+              voice.current?.reset()
+              setVideoConsent(false)
+              setLipEnabled(e.target.checked)
+            }} />{lang === 'en' ? 'Allow reviewed speech audio to be sent to the third-party avatar provider' : '允许将核对后朗读的语音发送给第三方数字人口型服务'}</label>
             {!lipRuntime?.configured && <p>{lang === 'en' ? 'Avatar playback awaits provider configuration and reviewed assets. Ordinary voice remains available.' : '口型服务或审核资产尚未配置，仍可使用普通语音。'}</p>}
+            {videoConfig === 'CONFIGURED' ? <>
+              <label><input type="checkbox" checked={videoEnabled}
+                disabled={!consent || lipEnabled || talkingVideoDeleteState === 'DELETING'}
+                onChange={(e) => setVideoConsent(e.target.checked)} />
+                {lang === 'en'
+                  ? 'For this chat, send Ling’er’s portrait and read-aloud audio to a third party to create lip-sync video.'
+                  : '本次对话中，允许将灵儿头像和朗读音频发送给第三方生成口型视频。'}
+              </label>
+              <p>{lang === 'en'
+                ? 'The service saves the portrait and temporarily stores clips. Turn this off to stop new uploads. Delete stored data below.'
+                : '视频服务会保存头像、暂存视频。取消勾选可停止后续上传，已存数据可在下方删除。'}</p>
+            </> : videoConfig === 'UNKNOWN' ? (
+              <p role="status">{lang === 'en' ? 'Checking video settings…' : '正在检查口型视频配置…'}</p>
+            ) : <>
+              <p>{videoConfig === 'OFF'
+                ? (lang === 'en' ? 'Photo video is not configured. You can still use voice and local 3D.' : '口型视频未配置，仍可使用朗读和本地 3D。')
+                : (lang === 'en' ? 'Video settings are unavailable. Voice still works.' : '无法确认口型视频配置，仍可使用朗读。')}</p>
+              <button type="button" className="jdt-quiet" onClick={() => setVideoConfig('UNKNOWN')}>
+                {lang === 'en' ? 'Check photo video again' : '重新检查口型视频'}
+              </button>
+            </>}
             <button
               type="button"
               className="jdt-quiet"
               disabled={talkingVideoDeleteState === 'DELETING'}
               onClick={() => void deleteTalkingVideoData()}
             >{lang === 'en' ? 'Delete my talking-video data' : '删除我的口型视频数据'}</button>
-            {talkingVideoDeleteState && talkingVideoDeleteState !== 'DELETING' && <p role="status">{({
+            {talkingVideoDeleteState && <p role="status">{({
+              DELETING: lang === 'en' ? 'Deleting stored media…' : '正在删除口型视频数据…',
               DELETED: lang === 'en' ? 'Your talking-video data was deleted.' : '已删除你的口型视频数据。',
-              NONE: lang === 'en' ? 'The talking-video service is not enabled; nothing is stored for you.' : '口型视频服务未启用，没有为你保存数据。',
+              EMPTY: lang === 'en' ? 'No stored media was found for this account.' : '未找到当前账号的口型视频数据。',
+              UNAVAILABLE: lang === 'en' ? 'The service is unavailable. Deletion could not be confirmed.' : '视频服务不可用，无法确认是否已删除。',
               ERROR: lang === 'en' ? 'Deletion did not complete. Please try again later.' : '删除未完成，请稍后重试。',
             })[talkingVideoDeleteState]}</p>}
           </>}
@@ -1501,7 +1548,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
           </div>}
           <div className="jdt-compose-avatar">
             <div className="jdt-compose-avatar-view">
-              {talkingVideo?.url && !lipEnabled ? (
+              {talkingVideo?.url && videoEnabled ? (
                 <Suspense fallback={animatedPortrait}>
                   <JdtTalkingVideoPlayer
                     videoUrl={talkingVideo.url}
@@ -1511,7 +1558,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
                     lang={lang}
                     muted
                     onEnded={clearTalkingVideo}
-                    onError={clearTalkingVideo}
+                    onError={invalidateTalkingVideo}
                   />
                 </Suspense>
               ) : threeD && !lipEnabled ? (
