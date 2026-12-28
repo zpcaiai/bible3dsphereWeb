@@ -24,6 +24,7 @@ CLIP_ID_RE = re.compile(r"^[a-f0-9]{32}$")
 CACHE_SCHEMA_VERSION = "ditto-avatar-cache/v1"
 MAX_AUDIO_BYTES = 6 * 1024 * 1024
 MAX_PORTRAIT_BYTES = 8 * 1024 * 1024
+MAX_CLIP_BYTES = 4 * 1024 * 1024
 MAX_DURATION_SEC = 180.0
 DEFAULT_CLIP_TTL_SEC = 3600
 DEFAULT_DAILY_QUOTA = 60
@@ -57,16 +58,23 @@ def is_valid_clip_id(value: str | None) -> bool:
     return isinstance(value, str) and bool(CLIP_ID_RE.match(value))
 
 
-def avatar_cache_dir(volume_root: str | os.PathLike[str], owner_key: str, portrait_sha256: str) -> Path:
+def _owner_dir(volume_root: str | os.PathLike[str], area: str, owner_key: str) -> Path:
     if not is_valid_owner_key(owner_key):
         raise ValueError("Invalid owner_key")
+    target = Path(volume_root).resolve() / area / owner_key
+    if target.resolve() != target:
+        raise ValueError("Unexpected link in media directory")
+    return target
+
+
+def avatar_cache_dir(volume_root: str | os.PathLike[str], owner_key: str, portrait_sha256: str) -> Path:
+    owner_dir = _owner_dir(volume_root, "avatars", owner_key)
     digest = normalize_sha256(portrait_sha256)
     if digest is None:
         raise ValueError("Invalid portrait_sha256")
-    root = Path(volume_root).resolve()
-    target = (root / "avatars" / owner_key / digest).resolve()
-    if root not in target.parents:
-        raise ValueError("Resolved avatar path escapes volume root")
+    target = owner_dir / digest
+    if target.is_symlink():
+        raise ValueError("Unexpected link in avatar directory")
     return target
 
 
@@ -230,16 +238,59 @@ def load_source_info_bundle(
 
 def delete_owner_avatars(volume_root: str | os.PathLike[str], owner_key: str) -> bool:
     """Delete every pre-baked avatar bundle for a single owner key (privacy/deletion)."""
-    if not is_valid_owner_key(owner_key):
-        raise ValueError("Invalid owner_key")
-    root = Path(volume_root).resolve()
-    owner_dir = (root / "avatars" / owner_key).resolve()
-    if root not in owner_dir.parents:
-        raise ValueError("Resolved owner directory escapes volume root")
+    owner_dir = _owner_dir(volume_root, "avatars", owner_key)
     if not owner_dir.exists():
         return False
     shutil.rmtree(owner_dir)
     return True
+
+
+def _clip_path(volume_root: str | os.PathLike[str], owner_key: str, clip_id: str) -> Path:
+    if not is_valid_clip_id(clip_id):
+        raise ValueError("Invalid clip id")
+    path = _owner_dir(volume_root, "clips", owner_key) / f"{clip_id}.mp4"
+    if path.is_symlink():
+        raise ValueError("Unexpected link in clip directory")
+    return path
+
+
+def save_owner_clip(volume_root: str | os.PathLike[str], owner_key: str, clip_id: str, data: bytes) -> Path:
+    """Write once under the model lock. The worker commits the volume before returning the URL."""
+    if not 0 < len(data) <= MAX_CLIP_BYTES:
+        raise ValueError("Invalid clip size")
+    path = _clip_path(volume_root, owner_key, clip_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("xb") as stream:
+        stream.write(data)
+    return path
+
+
+def read_owner_clip(
+    volume_root: str | os.PathLike[str], owner_key: str, clip_id: str, *,
+    ttl_sec: int = DEFAULT_CLIP_TTL_SEC, now_ts: float | None = None,
+) -> bytes | None:
+    """Enforce expiry on reads even when the worker has not rendered another turn."""
+    path = _clip_path(volume_root, owner_key, clip_id)
+    now = time.time() if now_ts is None else now_ts
+    try:
+        with path.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            if not 0 <= now - stat.st_mtime < ttl_sec or not 0 < stat.st_size <= MAX_CLIP_BYTES:
+                return None
+            data = stream.read(MAX_CLIP_BYTES + 1)
+            return data if len(data) == stat.st_size else None
+    except FileNotFoundError:
+        return None
+
+
+def delete_owner_media(volume_root: str | os.PathLike[str], owner_key: str) -> bool:
+    """Remove both kinds of private media, leaving the per-day quota intact."""
+    clips = _owner_dir(volume_root, "clips", owner_key)
+    removed = delete_owner_avatars(volume_root, owner_key)
+    if clips.exists():
+        shutil.rmtree(clips)
+        removed = True
+    return removed
 
 
 def check_and_record_turn_quota(
@@ -290,18 +341,23 @@ def cleanup_expired_clips(
 ) -> int:
     """Remove expired temporary MP4 clips so volume storage stays bounded."""
     root = Path(volume_root).resolve()
-    clips_dir = (root / "clips").resolve()
-    if root not in clips_dir.parents or not clips_dir.is_dir():
+    clips_dir = root / "clips"
+    if clips_dir.is_symlink() or not clips_dir.is_dir():
         return 0
     cutoff = (time.time() if now_ts is None else now_ts) - max(60, ttl_sec)
     removed = 0
-    for item in clips_dir.iterdir():
-        if not item.is_file() or not item.name.endswith(".mp4"):
-            continue
-        try:
-            if item.stat().st_mtime < cutoff:
-                item.unlink()
-                removed += 1
-        except OSError:
-            continue
+    # The top level may contain ownerless pre-upgrade clips. Expire them, never serve them.
+    directories = [clips_dir]
+    directories.extend(d for d in clips_dir.iterdir()
+                       if is_valid_owner_key(d.name) and not d.is_symlink() and d.is_dir())
+    for directory in directories:
+        for item in directory.glob("*.mp4"):
+            if item.is_symlink() or not item.is_file():
+                continue
+            try:
+                if item.stat().st_mtime <= cutoff:
+                    item.unlink()
+                    removed += 1
+            except FileNotFoundError:
+                continue
     return removed

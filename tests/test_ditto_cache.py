@@ -113,6 +113,61 @@ class DittoCacheTests(unittest.TestCase):
             self.assertFalse(old_clip.exists())
             self.assertTrue(fresh_clip.exists())
 
+    def test_clips_need_a_matching_owner_and_expire_at_the_boundary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner, other = [dc.derive_owner_hash(name) for name in ("alice", "bob")]
+            clip_id = "a" * 32
+            path = dc.save_owner_clip(tmp, owner, clip_id, b"owner-video")
+            saved = path.stat().st_mtime
+            self.assertEqual(dc.read_owner_clip(tmp, owner, clip_id, ttl_sec=600, now_ts=saved + 599), b"owner-video")
+            self.assertIsNone(dc.read_owner_clip(tmp, other, clip_id))
+            self.assertIsNone(dc.read_owner_clip(tmp, owner, clip_id, ttl_sec=600, now_ts=saved + 600))
+            self.assertEqual(dc.cleanup_expired_clips(tmp, ttl_sec=600, now_ts=saved + 600), 1)
+            self.assertFalse(path.exists())
+            # Pre-upgrade files have no verified owner. Leave them inaccessible.
+            legacy = pathlib.Path(tmp) / "clips" / f"{clip_id}.mp4"
+            legacy.write_bytes(b"unbound")
+            self.assertIsNone(dc.read_owner_clip(tmp, owner, clip_id))
+
+    def test_delete_removes_only_owned_portrait_and_video_and_keeps_quota(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner, other = [dc.derive_owner_hash(name) for name in ("alice", "bob")]
+            clip_id = "e" * 32
+            portrait = dc.avatar_cache_dir(tmp, owner, "7" * 64)
+            portrait.mkdir(parents=True)
+            (portrait / "manifest.json").write_text("{}")
+            self.assertTrue(dc.check_and_record_turn_quota(tmp, owner, daily_limit=1)[0])
+            own_clip = dc.save_owner_clip(tmp, owner, clip_id, b"one")
+            other_clip = dc.save_owner_clip(tmp, other, clip_id, b"two")
+            self.assertTrue(dc.delete_owner_media(tmp, owner))
+            self.assertFalse(dc.delete_owner_media(tmp, owner))
+            self.assertFalse(own_clip.exists())
+            self.assertFalse(portrait.exists())
+            self.assertEqual(other_clip.read_bytes(), b"two")
+            self.assertTrue(dc.delete_owner_media(tmp, other))
+            self.assertFalse(dc.check_and_record_turn_quota(tmp, owner, daily_limit=1)[0])
+
+    def test_clip_paths_and_size_are_bounded_and_never_follow_owner_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner = dc.derive_owner_hash("alice")
+            clip_id = "c" * 32
+            for key, clip, data in [
+                ("invalid", clip_id, b"x"), (owner, "../bad", b"x"),
+                (owner, clip_id, b""), (owner, clip_id, bytes(dc.MAX_CLIP_BYTES + 1)),
+            ]:
+                with self.assertRaises(ValueError):
+                    dc.save_owner_clip(tmp, key, clip, data)
+            old = dc.save_owner_clip(tmp, owner, clip_id, b"one")
+            with self.assertRaises(FileExistsError):
+                dc.save_owner_clip(tmp, owner, clip_id, b"two")
+            other = dc.derive_owner_hash("bob")
+            (old.parent.parent / other).symlink_to(old.parent, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                dc.read_owner_clip(tmp, other, clip_id)
+            with self.assertRaises(ValueError):
+                dc.delete_owner_media(tmp, other)
+            self.assertEqual(old.read_bytes(), b"one")
+
     def test_source_info_bundle_json_no_pickle_guard_on_object_dtype(self):
         if np is None:
             self.skipTest("numpy not installed")
