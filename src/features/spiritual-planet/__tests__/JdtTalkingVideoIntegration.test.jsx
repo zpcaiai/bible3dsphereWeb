@@ -1,3 +1,4 @@
+import { webcrypto } from 'node:crypto'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import JdtChat from '../digital-human/JdtChat'
@@ -60,6 +61,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
   })
 
   beforeEach(() => {
+    vi.stubGlobal('crypto', webcrypto)
     setRuntimeLang('zh')
     sessionStorage.clear()
   })
@@ -202,6 +204,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     const guestHook = renderHook(() => useJdtTalkingVideo({ signedIn: false, user: null, lang: 'zh', lipEnabled: false }))
     act(() => {
       guestHook.result.current.launchTurnTalkingVideo({
+        audioBlob: new Blob(['voice']),
         text: '测试访客跳过',
         langCode: 'zh-CN',
         mediaElement: { ended: false },
@@ -212,6 +215,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     const lipHook = renderHook(() => useJdtTalkingVideo({ signedIn: true, user: { id: 'u1' }, lang: 'zh', lipEnabled: true }))
     act(() => {
       lipHook.result.current.launchTurnTalkingVideo({
+        audioBlob: new Blob(['voice']),
         text: '测试第三方口型互斥',
         langCode: 'zh-CN',
         mediaElement: { ended: false },
@@ -223,6 +227,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     const activeHook = renderHook(() => useJdtTalkingVideo({ signedIn: true, user: { id: 'u1' }, lang: 'zh', lipEnabled: false }))
     act(() => {
       activeHook.result.current.launchTurnTalkingVideo({
+        audioBlob: new Blob(['voice']),
         text: '第一句触发探测',
         langCode: 'zh-CN',
         mediaElement: { ended: false },
@@ -233,6 +238,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
 
     act(() => {
       activeHook.result.current.launchTurnTalkingVideo({
+        audioBlob: new Blob(['voice']),
         text: '第二句不再重复请求',
         langCode: 'zh-CN',
         mediaElement: { ended: false },
@@ -240,5 +246,82 @@ describe('JdtChat talking-video end-to-end integration', () => {
     })
     await new Promise((resolve) => setTimeout(resolve, 25))
     expect(posts).toBe(1)
+  })
+
+  it.each(['delete', 'stop', 'switch tenant', 'unmount', 'disable', 'abort'])(
+    'discards a pending render on %s even if the upstream still returns success', async (event) => {
+      let settle
+      let request
+      const fetchImpl = vi.fn(async (_url, init) => {
+        if (init.method === 'DELETE') return new Response(JSON.stringify({ ok: true, deleted: true }))
+        if (init.method !== 'POST') return new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': 'image/webp' } })
+        request = init
+        return new Promise((resolve) => { settle = resolve })
+      })
+      vi.stubGlobal('fetch', fetchImpl)
+      vi.stubGlobal('confirm', () => true)
+      const options = { signedIn: true, enabled: true, user: { id: 'alice', tenantId: 't1' } }
+      const hook = renderHook((props) => useJdtTalkingVideo(props), { initialProps: options })
+      const abort = new AbortController()
+      const launch = hook.result.current.launchTurnTalkingVideo
+      const args = { audioBlob: new Blob(['hello']), text: '你好', signal: abort.signal, mediaElement: { ended: false } }
+      let pending
+      act(() => { pending = launch(args) })
+      await waitFor(() => expect(settle).toBeTypeOf('function'))
+      if (event === 'delete') await act(async () => { await hook.result.current.deleteTalkingVideoData() })
+      if (event === 'stop') act(() => hook.result.current.clearTalkingVideo())
+      if (event === 'switch tenant') hook.rerender({ ...options, user: { id: 'alice', tenantId: 't2' } })
+      if (event === 'unmount') hook.unmount()
+      if (event === 'disable') hook.rerender({ ...options, enabled: false })
+      if (event === 'abort') act(() => abort.abort())
+      await act(async () => {
+        settle(new Response(JSON.stringify({ videoUrl: '/api/v1/digital-human/talking-video/clips?clip=0123456789abcdef0123456789abcdef.mp4' })))
+        await pending
+      })
+      expect(hook.result.current.talkingVideo).toBeNull()
+      expect(sessionStorage.getItem(DEFAULT_TALKING_VIDEO_STORAGE_KEY)).toBeNull()
+      expect(request.signal.aborted).toBe(true)
+      if (['switch tenant', 'disable', 'unmount'].includes(event)) {
+        await act(async () => { await launch(args) })
+        expect(fetchImpl.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1)
+      }
+    },
+  )
+
+  it('keeps deletion available while video is off and reports unavailable, empty, and cancelled outcomes', async () => {
+    const confirm = vi.fn().mockReturnValue(false)
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(new Response('offline', { status: 503 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, deleted: false })))
+    vi.stubGlobal('confirm', confirm)
+    vi.stubGlobal('fetch', fetchImpl)
+    const hook = renderHook(() => useJdtTalkingVideo({ signedIn: true, user: { id: 'u' }, enabled: false }))
+    await act(async () => { await hook.result.current.deleteTalkingVideoData() })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    confirm.mockReturnValue(true)
+    await act(async () => { await hook.result.current.deleteTalkingVideoData() })
+    expect(hook.result.current.talkingVideoDeleteState).toBe('UNAVAILABLE')
+    await act(async () => { await hook.result.current.deleteTalkingVideoData() })
+    expect(hook.result.current.talkingVideoDeleteState).toBe('EMPTY')
+  })
+
+  it('does not upload plain text, send unbound audio, or send more data while deleting', async () => {
+    const fetchImpl = vi.fn(async () => new Response('offline', { status: 503 }))
+    vi.stubGlobal('fetch', fetchImpl)
+    vi.stubGlobal('confirm', () => true)
+    const options = { signedIn: true, enabled: true, user: null }
+    const hook = renderHook((props) => useJdtTalkingVideo(props), { initialProps: options })
+    const args = { audioBlob: new Blob(['hello']), text: '你好', mediaElement: { ended: false } }
+    await act(async () => { await hook.result.current.launchTurnTalkingVideo(args) })
+    hook.rerender({ ...options, user: { id: 'u' } })
+    await act(async () => { await hook.result.current.launchTurnTalkingVideo({ ...args, audioBlob: null }) })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    await act(async () => {
+      const deleting = hook.result.current.deleteTalkingVideoData()
+      await hook.result.current.launchTurnTalkingVideo(args)
+      await deleting
+    })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(fetchImpl.mock.calls[0][1].method).toBe('DELETE')
   })
 })

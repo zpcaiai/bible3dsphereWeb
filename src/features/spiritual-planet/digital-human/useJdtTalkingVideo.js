@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { API_BASE, bearerHeaders } from '../../../api'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { bearerHeaders } from '../../../api'
 import { getToken } from '../../../auth'
 import { JDT_PORTRAIT_URL } from './jdtPortrait'
 import {
+  TALKING_VIDEO_CONSENT,
   createTalkingVideoCache,
   deleteMyTalkingVideoData,
   loadPortraitAsset,
@@ -17,6 +18,8 @@ import {
  */
 export function useJdtTalkingVideo({
   signedIn = false,
+  enabled = signedIn,
+  onDeleteConfirmed,
   user = null,
   lang = 'zh',
   lipEnabled = false,
@@ -26,6 +29,14 @@ export function useJdtTalkingVideo({
   const [talkingVideoDeleteState, setTalkingVideoDeleteState] = useState('')
   const talkingVideoCacheRef = useRef(null)
   const portraitAssetRef = useRef(null)
+  const active = useRef(null)
+  const deletion = useRef(null)
+  const currentGrant = useRef(null)
+  const owner = user?.id || user?.email
+  const cacheScope = signedIn && owner ? JSON.stringify([user?.tenantId ?? user?.tenant_id ?? '', owner]) : ''
+  // A re-enabled permission must not revive callbacks captured by a previous turn.
+  const grant = useMemo(() => enabled && !lipEnabled && cacheScope ? { cacheScope, portraitUrl } : null,
+    [enabled, lipEnabled, cacheScope, portraitUrl])
   // 'unknown' until the backend answers; 'available' after a real clip; 'off' once it says it cannot
   // serve this session (unconfigured, signed out) so we stop sending requests that will only fail.
   const talkingVideoServiceRef = useRef('unknown')
@@ -36,15 +47,45 @@ export function useJdtTalkingVideo({
     talkingVideoCacheRef.current = createTalkingVideoCache({ maxEntries: 16, storage: sessionStore })
   }
 
-  useEffect(() => () => {
-    talkingVideoCacheRef.current?.revokeBlobs()
+  const releaseActive = useCallback(() => {
+    const turn = active.current
+    active.current = null
+    if (!turn) return
+    turn.detach()
+    turn.controller.abort()
+    if (turn.objectUrl) URL.revokeObjectURL(turn.objectUrl)
   }, [])
 
   const clearTalkingVideo = useCallback(() => {
+    releaseActive()
     setTalkingVideo(null)
-  }, [])
+  }, [releaseActive])
 
-  const cacheScope = user?.id || user?.email || ''
+  const invalidateTalkingVideo = useCallback(() => {
+    if (active.current?.cacheKey) talkingVideoCacheRef.current.delete(active.current.cacheKey)
+    clearTalkingVideo()
+  }, [clearTalkingVideo])
+
+  useLayoutEffect(() => {
+    currentGrant.current = grant
+    talkingVideoServiceRef.current = 'unknown'
+    setTalkingVideo(null)
+    return () => {
+      currentGrant.current = null
+      releaseActive()
+      portraitAssetRef.current = null
+      talkingVideoCacheRef.current.revokeBlobs()
+    }
+  }, [grant, releaseActive])
+
+  useLayoutEffect(() => {
+    setTalkingVideoDeleteState('')
+    if (!cacheScope) talkingVideoCacheRef.current.clear()
+    return () => {
+      deletion.current?.abort()
+      deletion.current = null
+    }
+  }, [cacheScope])
 
   const launchTurnTalkingVideo = useCallback(({
     audioBlob = null,
@@ -55,67 +96,92 @@ export function useJdtTalkingVideo({
     mediaElement,
     isCurrent = () => true,
   }) => {
-    if (!signedIn || talkingVideoServiceRef.current === 'off' || lipEnabled) return
-    void (async () => {
+    if (!grant || currentGrant.current !== grant || deletion.current || talkingVideoServiceRef.current === 'off' ||
+        !audioBlob?.size || signal?.aborted || mediaElement?.ended || !isCurrent()) return
+    clearTalkingVideo()
+    const controller = new AbortController()
+    const turn = { controller, detach: () => signal?.removeEventListener('abort', cancel) }
+    const cancel = () => {
+      if (active.current === turn) clearTalkingVideo()
+    }
+    active.current = turn
+    signal?.addEventListener('abort', cancel, { once: true })
+    const live = () => active.current === turn && currentGrant.current === grant &&
+      !controller.signal.aborted && !mediaElement?.ended && isCurrent()
+    return (async () => {
       if (talkingVideoServiceRef.current === 'available') {
         setTalkingVideo({ url: null, status: 'GENERATING', mediaElement })
       }
       if (!portraitAssetRef.current || portraitAssetRef.current.url !== portraitUrl) {
-        const loaded = await loadPortraitAsset(portraitUrl, { signal }).catch(() => null)
-        portraitAssetRef.current = loaded ? { url: portraitUrl, ...loaded } : null
+        const loaded = await loadPortraitAsset(portraitUrl, { signal: controller.signal })
+        if (!live() || !loaded) return cancel()
+        portraitAssetRef.current = { url: portraitUrl, ...loaded }
       }
-      if (!isCurrent() || signal?.aborted) return
+      if (!live()) return cancel()
       const asset = portraitAssetRef.current
       const video = await requestTalkingVideo({
         audioBlob,
         portraitBlob: asset?.blob || null,
         portraitSha256: asset?.sha256 || '',
         cacheScope,
-        headers: bearerHeaders(getToken()),
+        headers: bearerHeaders(getToken(), { 'X-Linger-Video-Consent': TALKING_VIDEO_CONSENT }),
         text,
         lang: langCode,
         portraitUrl,
         voiceId: voiceName,
-        signal,
+        signal: controller.signal,
         timeoutMs: talkingVideoTimeoutMs(text),
-        endpoint: `${API_BASE}/v1/digital-human/talking-video`,
         cache: talkingVideoCacheRef.current,
       })
-      if (video?.reason === 'UNAVAILABLE' || video?.reason === 'SIGN_IN_REQUIRED') {
+      if (!live()) {
+        if (video.revoke) URL.revokeObjectURL(video.videoUrl)
+        return cancel()
+      }
+      if ((video.reason === 'UNAVAILABLE' && video.status !== 404) || video.reason === 'SIGN_IN_REQUIRED') {
         talkingVideoServiceRef.current = 'off'
       }
-      if (video?.ok) talkingVideoServiceRef.current = 'available'
-      if (!isCurrent()) return
-      if (!video?.ok || signal?.aborted || mediaElement?.ended) {
-        setTalkingVideo((current) => (current?.mediaElement === mediaElement && !current.url ? null : current))
-        return
-      }
+      if (!video.ok) return cancel()
+      talkingVideoServiceRef.current = 'available'
+      turn.cacheKey = video.cacheKey
+      if (video.revoke) turn.objectUrl = video.videoUrl
       setTalkingVideo({ url: video.videoUrl, status: 'READY', mediaElement })
-    })().catch(() => {
-      setTalkingVideo((current) => (current?.mediaElement === mediaElement && !current.url ? null : current))
-    })
-  }, [signedIn, lipEnabled, portraitUrl, cacheScope])
+    })().catch(cancel)
+  }, [grant, portraitUrl, cacheScope, clearTalkingVideo])
 
   const deleteTalkingVideoData = useCallback(async () => {
+    if (!cacheScope || deletion.current) return
     const ok = globalThis.confirm?.(lang === 'en'
-      ? 'Delete the talking-video portrait data stored for your account? Future replies may need to rebuild it.'
-      : '删除为你账号保存的口型视频肖像数据？之后的回复可能需要重新生成。')
+      ? 'Turn off photo video and delete the portraits and clips stored for your account?'
+      : '关闭口型视频，并删除为你账号保存的头像和口型视频？')
     if (!ok) return
+    const controller = new AbortController()
+    deletion.current = controller
+    currentGrant.current = null
+    clearTalkingVideo()
     setTalkingVideoDeleteState('DELETING')
-    const result = await deleteMyTalkingVideoData({
-      endpoint: `${API_BASE}/v1/digital-human/talking-video`,
-      headers: bearerHeaders(getToken()),
-    })
     talkingVideoCacheRef.current?.clear()
     portraitAssetRef.current = null
-    setTalkingVideo(null)
-    setTalkingVideoDeleteState(result.ok ? 'DELETED' : (result.reason === 'UNAVAILABLE' ? 'NONE' : 'ERROR'))
-  }, [lang])
+    onDeleteConfirmed?.()
+    const timeout = setTimeout(() => controller.abort(), 30000)
+    try {
+      const result = await deleteMyTalkingVideoData({
+        headers: bearerHeaders(getToken()),
+        signal: controller.signal,
+      })
+      if (deletion.current !== controller) return
+      if (result.ok) setTalkingVideoDeleteState(result.empty ? 'EMPTY' : 'DELETED')
+      else setTalkingVideoDeleteState(result.reason === 'UNAVAILABLE' ? 'UNAVAILABLE' : 'ERROR')
+    } finally {
+      clearTimeout(timeout)
+      if (deletion.current === controller) deletion.current = null
+    }
+  }, [cacheScope, clearTalkingVideo, lang, onDeleteConfirmed])
 
   return {
     talkingVideo,
     talkingVideoDeleteState,
     clearTalkingVideo,
+    invalidateTalkingVideo,
     launchTurnTalkingVideo,
     deleteTalkingVideoData,
   }
