@@ -274,7 +274,44 @@ class TalkingVideoGatewayTests(unittest.TestCase):
             forward.side_effect = OSError("closed")
             self.assertEqual(self.request("POST", "/avatars/me", headers)[0], 502)
 
-    def test_literal_me_function_handles_root_path_for_post_and_delete(self):
+    def test_confirmation_only_accepts_a_matching_worker_check_without_forwarding_content(self):
+        path = "/avatars/me"
+        consent = {"X-Linger-Video-Consent": "audio-portrait-v1"}
+        headers = {**consent, tv.REVISION_HEADER: self.clip_id, tv.OWNER_HEADER: "untrusted-browser"}
+        self.assertEqual(self.request("GET", path, headers)[0], 401)
+        with patch.object(tv, "resolve_owner_identity", return_value="user-17"), \
+                patch.object(tv, "_forward_to_provider") as forward:
+            self.assertEqual(self.request("GET", path, {tv.REVISION_HEADER: self.clip_id})[0], 403)
+            self.assertEqual(self.request("GET", path, consent)[0], 409)
+            self.assertEqual(self.request("GET", path, {**consent, tv.REVISION_HEADER: "invalid"})[0], 409)
+            self.assertEqual(self.request("GET", path, headers, b"not-empty")[0], 400)
+            self.assertEqual(self.request("GET", path, {**headers, "Transfer-Encoding": "chunked"})[0], 400)
+            forward.assert_not_called()
+            accepted = {"current": True, "revision": self.clip_id}
+            forward.return_value = (200, json.dumps({**accepted, "internal": "redact"}).encode())
+            status, response_headers, raw = self.request("GET", path, headers)
+            self.assertEqual((status, json.loads(raw)), (200, accepted))
+            self.assertIn("no-store", response_headers["Cache-Control"])
+            config, body, _, owner = forward.call_args.args
+            self.assertEqual(body, b"")
+            self.assertEqual(config["endpoint"], "https://worker.modal.run/avatars/check")
+            self.assertEqual(forward.call_args.kwargs["revision"], self.clip_id)
+            self.assertRegex(owner, r"^[a-f0-9]{64}$")
+            self.assertNotEqual(owner, headers[tv.OWNER_HEADER])
+            forward.return_value = (409, b"upstream-private")
+            status, _, data = self.request("GET", path, headers)
+            self.assertEqual((status, json.loads(data)), (409, {"error": "MEDIA_REVISION_EXPIRED"}))
+            for bad in (None, [], {"revision": self.clip_id}, {**accepted, "current": 1},
+                        {**accepted, "revision": "0" * 32}, {**accepted, "current": False}):
+                forward.return_value = (200, json.dumps(bad).encode())
+                self.assertEqual(self.request("GET", path, headers)[0], 502)
+            for malformed in ((200, b"bad JSON"), (404, b""), (503, b"not configured")):
+                forward.return_value = malformed
+                self.assertEqual(self.request("GET", path, headers)[0], 502)
+            forward.side_effect = OSError("unreachable")
+            self.assertEqual(self.request("GET", path, headers)[0], 502)
+
+    def test_literal_me_function_handles_root_path_for_get_post_and_delete(self):
         path = MODULE_PATH.parent / "v1/digital-human/talking-video/avatars/me.py"
         spec = importlib.util.spec_from_file_location("me_entry", path)
         entry = importlib.util.module_from_spec(spec)
@@ -289,11 +326,13 @@ class TalkingVideoGatewayTests(unittest.TestCase):
         self.route = "/"
         with patch.object(entry._ADAPTER, "resolve_owner_identity", return_value="user-17"), \
                 patch.object(entry._ADAPTER, "_forward_to_provider", return_value=(
-                    200, json.dumps({"revision": self.clip_id}).encode())), \
+                    200, json.dumps({"revision": self.clip_id, "current": True}).encode())), \
                 patch.object(entry._ADAPTER, "_delete_provider_avatar", return_value=(
                     200, b'{"ok":true,"deleted":true}')):
             headers = {"X-Linger-Video-Consent": "audio-portrait-v1"}
             self.assertEqual(json.loads(self.request("POST", headers=headers)[2]), {"revision": self.clip_id})
+            status, _, body = self.request("GET", headers={**headers, tv.REVISION_HEADER: self.clip_id})
+            self.assertEqual((status, json.loads(body)), (200, {"current": True, "revision": self.clip_id}))
             self.assertEqual(json.loads(self.request("DELETE")[2]), {"ok": True, "deleted": True})
 
     def test_expired_revision_is_never_renewed_by_an_upload(self):

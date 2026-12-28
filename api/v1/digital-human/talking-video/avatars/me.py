@@ -1,4 +1,4 @@
-"""Open or delete the signed-in caller's private media generation."""
+"""Open, check or delete the signed-in caller's private media generation."""
 
 from __future__ import annotations
 
@@ -18,6 +18,10 @@ class handler(_ADAPTER.handler):
         if parsed.path in ("", "/"):
             suffix = f"?{parsed.query}" if parsed.query else ""
             self.path = f"/api/v1/digital-human/talking-video/avatars/me{suffix}"
+
+    def do_GET(self):
+        self._route_me()
+        super().do_GET()
 
     def do_POST(self):
         self._route_me()

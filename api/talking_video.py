@@ -174,14 +174,14 @@ def resolve_owner_identity(cookie, authorization, *, env=None, fetch=_fetch_auth
 
 
 def build_avatar_upstream_url(endpoint: str, action: str):
-    """Derive the worker's POST /bake or DELETE /avatars/me URL on the same HTTPS origin."""
-    if not is_safe_https_url(endpoint) or action not in ("bake", "me"):
+    """Derive one of the worker's fixed media actions on the same HTTPS origin."""
+    if not is_safe_https_url(endpoint) or action not in ("bake", "me", "check"):
         return None
     parsed = urlparse(endpoint.strip())
     base_path = parsed.path.rstrip("/")
     if base_path.endswith("/render"):
         base_path = base_path[: -len("/render")]
-    sub_path = f"{base_path}/bake" if action == "bake" else f"{base_path}/avatars/me"
+    sub_path = f"{base_path}/bake" if action == "bake" else f"{base_path}/avatars/{action}"
     port_suffix = f":{parsed.port}" if parsed.port and parsed.port != 443 else ""
     return f"https://{parsed.hostname}{port_suffix}{sub_path}"
 
@@ -398,7 +398,8 @@ class handler(BaseHTTPRequestHandler):
             self._send_json(200, {"schema": "linger-video/v1", "configured": load_provider_config() is not None})
             return
         clip_id = extract_clip_id(self.path)
-        if not clip_id:
+        checking = is_avatar_delete_path(self.path)
+        if not clip_id and not checking:
             self._send_json(404, {"error": "CLIP_NOT_FOUND"})
             return
         config = load_provider_config()
@@ -408,6 +409,19 @@ class handler(BaseHTTPRequestHandler):
         owner = self._resolve_owner()
         if owner is None:
             self._send_json(401, {"error": "SIGN_IN_REQUIRED"})
+            return
+        if checking:
+            if self.headers.get_all("Content-Length", ["0"]) != ["0"] or "Transfer-Encoding" in self.headers:
+                self._send_json(400, {"error": "BODY_NOT_ALLOWED"})
+                return
+            if self.headers.get_all("X-Linger-Video-Consent") != ["audio-portrait-v1"]:
+                self._send_json(403, {"error": "VIDEO_CONSENT_REQUIRED"})
+                return
+            revisions = self.headers.get_all(REVISION_HEADER, [])
+            if len(revisions) != 1 or not REVISION_RE.fullmatch(revisions[0]):
+                self._send_json(409, {"error": "MEDIA_REVISION_REQUIRED"})
+                return
+            self._media_session(config, owner, expected=revisions[0])
             return
         try:
             status, content_type, data = _fetch_provider_clip(config, clip_id, owner)
@@ -461,15 +475,20 @@ class handler(BaseHTTPRequestHandler):
             return
         self._send_json(200, {"ok": True, "deleted": receipt["deleted"]})
 
-    def _open_media_session(self, config, owner):
-        target = build_avatar_upstream_url(config["endpoint"], "me")
+    def _media_session(self, config, owner, *, expected=None):
+        # A check must never fall through to the operation that can create a grant.
+        action = "check" if expected is not None else "me"
+        target = build_avatar_upstream_url(config["endpoint"], action)
         if not target:
             self._send_json(503, {"error": "TALKING_VIDEO_NOT_CONFIGURED"})
             return
         try:
-            status, raw = _forward_to_provider({**config, "endpoint": target}, b"", "", owner)
+            status, raw = _forward_to_provider({**config, "endpoint": target}, b"", "", owner, revision=expected)
         except (OSError, HTTPException):
             self._send_json(502, {"error": "PROVIDER_UNREACHABLE"})
+            return
+        if expected is not None and status == 409:
+            self._send_json(409, {"error": "MEDIA_REVISION_EXPIRED"})
             return
         try:
             receipt = json.loads(raw.decode("utf-8")) if status == 200 else None
@@ -478,6 +497,12 @@ class handler(BaseHTTPRequestHandler):
         revision = receipt.get("revision") if isinstance(receipt, dict) else None
         if not isinstance(revision, str) or not REVISION_RE.fullmatch(revision):
             self._send_json(502, {"error": "PROVIDER_INVALID_REVISION"})
+            return
+        if expected is not None:
+            if revision != expected or receipt.get("current") is not True:
+                self._send_json(502, {"error": "PROVIDER_INVALID_REVISION"})
+                return
+            self._send_json(200, {"current": True, "revision": revision})
             return
         self._send_json(200, {"revision": revision})
 
@@ -520,7 +545,7 @@ class handler(BaseHTTPRequestHandler):
             self._send_json(403, {"error": "VIDEO_CONSENT_REQUIRED"})
             return
         if is_open:
-            self._open_media_session(config, owner)
+            self._media_session(config, owner)
             return
         revision = self.headers.get(REVISION_HEADER, "")
         if not REVISION_RE.fullmatch(revision):
