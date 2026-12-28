@@ -398,6 +398,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const signedIn = Boolean(user?.id || user?.email)
   const [videoConfig, setVideoConfig] = useState('UNKNOWN')
   const [videoConsent, setVideoConsent] = useState(false)
+  const turnOffVideo = useCallback(() => setVideoConsent(false), [])
   const videoEnabled = signedIn && consent && videoConsent && videoConfig === 'CONFIGURED' && !lipEnabled
   const {
     talkingVideo,
@@ -408,7 +409,8 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
     launchTurnTalkingVideo,
     deleteTalkingVideoData,
   } = useJdtTalkingVideo({
-    signedIn, user, lang, lipEnabled, enabled: videoEnabled, onDeleteConfirmed: () => setVideoConsent(false),
+    signedIn, user, lang, lipEnabled, enabled: videoEnabled,
+    onDeleteConfirmed: turnOffVideo, onMediaExpired: turnOffVideo,
   })
 
   useEffect(() => {
@@ -1460,6 +1462,9 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
             {talkingVideoDeleteState && <p role="status">{({
               DELETING: lang === 'en' ? 'Deleting stored media…' : '正在删除口型视频数据…',
               DELETED: lang === 'en' ? 'Your talking-video data was deleted.' : '已删除你的口型视频数据。',
+              EXPIRED: lang === 'en'
+                ? 'Video permission expired. Audio will keep playing. Select the checkbox again to resume video.'
+                : '口型视频授权已失效，已切回普通朗读。需要时请重新勾选。',
               EMPTY: lang === 'en' ? 'No stored media was found for this account.' : '未找到当前账号的口型视频数据。',
               UNAVAILABLE: lang === 'en' ? 'The service is unavailable. Deletion could not be confirmed.' : '视频服务不可用，无法确认是否已删除。',
               ERROR: lang === 'en' ? 'Deletion did not complete. Please try again later.' : '删除未完成，请稍后重试。',

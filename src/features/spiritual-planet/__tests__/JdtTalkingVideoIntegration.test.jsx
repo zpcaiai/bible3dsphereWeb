@@ -250,7 +250,7 @@ describe('JdtChat talking-video end-to-end integration', () => {
     expect(opened).toBe(2)
   })
 
-  it.each(['ready', 'skip', 'stop', 'unavailable'])(
+  it.each(['ready', 'skip', 'stop', 'unavailable', 'expired'])(
     'holds the short audio until video preparation ends with %s', async (outcome) => {
       const audios = setupAudioAndMediaMocks()
       let settle, signal
@@ -293,7 +293,8 @@ describe('JdtChat talking-video end-to-end integration', () => {
         expect(audios[0].playAttempts || 0).toBe(outcome === 'skip' ? 1 : 0)
       }
       await act(async () => {
-        settle(outcome === 'unavailable' ? new Response('', { status: 503 }) : Response.json({
+        const failure = { unavailable: 503, expired: 409 }[outcome]
+        settle(failure ? new Response('', { status: failure }) : Response.json({
           videoUrl: '/api/v1/digital-human/talking-video/clips?clip=0123456789abcdef0123456789abcdef.mp4',
           mimeType: 'video/mp4', durationSec: 1,
         }))
@@ -311,6 +312,17 @@ describe('JdtChat talking-video end-to-end integration', () => {
       if (outcome === 'ready') expect(await screen.findByLabelText('灵儿说话视频')).toBeTruthy()
       else expect(screen.queryByLabelText('灵儿说话视频')).toBeNull()
       if (outcome !== 'stop') act(() => audios[0].finish())
+      if (outcome === 'expired') {
+        fireEvent.click(settings)
+        const grant = await screen.findByRole('checkbox', { name: /灵儿头像和朗读音频/ })
+        expect(grant.checked).toBe(false)
+        expect(screen.getByText('口型视频授权已失效，已切回普通朗读。需要时请重新勾选。')).toBeTruthy()
+        expect(screen.queryByText('已删除你的口型视频数据。')).toBeNull()
+        fireEvent.click(grant)
+        expect(grant.checked).toBe(true)
+        expect(screen.queryByText(/口型视频授权已失效/)).toBeNull()
+        expect(audios).toHaveLength(1)
+      }
     },
   )
 

@@ -20,6 +20,7 @@ export function useJdtTalkingVideo({
   signedIn = false,
   enabled = false,
   onDeleteConfirmed,
+  onMediaExpired,
   user = null,
   lang = 'zh',
   lipEnabled = false,
@@ -151,6 +152,8 @@ export function useJdtTalkingVideo({
       if (video.reason === 'EXPIRED') {
         portraitAssetRef.current = null
         talkingVideoCacheRef.current.clear()
+        setTalkingVideoDeleteState('EXPIRED')
+        onMediaExpired?.()
       }
       if (!video.ok) return cancel()
       talkingVideoServiceRef.current = 'available'
@@ -159,7 +162,7 @@ export function useJdtTalkingVideo({
       setTalkingVideo({ url: video.videoUrl, status: 'READY', mediaElement })
     })().catch(cancel)
     return Promise.race([prepared, cancelled]).finally(() => clearTimeout(deadline))
-  }, [grant, portraitUrl, cacheScope, clearTalkingVideo])
+  }, [grant, portraitUrl, cacheScope, clearTalkingVideo, onMediaExpired])
 
   const deleteTalkingVideoData = useCallback(async () => {
     if (!cacheScope || deletion.current) return
