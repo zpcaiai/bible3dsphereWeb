@@ -18,8 +18,6 @@ Deploy:
     modal deploy scripts/talking_video/modal_ditto_app.py
 """
 
-from __future__ import annotations
-
 import hashlib
 import hmac
 import ipaddress
@@ -50,6 +48,8 @@ CLIP_TTL_SEC = max(300, int(os.environ.get("DITTO_CLIP_TTL_SEC", "3600")))
 DAILY_QUOTA_PER_OWNER = max(1, int(os.environ.get("DITTO_DAILY_QUOTA", "60")))
 
 LOCAL_CACHE_HELPER = Path(__file__).resolve().parent / "ditto_cache.py"
+LOCAL_INFERENCE_HELPER = Path(__file__).resolve().parent / "ditto_inference.py"
+DITTO_REVISION = "c3e47eee2e626500017a0556b470d6d4182f85e8"
 
 app = modal.App("linger-ditto-talking-video")
 avatar_volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
@@ -61,6 +61,7 @@ def _download_ditto_checkpoints() -> None:
 
     snapshot_download(
         repo_id="digital-avatar/ditto-talkinghead",
+        revision="e4a2f60328ee7c32af585ac4b3cce299e4c8e254",
         local_dir=DITTO_CHECKPOINT_DIR,
         allow_patterns=[
             "ditto_cfg/v0.4_hubert_cfg_trt.pkl",
@@ -106,10 +107,13 @@ ditto_image = (
         "boto3",
     )
     .run_commands(
-        f"git clone --depth 1 https://github.com/antgroup/ditto-talkinghead.git {DITTO_REPO_DIR}"
+        f"git init {DITTO_REPO_DIR} && cd {DITTO_REPO_DIR} && "
+        f"git fetch --depth 1 https://github.com/antgroup/ditto-talkinghead.git {DITTO_REVISION} && "
+        f"git checkout --detach {DITTO_REVISION}"
     )
     .run_function(_download_ditto_checkpoints)
     .add_local_file(str(LOCAL_CACHE_HELPER), remote_path="/app/ditto_cache.py")
+    .add_local_file(str(LOCAL_INFERENCE_HELPER), remote_path="/app/ditto_inference.py")
 )
 
 
@@ -221,11 +225,7 @@ def _finalize_mp4_for_web(src_mp4: Path, dst_mp4: Path) -> None:
         "yuv420p",
         "-movflags",
         "+faststart",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "96k",
-        "-shortest",
+        "-an",
         str(dst_mp4),
     ]
     subprocess.run(cmd, check=True, timeout=60)
@@ -337,28 +337,6 @@ class DittoService:
         self._mem_cache[mem_key] = source_info
         return digest, source_info, False
 
-    def _run_with_cached_source_info(
-        self,
-        source_info: dict[str, Any],
-        wav_path: Path,
-        out_raw_mp4: Path,
-    ) -> None:
-        """Reuse Ditto's `StreamSDK.setup` & `run` while bypassing repeat face registration."""
-        original_registrar = self.sdk.avatar_registrar
-
-        def _cached_registrar(**_kwargs: Any) -> dict[str, Any]:
-            return source_info
-
-        with tempfile.TemporaryDirectory() as tmp:
-            dummy_source = Path(tmp) / "cached.png"
-            dummy_source.write_bytes(b"")
-            self.sdk.avatar_registrar = _cached_registrar
-            try:
-                self.sdk.setup(str(dummy_source), str(out_raw_mp4))
-            finally:
-                self.sdk.avatar_registrar = original_registrar
-            self.sdk.run(str(wav_path), str(out_raw_mp4))
-
     @modal.asgi_app()
     def api(self):
         import httpx
@@ -366,6 +344,7 @@ class DittoService:
         from fastapi.responses import FileResponse, JSONResponse
 
         import ditto_cache as dc
+        from ditto_inference import render_cached_offline
 
         web = FastAPI(title="Ling'er Ditto Talking Video Worker")
 
@@ -526,7 +505,7 @@ class DittoService:
                         _digest, source_info, cache_hit = self._get_or_bake_source_info(
                             owner_key, portrait_bytes, portrait_sha256
                         )
-                        self._run_with_cached_source_info(source_info, wav_audio, raw_mp4)
+                        render_cached_offline(self.sdk, source_info, wav_audio, raw_mp4)
                     _finalize_mp4_for_web(raw_mp4, final_mp4)
                     mp4_bytes = final_mp4.read_bytes()
             except FileNotFoundError:
