@@ -7,7 +7,7 @@ import os
 from typing import Mapping
 from urllib.parse import urlparse
 
-from api.talking_video import is_safe_https_url, load_provider_config
+from api.talking_video import is_safe_auth_url, is_safe_https_url, load_provider_config
 
 
 PROVIDER = "TALKING_VIDEO_PROVIDER"
@@ -16,6 +16,12 @@ AUTH = "TALKING_VIDEO_AUTH_ME_URL"
 KEY = "TALKING_VIDEO_API_KEY"
 SALT = "OWNER_HASH_SALT"
 REQUIRED = {"web": (PROVIDER, ENDPOINT, KEY), "worker": (KEY, SALT)}
+WORKER_LIMITS = {
+    "DITTO_MAX_CONTAINERS": (1, 1),
+    "DITTO_SCALEDOWN_WINDOW": (2, None),
+    "DITTO_CLIP_TTL_SEC": (300, None),
+    "DITTO_DAILY_QUOTA": (1, None),
+}
 SERVER_ONLY = (
     PROVIDER, ENDPOINT, KEY, SALT, AUTH, "ELEVENLABS_API_KEY", "DEEPGRAM_API_KEY",
     "DEEPSEEK_API_KEY", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "TAVILY_API_KEY",
@@ -48,13 +54,25 @@ def inspect_settings(role: str, env: Mapping[str, str]) -> dict:
                 invalid.add(ENDPOINT)
         if env.get(AUTH):
             url = env[AUTH].strip()
-            if not is_safe_https_url(url) or urlparse(url).query or urlparse(url).fragment:
+            if not is_safe_auth_url(url):
                 invalid.add(AUTH)
         # An operator check cannot advertise a combination rejected by the actual gateway.
         if not missing and not invalid and load_provider_config(env) is None:
             invalid.update(required)
-    elif not missing and env[KEY] == env[SALT]:
-        invalid.update((KEY, SALT))
+    else:
+        if not missing and env[KEY] == env[SALT]:
+            invalid.update((KEY, SALT))
+        # Match the deployment parser and flag values it would silently clamp.
+        for name, (minimum, maximum) in WORKER_LIMITS.items():
+            if name not in env:
+                continue
+            try:
+                amount = int(env[name])
+            except ValueError:
+                invalid.add(name)
+                continue
+            if amount < minimum or (maximum is not None and amount > maximum):
+                invalid.add(name)
 
     if invalid:
         state = "INVALID"

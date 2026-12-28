@@ -158,7 +158,7 @@ def resolve_owner_identity(cookie, authorization, *, env=None, fetch=_fetch_auth
         return None
     source = os.environ if env is None else env
     auth_me_url = (source.get("TALKING_VIDEO_AUTH_ME_URL") or DEFAULT_AUTH_ME_URL).strip()
-    if not is_safe_https_url(auth_me_url):
+    if not is_safe_auth_url(auth_me_url):
         return None
     try:
         status, raw = fetch(auth_me_url, cookie, authorization)
@@ -230,6 +230,11 @@ def is_safe_https_url(value: str) -> bool:
     )
 
 
+def is_safe_auth_url(value: str) -> bool:
+    """The credentialed lookup sends only the HTTPS host and path."""
+    return is_safe_https_url(value) and not any(delimiter in value for delimiter in ("?", "#", ";"))
+
+
 def is_safe_video_url(value: str) -> bool:
     if not isinstance(value, str):
         return False
@@ -249,7 +254,7 @@ def load_provider_config(env=None):
     auth_url = (source.get("TALKING_VIDEO_AUTH_ME_URL") or DEFAULT_AUTH_ME_URL).strip()
     if provider != "custom_gpu":
         return None
-    if not is_safe_https_url(endpoint) or not is_safe_https_url(auth_url):
+    if not is_safe_https_url(endpoint) or not is_safe_auth_url(auth_url):
         return None
     target = urlparse(endpoint)
     if target.fragment or target.query or target.params:

@@ -6,6 +6,8 @@ import subprocess
 import sys
 import unittest
 
+from api.talking_video import load_provider_config, resolve_owner_identity
+
 
 class LingerSettingsTest(unittest.TestCase):
     def run_role(self, role, config, expected, state):
@@ -62,6 +64,49 @@ class LingerSettingsTest(unittest.TestCase):
             with self.subTest(field=field):
                 fields = self.run_role("web", {**self.gateway(), field: value}, 2, "INVALID")
                 self.assertIn(field, fields)
+
+    def test_auth_url_must_have_the_same_effect_in_status_lookup_and_offline_validation(self):
+        auth = "TALKING_VIDEO_AUTH_ME_URL"
+        base = "https://service.example.org/api/auth/me"
+        seen = []
+
+        def observe(url, cookie, authorization):
+            seen.append(url)
+            return 200, b'{"ok":true,"user":{"id":23}}'
+
+        valid = {**self.gateway(), auth: base}
+        self.assertEqual(self.run_role("web", valid, 0, "LOCAL_CONFIG_OK"), [])
+        self.assertIsNotNone(load_provider_config(valid))
+        self.assertEqual(resolve_owner_identity("test-session", "", env=valid, fetch=observe), "23")
+        for suffix in ("?mode=internal", "#identity", ";version=2", "?", "#", ";"):
+            with self.subTest(suffix=suffix):
+                config = {**valid, auth: base + suffix}
+                self.assertIsNone(load_provider_config(config))
+                self.assertIsNone(resolve_owner_identity("test-session", "", env=config, fetch=observe))
+                self.assertEqual(self.run_role("web", config, 2, "INVALID"), [auth])
+        self.assertEqual(seen, [base])
+
+    def test_worker_rejects_deployment_values_that_change_the_intended_limits(self):
+        valid = {
+            "TALKING_VIDEO_API_KEY": "operator-test-only",
+            "OWNER_HASH_SALT": "private-operator-test-only",
+            "DITTO_MAX_CONTAINERS": "1",
+            "DITTO_SCALEDOWN_WINDOW": "2",
+            "DITTO_CLIP_TTL_SEC": "300",
+            "DITTO_DAILY_QUOTA": "1",
+        }
+        self.assertEqual(self.run_role("worker", valid, 0, "LOCAL_CONFIG_OK"), [])
+        invalid = {
+            "DITTO_MAX_CONTAINERS": "2",
+            "DITTO_SCALEDOWN_WINDOW": "1",
+            "DITTO_CLIP_TTL_SEC": "299",
+            "DITTO_DAILY_QUOTA": "0",
+        }
+        self.assertEqual(self.run_role("worker", {**valid, **invalid}, 2, "INVALID"), sorted(invalid))
+        for name in invalid:
+            for value in ("", "-1", "1.5", "non-numeric"):
+                with self.subTest(name=name, value=value):
+                    self.assertEqual(self.run_role("worker", {**valid, name: value}, 2, "INVALID"), [name])
 
     def test_worker_needs_distinct_private_inputs_without_printing_them(self):
         key = "server-transport-local-only"
