@@ -253,6 +253,197 @@ it('does not connect a HeadAudio node that finishes loading after the reply was 
   resetMediaElementDriverForTests()
 })
 
+it('does not carry the shared classifier tail into a silent reply or a resumed clip', async () => {
+  resetMediaElementDriverForTests()
+  const ctx = analyserContext()
+  // The classifier can still be fading out a vowel from the interrupted reply.
+  const retained = { viseme_aa: 0.55 }
+  const inner = { node: {}, tick: vi.fn((ms, level) => visemeValuesToFrame(retained, level)), reset: vi.fn() }
+  const options = { createContext: () => ctx, createDriver: vi.fn(async () => inner) }
+  const first = await createMediaElementDriver({}, options)
+  try {
+    await vi.waitFor(() => expect(ctx.source.connect).toHaveBeenCalledWith(inner.node))
+    ctx.level = 0.1
+    expect(first.tick(50).speaking).toBe(true)
+    expect(inner.tick).toHaveBeenCalledTimes(1)
+    first.dispose()
+    ctx.source.connect.mockClear()
+    const next = await createMediaElementDriver({}, options)
+    try {
+      await vi.waitFor(() => expect(ctx.source.connect).toHaveBeenCalledWith(inner.node))
+      expect(options.createDriver).toHaveBeenCalledTimes(1)
+      ctx.level = 0
+      expect(next.tick(50)).toEqual(NEUTRAL_ANIMATION_FRAME)
+      ctx.level = SPEECH_ENERGY_FLOOR / 2
+      expect(next.tick(50)).toEqual(NEUTRAL_ANIMATION_FRAME)
+      expect(inner.tick).toHaveBeenCalledTimes(3)
+      ctx.level = 0.08
+      expect(next.tick(50)).toMatchObject({ speaking: true, viseme: VISEME_SHAPES.OPEN })
+      ctx.level = 0
+      expect(next.tick(50).speaking).toBe(true) // preserve classifier smoothing within a phrase
+      next.reset()
+      expect(inner.reset).toHaveBeenCalledTimes(1)
+      expect(next.tick(50)).toEqual(NEUTRAL_ANIMATION_FRAME)
+    } finally {
+      next.dispose()
+    }
+  } finally {
+    resetMediaElementDriverForTests()
+  }
+})
+
+function playbackClock() {
+  return { currentTime: 0.01, duration: 2, paused: false, ended: false, seeking: false, readyState: 4 }
+}
+
+it('keeps the first frame closed until audio reports speech, even with a non-empty Chinese cue', async () => {
+  vi.useFakeTimers()
+  const frames = []
+  const media = playbackClock()
+  let energy = 0
+  const loop = createPreviewAnimationLoop('你好', {
+    onAnimationFrame: (frame) => frames.push(frame),
+    createAudioDriver: async () => ({ tick: () => visemeValuesToFrame({}, energy) }),
+  })
+  try {
+    loop.start({ mediaElement: media })
+    expect(frames).toEqual([NEUTRAL_ANIMATION_FRAME])
+    media.currentTime = 0.06
+    await vi.advanceTimersByTimeAsync(50)
+    expect(frames).toEqual([NEUTRAL_ANIMATION_FRAME, NEUTRAL_ANIMATION_FRAME])
+    energy = 0.12
+    await vi.advanceTimersByTimeAsync(50)
+    expect(frames.at(-1)).toMatchObject({ speaking: true, viseme: VISEME_SHAPES.ROUNDED })
+    media.paused = true
+    await vi.advanceTimersByTimeAsync(50)
+    expect(frames.at(-1)).toEqual(NEUTRAL_ANIMATION_FRAME)
+  } finally {
+    loop.stop()
+    vi.useRealTimers()
+  }
+})
+
+it.each(['unavailable', 'rejected', 'throws'])('restores the current text cue on setup failure (%s)', async (result) => {
+  vi.useFakeTimers()
+  const frames = []
+  const media = playbackClock()
+  const loop = createPreviewAnimationLoop('大', {
+    onAnimationFrame: (frame) => frames.push(frame),
+    createAudioDriver: () => {
+      if (result === 'throws') throw new Error('no audio context')
+      if (result === 'rejected') return Promise.reject(new Error('audio unavailable'))
+      return null
+    },
+  })
+  try {
+    loop.start({ mediaElement: media })
+    expect(frames).toEqual([NEUTRAL_ANIMATION_FRAME])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(frames.at(-1)).toMatchObject({ speaking: true, viseme: VISEME_SHAPES.OPEN })
+    media.currentTime = 0.06
+    await vi.advanceTimersByTimeAsync(50)
+    expect(frames.at(-1)).toMatchObject({ speaking: true, viseme: VISEME_SHAPES.OPEN })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(frames.at(-1)).toEqual(NEUTRAL_ANIMATION_FRAME)
+  } finally {
+    loop.stop()
+    vi.useRealTimers()
+  }
+})
+
+it('bounds the initial wait and accepts real silence from a late driver after text fallback', async () => {
+  vi.useFakeTimers()
+  const frames = []
+  const media = playbackClock()
+  let attach
+  const pending = new Promise(resolve => { attach = resolve })
+  const loop = createPreviewAnimationLoop('大', {
+    onAnimationFrame: (frame) => frames.push(frame),
+    createAudioDriver: () => pending,
+  })
+  try {
+    loop.start({ mediaElement: media })
+    for (const time of [0.06, 0.11]) {
+      media.currentTime = time
+      await vi.advanceTimersByTimeAsync(50)
+    }
+    expect(frames).toEqual(Array(3).fill(NEUTRAL_ANIMATION_FRAME))
+    media.currentTime = 0.16
+    await vi.advanceTimersByTimeAsync(50)
+    expect(frames.at(-1)).toMatchObject({ speaking: true, viseme: VISEME_SHAPES.OPEN })
+    attach({ tick: () => visemeValuesToFrame({}, 0) })
+    media.currentTime = 0.21
+    await vi.advanceTimersByTimeAsync(50)
+    expect(frames.at(-1)).toEqual(NEUTRAL_ANIMATION_FRAME)
+  } finally {
+    loop.stop()
+    vi.useRealTimers()
+  }
+})
+
+it.each(['resolved', 'rejected'])('isolates a %s audio request after stopping and replaying the same element', async (outcome) => {
+  vi.useFakeTimers()
+  const frames = []
+  const media = playbackClock()
+  const requests = []
+  const stale = { tick: vi.fn(() => visemeValuesToFrame({}, 0.13)), dispose: vi.fn() }
+  const current = { tick: vi.fn(() => visemeValuesToFrame({}, 0)), dispose: vi.fn() }
+  const loop = createPreviewAnimationLoop('大', {
+    onAnimationFrame: (frame) => frames.push(frame),
+    createAudioDriver: () => new Promise((resolve, reject) => { requests.push({ resolve, reject }) }),
+  })
+  try {
+    loop.start({ mediaElement: media })
+    await vi.advanceTimersByTimeAsync(1)
+    loop.stop()
+    loop.start({ mediaElement: media })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(requests).toHaveLength(2)
+    if (outcome === 'resolved') requests[0].resolve(stale)
+    else requests[0].reject(new Error('old request'))
+    media.currentTime = 0.06
+    await vi.advanceTimersByTimeAsync(50)
+    expect(stale.dispose).toHaveBeenCalledTimes(outcome === 'resolved' ? 1 : 0)
+    expect(stale.tick).not.toHaveBeenCalled()
+    expect(frames.at(-1)).toEqual(NEUTRAL_ANIMATION_FRAME)
+    requests[1].resolve(current)
+    media.currentTime = 0.11
+    await vi.advanceTimersByTimeAsync(50)
+    expect(current.tick).toHaveBeenCalledTimes(1)
+    expect(frames.at(-1)).toEqual(NEUTRAL_ANIMATION_FRAME)
+    loop.stop()
+    expect(current.dispose).toHaveBeenCalledTimes(1)
+    const count = frames.length
+    await vi.advanceTimersByTimeAsync(200)
+    expect(frames).toHaveLength(count)
+  } finally {
+    loop.stop()
+    vi.useRealTimers()
+  }
+})
+
+it('cancels queued setup if stopped before the first microtask', async () => {
+  const create = vi.fn(async () => null)
+  const frame = vi.fn()
+  const loop = createPreviewAnimationLoop('大', { createAudioDriver: create, onAnimationFrame: frame })
+  loop.start({ mediaElement: playbackClock() })
+  loop.stop()
+  await Promise.resolve()
+  expect(create).not.toHaveBeenCalled()
+  expect(frame).toHaveBeenLastCalledWith(NEUTRAL_ANIMATION_FRAME)
+})
+
+it('does not delay text timing when a media element has no analyser factory', () => {
+  const frame = vi.fn()
+  const loop = createPreviewAnimationLoop('大', { onAnimationFrame: frame })
+  try {
+    loop.start({ mediaElement: playbackClock() })
+    expect(frame).toHaveBeenLastCalledWith(expect.objectContaining({ speaking: true, viseme: VISEME_SHAPES.OPEN }))
+  } finally {
+    loop.stop()
+  }
+})
+
 it('preview loop uses the audio driver while media plays and falls back to the text timeline', async () => {
   vi.useFakeTimers()
   try {
