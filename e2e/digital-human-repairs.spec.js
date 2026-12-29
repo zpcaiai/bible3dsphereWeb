@@ -6,9 +6,8 @@ if (process.env.DIGITAL_HUMAN_BUBBLE_LAYOUT_ONLY === '1') {
   test.use({ screenshot: 'off', trace: 'off', video: 'off' })
 }
 
-// The expressive avatar replaces the standard Ling’er preview when its manifest is committed. The layout
-// tests below pin the standard preview (and the fallback path), so they hide the manifest; the expressive
-// path has its own tests in the 'expressive avatar stage' describe at the end of this file.
+// Exercise layout and fallback without a manifest. The expressive avatar suite also checks
+// the default portrait when a real approved generic model is available.
 const EXPRESSIVE_MANIFEST = '**/assets/digital-human/expressive/manifest.json'
 async function hideExpressiveAvatar(page) {
   await page.route(EXPRESSIVE_MANIFEST, route => route.fulfill({ status: 404, contentType: 'text/plain', body: 'hidden by test' }))
@@ -483,11 +482,31 @@ test.describe('expressive avatar stage', () => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.addInitScript(() => localStorage.setItem('app-lang', 'zh'))
     await page.addLocatorHandler(page.getByRole('button', { name: '暂时跳过', exact: true }), button => button.click())
+    const expressiveRequests = []
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname
+      if (path.startsWith('/assets/digital-human/expressive/')) expressiveRequests.push(path)
+    })
     await page.goto('/linger', { waitUntil: 'domcontentloaded' })
+    const face = page.getByRole('combobox', { name: '3D 形象' })
+    const original = page.getByRole('img', { name: '灵儿 3D 预览' })
+    await expect(original).toHaveAttribute('data-speaking', 'false', { timeout: 25000 })
+    await expect(page.getByText('照片建模预览 · 待审核')).toBeVisible()
+    await expect(face).toHaveValue('portrait')
+    expect(expressiveRequests).toEqual([])
+    const draft = page.getByRole('textbox', { name: '发给灵儿的消息' })
+    await draft.fill('切换形象时保留这条草稿。')
+    await face.selectOption('expressive')
     const stage = page.locator('[data-expressive-avatar]')
     await expect(stage).toHaveAttribute('data-expressive-avatar', 'READY', { timeout: 120000 })
     await expect(stage.locator('[data-expressive="ready"] canvas')).toHaveCount(1)
     await expect(page.locator('.jdt-avatar[data-visual-source="linger"]')).toBeHidden()
+    expect(expressiveRequests).toContain('/assets/digital-human/expressive/manifest.json')
+    await expect(original).toHaveCount(0)
+    await face.selectOption('portrait')
+    await expect(original).toBeVisible({ timeout: 25000 })
+    await expect(stage).toHaveCount(0)
+    await expect(draft).toHaveValue('切换形象时保留这条草稿。')
   })
 
   webglPage('a model whose digest does not match falls back to the standard preview', async ({ page, request }) => {
@@ -499,6 +518,7 @@ test.describe('expressive avatar stage', () => {
     await page.addInitScript(() => localStorage.setItem('app-lang', 'zh'))
     await page.addLocatorHandler(page.getByRole('button', { name: '暂时跳过', exact: true }), button => button.click())
     await page.goto('/linger', { waitUntil: 'domcontentloaded' })
+    await page.getByRole('combobox', { name: '3D 形象' }).selectOption('expressive')
     await expect(page.locator('[data-expressive-avatar]')).toHaveAttribute('data-expressive-avatar', 'ERROR', { timeout: 120000 })
     await expect(page.locator('.jdt-3d-canvas canvas[data-speaking]')).toBeVisible({ timeout: 60000 })
   })
