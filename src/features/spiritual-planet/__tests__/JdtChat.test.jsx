@@ -211,6 +211,60 @@ describe('灵儿 digital-human conversation', () => {
     expect(screen.getByRole('img', { name: '灵儿头像' })).toBe(photo)
   })
 
+  it('selects the portrait model on entry and cancels a pending generic model on return', async () => {
+    vi.stubGlobal('WebGL2RenderingContext', class {})
+    const existingFetch = fetchMock.getMockImplementation()
+    const pending = []
+    fetchMock.mockImplementation((url, options) => {
+      if (!url.includes('/assets/digital-human/')) return existingFetch(url, options)
+      pending.push({ url, signal: options.signal })
+      return new Promise((resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true })
+      })
+    })
+    const props = { user: null, allowGuest: true }
+    const { unmount } = await start(props)
+    const choice = () => screen.queryByRole('combobox', { name: '3D 形象' })
+    expect(choice()?.value).toBe('portrait')
+    expect(Array.from(choice().options, option => option.text)).toEqual(['灵儿原貌', '通用模型'])
+    await waitFor(() => expect(pending.some(request => request.url.endsWith('/linger-preview.json'))).toBe(true))
+    expect(pending.every(request => request.url.endsWith('/linger-preview.json'))).toBe(true)
+
+    fireEvent.change(choice(), { target: { value: 'expressive' } })
+    expect(choice().value).toBe('expressive')
+    const generic = () => pending.find(request => request.url.endsWith('/expressive/manifest.json'))
+    await waitFor(() => expect(generic()?.signal.aborted).toBe(false))
+    fireEvent.change(choice(), { target: { value: 'portrait' } })
+    expect(generic().signal.aborted).toBe(true)
+    expect(choice().value).toBe('portrait')
+    fireEvent.click(screen.getByRole('button', { name: '关闭 3D 预览' }))
+    expect(choice()).toBeNull()
+    expect(pending.every(request => request.signal.aborted)).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: '启用 3D 预览' }))
+    fireEvent.change(choice(), { target: { value: 'expressive' } })
+    expect(choice().value).toBe('expressive')
+    const loadingGeneric = () => pending.some(request => request.url.endsWith('/expressive/manifest.json') && !request.signal.aborted)
+    await waitFor(() => expect(loadingGeneric()).toBe(true))
+    fireEvent.click(screen.getByRole('button', { name: '关闭 3D 预览' }))
+    expect(loadingGeneric()).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: '启用 3D 预览' }))
+    expect(choice().value).toBe('expressive')
+    await waitFor(() => expect(loadingGeneric()).toBe(true))
+    unmount()
+    expect(pending.every(request => request.signal.aborted)).toBe(true)
+    await start(props)
+    expect(choice().value).toBe('portrait')
+    expect(screen.getByRole('button', { name: '按住说话' }).disabled).toBe(true)
+  })
+
+  it('keeps the portrait model selector hidden when 3D is unavailable', async () => {
+    vi.stubGlobal('WebGL2RenderingContext', undefined)
+    await start({ user: null, allowGuest: true })
+    expect(screen.queryByRole('combobox', { name: '3D 形象' })).toBeNull()
+    expect(screen.getByRole('img', { name: '灵儿头像' }).getAttribute('src')).toMatch(/\/linger\.webp$/)
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('/assets/digital-human/'))).toBe(false)
+  })
+
   it.each(['allow motion', 'reduce motion'])('selects a safe image while the 3D portrait loads (%s)', async (motion) => {
     vi.stubGlobal('WebGL2RenderingContext', class {})
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: motion === 'reduce motion' })))
@@ -293,7 +347,9 @@ describe('灵儿 digital-human conversation', () => {
       fireEvent.click(screen.getByRole('button', { name: '收起语音设置' }))
       expect(screen.getByRole('button', { name: '开启语音设置' }).getAttribute('aria-expanded')).toBe('false')
     } else {
-      fireEvent.click(screen.getByRole('button', { name: '启用 3D 预览' }))
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: '启用 3D 预览' }))
+      })
       expect(screen.getByRole('button', { name: '关闭 3D 预览' }).getAttribute('aria-pressed')).toBe('true')
     }
     expect(reset).not.toHaveBeenCalled()
