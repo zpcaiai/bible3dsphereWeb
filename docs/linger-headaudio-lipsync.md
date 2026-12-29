@@ -1,7 +1,12 @@
 # Ling'er audio-driven lip-sync (HeadAudio) — implementation report
 
-Status: shipped to production in PR #100; PR #101 (reply-emotion cue, loudness-lifted jaw) is under review.
-Content-review state: no new theological, pastoral or curriculum text. Presentation only.
+The default local 3D avatar on `/linger` uses Ling’er’s original portrait. Audio playback and consent rules are unchanged. This change adds no theological, pastoral or curriculum text.
+
+## Default portrait
+
+On a WebGL 2 browser, **3D avatar** opens with **Ling’er** selected. `JdtAvatarStage` verifies the original `linger.webp` and the fitted `linger-preview.glb` against `public/assets/digital-human/xiaodi/linger-preview.json`. The model uses facial relief and expression morphs. It retains the “Photo-based preview · pending review” caption and `PREVIEW_ONLY` status. The local preview requires no photo upload, new key or hosted GPU.
+
+Choose **Generic** to load the optional rig. Switch back to **Ling’er** to cancel a pending load and restore the portrait. The choice lives in the conversation component and resets on reload. Closing the preview restores the static portrait. Text and voice remain available if 3D fails.
 
 ## What it does
 - **HeadAudio** (MIT, met4citizen) classifies the *audio actually playing* into 15 Oculus visemes in an AudioWorklet. `HeadAudioViseme.js` folds them into the portrait rig's five mouth shapes (`REST/BILABIAL/ROUNDED/OPEN/DENTAL`).
@@ -28,19 +33,17 @@ Content-review state: no new theological, pastoral or curriculum text. Presentat
 - The LiveSpeak (third-party) presenter path is unchanged.
 
 ## Rollback
-Revert the merge commit(s) of PR #100/#101. The text-timeline/RMS mouth is the built-in fallback, so a partial failure degrades rather than breaks playback. No migrations, no data stores, no analytics events, no backend or HF changes.
+For an individual session, choose **Generic** or close the 3D preview. To restore the prior site default, revert the portrait-selection merge through a reviewed PR. Keep the existing HeadAudio and audio-onset fixes. The text-timeline/RMS fallback still works. No migrations, data stores, analytics events, backend or HF changes are involved.
 
 ## Open blockers
 Licensed rigged avatar (ARKit 52 + Oculus 15 blend shapes) and its rights/theology/accessibility review IDs; human visual review on real devices.
 
-## Expressive avatar (TalkingHead + motion-engine) — enabled on `/linger`
+## Optional generic avatar (TalkingHead + motion-engine)
 
-Status: enabled in production on `holiness.uk/linger` (PR #107 `2ba2ca6`, manifest + CC0 interim model); mouth movement on audible speech hardened in PR #108 (`604163b`, viseme fallback + loudness-lifted jaw); faith-vocabulary read-aloud policy updated in PR #109 (`5c1d9c2`); CI regression worker scheduling parallelized in PR #110 (`79a40f9`).
+PR #107 (`2ba2ca6`) introduced the CC0 interim model. PR #108 (`604163b`) improved mouth movement during audible speech. The read-aloud policy from PR #109 (`5c1d9c2`) still applies to both models.
 
 ### How it turns on
-Commit a manifest at `public/assets/digital-human/expressive/manifest.json` (schema `expressive-avatar/v1`, see
-`ExpressiveAvatarManifest.js`) plus the model it names. Enabling the feature is therefore an ordinary reviewed pull request.
-Without that file `/linger` makes one cached request for it, gets 404 (or the SPA HTML), and shows nothing new.
+Only a manual selection of **Generic** mounts `ExpressiveAvatarStage` and requests `public/assets/digital-human/expressive/manifest.json` (schema `expressive-avatar/v1`, see `ExpressiveAvatarManifest.js`). The current manifest names `linger-interim-cc0.glb`. If the manifest is missing or the model fails verification, the portrait preview remains available. Commit changes to this manifest and its model through a reviewed pull request.
 
 ### What a manifest must carry
 `modelUrl` (same-origin or https), `modelBytes` (≤ 40 MB), `modelSha256`, `licenseNote`, `reviewState: "APPROVED"`,
@@ -67,7 +70,7 @@ A `DEV_ONLY` manifest is honoured solely in non-production builds (`import.meta.
 - Not verified: a real licensed Ling'er model, GPU browsers/phones, visual quality, Chinese mouth shapes on a full rig.
 
 ### Rollback
-Delete `manifest.json` (instant, via a normal deploy) or revert the PR. No data, backend or analytics changes.
+Choose **Ling’er** to stop using this rig in the current conversation. For a site-wide rollback of a generic asset update, restore the previously reviewed manifest and matching model together in a PR.
 
 ## Read-aloud review policy (changed 2026-12-17)
 Replies are held back from being read aloud ("朗读需独立人工内容审核。") when any of these is true:
