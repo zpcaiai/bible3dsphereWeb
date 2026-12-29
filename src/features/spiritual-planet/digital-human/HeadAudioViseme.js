@@ -183,12 +183,23 @@ export async function createMediaElementDriver(mediaElement, { createContext = n
     for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i]
     return Math.sqrt(sum / samples.length)
   }
+  let heardSpeech = false
   return {
     tick: (dtMs) => {
       const energy = energyNow()
-      return driver ? driver.tick(dtMs, energy) : visemeValuesToFrame({}, energy)
+      const frame = driver ? driver.tick(dtMs, energy) : visemeValuesToFrame({}, energy)
+      // The shared classifier may still be easing out the previous reply. Keep it
+      // ticking, but wait for this element's own signal before showing its shapes.
+      if (analyser && !heardSpeech) {
+        if (energy < SPEECH_ENERGY_FLOOR) return { ...NEUTRAL_ANIMATION_FRAME }
+        heardSpeech = true
+      }
+      return frame
     },
-    reset: () => driver?.reset(),
+    reset: () => {
+      heardSpeech = false
+      driver?.reset()
+    },
     dispose: () => {
       disposed = true
       try { if (driver) source.disconnect(driver.node) } catch { /* gone */ }

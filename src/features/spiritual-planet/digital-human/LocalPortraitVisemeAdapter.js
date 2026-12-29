@@ -23,6 +23,7 @@ export const NEUTRAL_ANIMATION_FRAME = Object.freeze({
 })
 
 const PUNCTUATION_PAUSE_MS = 180
+const AUDIO_DRIVER_GRACE_MS = 150
 const VOICES_CHANGED_TIMEOUT_MS = 500
 const DEFAULT_START_WATCHDOG_MS = 15_000
 const DEFAULT_MAX_PLAYBACK_WATCHDOG_MS = 180_000
@@ -487,6 +488,7 @@ export function createPreviewAnimationLoop(
   let media = null
   let previousMediaTime = null
   let driver = null // optional audio-driven visemes (HeadAudio) for the playing media element
+  let pendingDriver = null
   let lastTickAt = 0
   const timelineDurationMs = timeline.at(-1)?.endMs || 0
 
@@ -501,7 +503,10 @@ export function createPreviewAnimationLoop(
         || currentTime >= duration
       // The text timeline needs a steadily advancing clock. The audio-driven path reads the real
       // signal, so a stalled or slow media clock (busy main thread) must not zero its visemes.
-      if (driver ? unplayable : (!advanced || unplayable || readyState < 3 || !timelineDurationMs)) {
+      // The first tick runs before audio setup can resolve. Keep silent lead-ins closed,
+      // but allow text timing if the browser leaves audio setup pending indefinitely.
+      const waitingForAudio = pendingDriver && elapsedMs < AUDIO_DRIVER_GRACE_MS
+      if (unplayable || waitingForAudio || (!driver && (!advanced || readyState < 3 || !timelineDurationMs))) {
         if (driver) driver.reset?.()
         onAnimationFrame({ ...NEUTRAL_ANIMATION_FRAME })
         return
@@ -534,10 +539,26 @@ export function createPreviewAnimationLoop(
       previousMediaTime = null
       lastTickAt = 0
       if (mediaElement && createAudioDriver) {
-        Promise.resolve().then(() => createAudioDriver(mediaElement)).then((created) => {
-          if (created && active && media === mediaElement) driver = created
-          else created?.dispose?.()
-        }).catch(() => {}) // text-timeline visemes remain the fallback
+        // A stopped loop can restart on the same media element before setup finishes.
+        const request = Promise.resolve().then(() => (
+          pendingDriver === request ? createAudioDriver(mediaElement) : null
+        ))
+        pendingDriver = request
+        const settle = (created) => {
+          if (pendingDriver !== request) {
+            created?.dispose?.()
+            return
+          }
+          pendingDriver = null
+          driver = created
+          // If setup failed before the first interval, the initial neutral frame
+          // must not count as a stalled clock for the first text cue.
+          if (!driver && elapsedMs === 0) {
+            previousMediaTime = null
+            emitStep()
+          }
+        }
+        request.then(settle, () => settle(null))
       }
       elapsedMs = 0
       boundaryBaseMs = 0
@@ -568,6 +589,7 @@ export function createPreviewAnimationLoop(
       }
       active = false
       media = null
+      pendingDriver = null
       driver?.dispose?.()
       driver = null
       onAnimationFrame({ ...NEUTRAL_ANIMATION_FRAME })
