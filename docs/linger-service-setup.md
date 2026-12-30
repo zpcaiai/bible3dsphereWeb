@@ -36,7 +36,10 @@
 
 ## 三种头像路径
 
-1. **本地 3D** 默认使用 `public/assets/digital-human/expressive/manifest.json` 中的 `linger-interim-cc0.glb` 和 HeadAudio。浏览器可用同一段语音驱动嘴部动作。保留静态头像、循环预览和减少动态效果选项。当前模型为过渡资产，正式灵儿模型和音素准确度需要单独验收。
+1. **本地 3D** 支持 WebGL 2 的浏览器打开 `/linger` 时，“3D 形象”默认选中“灵儿原貌”。`public/assets/digital-human/xiaodi/linger-preview.json` 绑定原图 `linger.webp` 和面部网格 `linger-preview.glb`。HeadAudio 根据实际播放的声音驱动口型。此路径无需新增环境变量、上传照片或启用付费 GPU。保留减少动态效果的设置。页面显示“照片建模预览 · 待审核”标记，资产仍为 `PREVIEW_ONLY`。关闭预览可使用静态头像，加载失败时仍可使用文字和语音。
+
+   选择“通用模型”才请求 `public/assets/digital-human/expressive/manifest.json` 和过渡模型 `linger-interim-cc0.glb`。可随时切回“灵儿原貌”。选择只在当前对话组件内生效，刷新后恢复默认。切换形象不改变声线、录音许可或第三方视频授权。正式角色资产和逐音素同步仍需单独验收。
+
 2. **LiveSpeak** 仅供已登录、同意并核对过的朗读。HF 服务端设置 `DIGITAL_HUMAN_METAPERSON_CLIENT_ID`、`DIGITAL_HUMAN_METAPERSON_CLIENT_SECRET`、`DIGITAL_HUMAN_LIVESPEAK_EMBED_URL=https://metaperson.avatarsdk.com/livespeak/index.html`、`DIGITAL_HUMAN_LIVESPEAK_ALLOWED_ORIGINS=https://metaperson.avatarsdk.com` 和 `DIGITAL_HUMAN_ASSET_MANIFEST_JSON`。采用同一段声音的 `raw_stream` 路径。不得用公开预览模型的审核记录代替新肖像和第三方播放授权。
 3. **照片口型视频** 只在服务可用、账号登录且用户额外同意后，将灵儿头像和已生成的朗读音频发给指定服务。和 LiveSpeak 互斥。可选择“直接朗读”，也可删除已存头像特征和短片。[完整接口和删除范围](linger-talking-video-backend.md)。
 

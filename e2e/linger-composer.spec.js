@@ -7,6 +7,9 @@ async function checkComposer(page, state) {
     const bounds = card.getBoundingClientRect()
     const box = selector => card.querySelector(selector).getBoundingClientRect()
     const avatar = box('.jdt-compose-avatar-view')
+    const model = box('.jdt-compose-avatar-actions select')
+    const toggle = box('.jdt-compose-avatar-actions .jdt-3d-toggle')
+    const avatarRow = box('.jdt-compose-avatar')
     const input = box('textarea')
     const button = box('.jdt-send-row button')
     const help = box('.jdt-input-help')
@@ -24,6 +27,10 @@ async function checkComposer(page, state) {
       sendSpace: bounds.bottom - button.bottom,
       logHeight: log.height,
       avatarWidth: avatar.width,
+      controlOverflow: Math.max(avatar.right - model.left, model.right - avatarRow.right,
+        model.bottom - toggle.top, toggle.right - avatarRow.right),
+      controlAlignment: Math.max(Math.abs(model.left - toggle.left), Math.abs(model.right - toggle.right)),
+      avatarTargetHeight: Math.min(model.height, toggle.height),
       inputGap: input.top - avatar.bottom,
       sendGap: button.top - input.bottom,
       hintGap: help.top - button.bottom,
@@ -40,6 +47,9 @@ async function checkComposer(page, state) {
   expect.soft(geometry.voiceOverflow, where + ' voice permission label').toBeLessThanOrEqual(1)
   expect.soft(geometry.logHeight, where + ' history').toBeGreaterThanOrEqual(150)
   expect.soft(geometry.avatarWidth, where + ' avatar').toBe(96)
+  expect.soft(geometry.controlOverflow, where + ' 3D controls').toBeLessThanOrEqual(1)
+  expect.soft(geometry.controlAlignment, where + ' 3D alignment').toBeLessThanOrEqual(1)
+  expect.soft(geometry.avatarTargetHeight, where + ' 3D tap targets').toBeGreaterThanOrEqual(44)
   expect.soft(geometry.inputGap, where + ' input').toBeGreaterThan(0)
   expect.soft(geometry.sendGap, where + ' send row').toBeGreaterThan(0)
   expect.soft(geometry.hintGap, where + ' keyboard hint').toBeGreaterThan(0)
@@ -91,6 +101,28 @@ for (const lang of ['en', 'zh']) {
     await expect(voice).toBeVisible()
     await expect(button(english ? 'Hold to talk' : '按住说话')).toBeDisabled()
     await expect(send).toBeDisabled()
+    const avatar = page.getByRole('combobox', { name: english ? '3D avatar' : '3D 形象' })
+    const portrait = page.locator('.jdt-3d-canvas canvas[data-speaking]')
+    await expect(avatar).toHaveValue('portrait')
+    await expect(portrait).toBeVisible({ timeout: 25_000 })
+    await page.evaluate(() => document.fonts.ready.then(() => true))
+    const review = await page.locator('.jdt-compose-avatar-view figcaption').evaluate(caption => {
+      const text = caption.firstChild
+      const suffix = text.data.split(' · ').at(-1)
+      const range = document.createRange()
+      range.setStart(text, text.length - suffix.length)
+      range.setEnd(text, text.length)
+      return { text: range.toString(), lines: range.getClientRects().length }
+    })
+    expect(review).toEqual({ text: english ? 'pending review' : '待审核', lines: 1 })
+    await checkComposer(page, 'Ling’er portrait')
+    await checkNarrowResize(page, 'Ling’er portrait')
+    await button(english ? 'Close 3D preview' : '关闭 3D 预览').click()
+    await expect(avatar).toHaveCount(0)
+    await expect(portrait).toHaveCount(0)
+    await button(english ? 'Enable 3D preview' : '启用 3D 预览').click()
+    await expect(avatar).toHaveValue('portrait')
+    await avatar.selectOption('expressive')
     await expect(page.locator('[data-expressive="ready"] canvas')).toBeVisible({ timeout: 60_000 })
     const allow = button(english ? 'Allow recording and transcription' : '同意录音转写')
     await expect(allow).toBeVisible()
@@ -119,6 +151,10 @@ for (const lang of ['en', 'zh']) {
     await expect(send).toBeEnabled()
     await checkComposer(page, 'text')
     await checkNarrowResize(page, 'draft')
+    await avatar.selectOption('portrait')
+    await expect(portrait).toBeVisible({ timeout: 25_000 })
+    await expect(draft).toHaveValue(english ? 'Test' : '测试')
+    await expect(send).toBeEnabled()
     await draft.press('Tab')
     await expect(send).toBeFocused()
     await send.press('Enter')

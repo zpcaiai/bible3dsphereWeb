@@ -356,6 +356,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const [failedTurn, setFailedTurn] = useState(null)
   const [features, setFeatures] = useState(false)
   const [threeD, setThreeD] = useState(() => typeof globalThis.WebGL2RenderingContext === 'function')
+  const [avatarModel, setAvatarModel] = useState('portrait')
   const [voiceComposer, setVoiceComposer] = useState(true)
   const heldRecording = useRef(null)
   const holdButton = useRef(null)
@@ -1340,6 +1341,13 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
   const portraitProps = { busy, frame: avatarFrame, mood: avatarMood, lang }
   const portrait = <JdtAvatar {...portraitProps} />
   const animatedPortrait = <JdtAvatar {...portraitProps} animated />
+  const showVideo = talkingVideo?.url && videoEnabled
+  const showLocalAvatar = threeD && !lipEnabled && !showVideo
+  const portraitStage = (
+    <Suspense fallback={animatedPortrait}>
+      <JdtAvatarStage mouthRef={mouth} expressionRef={expressionRef} fallback={animatedPortrait} lang={lang} />
+    </Suspense>
+  )
   return <section className="jdt-workspace" aria-label={c.title}>
     <aside className="jdt-persona">
       <span className="jdt-eyebrow">SPIRITUAL PLANET / LING’ER</span>
@@ -1590,7 +1598,7 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
           </div>}
           <div className="jdt-compose-avatar">
             <div className="jdt-compose-avatar-view">
-              {talkingVideo?.url && videoEnabled ? (
+              {showVideo ? (
                 <Suspense fallback={animatedPortrait}>
                   <JdtTalkingVideoPlayer
                     fallback={animatedPortrait}
@@ -1605,21 +1613,17 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
                     onError={invalidateTalkingVideo}
                   />
                 </Suspense>
-              ) : threeD && !lipEnabled ? (
-                <Suspense fallback={animatedPortrait}>
+              ) : showLocalAvatar && avatarModel === 'expressive' ? (
+                <Suspense fallback={portraitStage}>
                   <ExpressiveAvatarStage
                     manifestUrl={EXPRESSIVE_AVATAR_MANIFEST_PATH}
                     expressionRef={expressionRef}
                     allowDevOnly={import.meta.env.MODE !== 'production'}
                     lang={lang}
-                    fallback={(
-                      <Suspense fallback={animatedPortrait}>
-                        <JdtAvatarStage mouthRef={mouth} expressionRef={expressionRef} fallback={animatedPortrait} lang={lang} />
-                      </Suspense>
-                    )}
+                    fallback={portraitStage}
                   />
                 </Suspense>
-              ) : portrait}
+              ) : showLocalAvatar ? portraitStage : portrait}
               {lipEnabled && <div
                 className="jdt-compose-lipsync"
                 ref={lipHost}
@@ -1627,7 +1631,18 @@ function JdtConversation({ user, allowGuest, onOpenSafety }) {
               />}
             </div>
             <div className="jdt-compose-avatar-actions">
-              <span>{c.name}</span>
+              {showLocalAvatar ? (
+                <select
+                  className="jdt-quiet"
+                  style={{ maxWidth: '100%', colorScheme: 'dark' }}
+                  aria-label={lang === 'en' ? '3D avatar' : '3D 形象'}
+                  value={avatarModel}
+                  onChange={event => setAvatarModel(event.target.value)}
+                >
+                  <option value="portrait">{lang === 'en' ? 'Ling’er' : '灵儿原貌'}</option>
+                  <option value="expressive">{lang === 'en' ? 'Generic' : '通用模型'}</option>
+                </select>
+              ) : <span>{c.name}</span>}
               {preparingTalkingVideo && videoEnabled && <>
                 <span role="status" className="jdt-talking-video-status" data-talking-video="GENERATING">
                   {lang === 'en' ? 'Preparing lip-sync video…' : '正在生成口型视频…'}

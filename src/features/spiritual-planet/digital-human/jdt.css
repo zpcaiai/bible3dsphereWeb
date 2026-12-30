@@ -56,6 +56,16 @@
   margin: 0;
 }
 
+.jdt-compose-avatar-view .jdt-3d-stage figcaption {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: center;
+  text-wrap: balance;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
 .jdt-compose-avatar-view :is(.jdt-avatar-3d-card, .jdt-3d-canvas, .jdt-compose-lipsync) {
   scrollbar-gutter: auto;
 }
@@ -85,6 +95,17 @@
 
 .jdt-compose-avatar-actions .jdt-3d-toggle {
   margin: 0;
+}
+
+.jdt-compose-avatar-actions :is(select, .jdt-3d-toggle) {
+  align-self: stretch;
+  min-width: 0;
+  min-height: 44px;
+}
+
+/* WebKit keeps native selects at 20px with min-height alone. */
+.jdt-compose-avatar-actions select {
+  height: 44px;
 }
 
 .jdt-compose-lipsync {
