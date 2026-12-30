@@ -1,64 +1,64 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { t as i18nT } from '../../i18n/runtime'
 import {
   addAiFormationReleaseEvidence,
   createAiFormationReleaseDecision,
   fetchAiFormationCertification,
-  fetchAiFormationContentVersion,
-  fetchAiFormationReviewQueue,
   publishAiFormationContent,
   retireAiFormationContent,
   reviewAiFormationContent,
 } from './api'
 import QualificationWorkspacePanel from './QualificationWorkspacePanel'
+import useReviewAccess, { canPublish } from './useReviewAccess'
 
 const HUMAN_GATES = new Set(['theology', 'pastoral_safety', 'child_safety', 'privacy_security', 'accessibility_manual', 'content_quality'])
 
 const initialScope = { artifact_id: '', artifact_version: '', environment: 'staging', artifact_sha256: '' }
 
 export default function GovernanceWorkspace({ releaseGates, user }) {
-  const [queue, setQueue] = useState([])
-  const [selected, setSelected] = useState(null)
-  const [certification, setCertification] = useState(null)
-  const [scope, setScope] = useState(initialScope)
-  const [review, setReview] = useState({ reviewer_role: 'theology_reviewer', decision: 'approve', reason: '', note: '', attestations: [] })
-  const [evidence, setEvidence] = useState({ gate: 'theology', result: 'not_run', command: '', exit_code: '' })
-  const [decision, setDecision] = useState({ decision: 'blocked', rollout_percent: 0, rollback_owner: '', incident_owner: '', reason: '' })
-  const [message, setMessage] = useState('')
-  const latestEvidence = useMemo(() => Object.fromEntries((certification?.evidence || []).map((item) => [item.gate, item])), [certification])
-  const loadQueue = useCallback(async () => {
-    try { setQueue((await fetchAiFormationReviewQueue()).content || []) } catch (error) { setMessage(error.message) }
-  }, [])
-  useEffect(() => { loadQueue() }, [loadQueue])
+  const access = useReviewAccess()
+  if (access.denied) return <ReviewFailure access={access} />
+  return <AuthorizedWorkspace access={access} releaseGates={releaseGates} user={user} />
+}
 
-  const openVersion = async (item) => {
-    setMessage('')
-    try {
-      const detail = await fetchAiFormationContentVersion(item.id, item.version)
-      setSelected(detail)
-      const role = detail.content.required_reviews_json?.[0] || 'theology_reviewer'
-      setReview({ reviewer_role: role, decision: 'approve', reason: '', note: '', attestations: [] })
-    } catch (error) { setMessage(error.message) }
-  }
-  const submitReview = async (event) => {
+function ReviewFailure({ access }) {
+  return (
+    <div className="aif-card" role="alert">
+      <p>{access.uncertain
+        ? i18nT('操作结果尚未确认。请重新读取记录，核实后再决定是否提交。')
+        : i18nT('暂时无法确认审核权限或内容版本，请重新读取。')}</p>
+      <button type="button" onClick={access.retry}>{i18nT('重试')}</button>
+    </div>
+  )
+}
+
+function ReviewEditor({ selected, run }) {
+  const { id, version, content_sha256 } = selected.content
+  const [review, setReview] = useState({
+    reviewer_role: selected.content.required_reviews_json[0],
+    decision: 'approve', reason: '', note: '', attestations: [],
+  })
+  const [warning, setWarning] = useState('')
+  const submitReview = (event) => {
     event.preventDefault()
-    try {
-      const required = selected.reviewSummary?.requiredAttestations?.[review.reviewer_role] || []
-      const missing = required.filter((code) => !review.attestations.includes(code))
-      if (review.decision === 'approve' && missing.length) {
-        setMessage(i18nT('批准前必须逐项完成当前角色的全部人工核对。'))
-        return
-      }
-      await reviewAiFormationContent(selected.content.id, selected.content.version, {
-        reviewer_role: review.reviewer_role, decision: review.decision,
-        content_sha256: selected.content.content_sha256,
+    const required = selected.reviewSummary.requiredAttestations[review.reviewer_role]
+    if (review.decision === 'approve' && !required.every((code) => review.attestations.includes(code))) {
+      setWarning(i18nT('批准前必须逐项完成当前角色的全部人工核对。'))
+      return
+    }
+    run(
+      () => reviewAiFormationContent(id, version, {
+        reviewer_role: review.reviewer_role, decision: review.decision, content_sha256,
         reason_codes: review.decision === 'approve'
           ? review.attestations
           : [review.reason.trim() || 'AUTHORIZED_HUMAN_REVIEW_CHANGE_REQUIRED'],
         note: review.note.trim(),
-      })
-      await openVersion(selected.content); await loadQueue(); setMessage(i18nT('审核已绑定到当前版本与 SHA-256。'))
-    } catch (error) { setMessage(error.message) }
+      }),
+      ({ reviews }, { reviewId }) => reviews.some((row) =>
+        row.id === reviewId && row.reviewer_role === review.reviewer_role &&
+        row.decision === review.decision && row.content_sha256 === content_sha256),
+      i18nT('审核已绑定到当前版本与 SHA-256。'),
+    )
   }
   const toggleAttestation = (code) => {
     setReview((current) => ({
@@ -68,12 +68,52 @@ export default function GovernanceWorkspace({ releaseGates, user }) {
         : [...current.attestations, code],
     }))
   }
-  const publish = async () => {
-    try { await publishAiFormationContent(selected.content.id, selected.content.version, selected.content.content_sha256); await openVersion(selected.content); await loadQueue(); setMessage(i18nT('已由独立发布者发布该精确版本。')) } catch (error) { setMessage(error.message) }
-  }
-  const retire = async () => {
-    try { await retireAiFormationContent(selected.content.id, selected.content.version); await openVersion(selected.content); await loadQueue(); setMessage(i18nT('该版本已停用，可回到上一已批准版本。')) } catch (error) { setMessage(error.message) }
-  }
+  const publish = () => run(
+    () => publishAiFormationContent(id, version, content_sha256),
+    ({ content }) => Boolean(content.published_at && !content.retired_at),
+    i18nT('已由独立发布者发布该精确版本。'),
+  )
+  const retire = () => run(
+    () => retireAiFormationContent(id, version),
+    ({ content }) => Boolean(content.retired_at),
+    i18nT('该版本已停用，可回到上一已批准版本。'),
+  )
+
+  return (
+    <section className="aif-card aif-review-detail">
+      <span className="aif-eyebrow">{selected.content.id} · {selected.content.version}</span>
+      <h2>{selected.content.content_kind}</h2>
+      <p>SHA-256: <code>{selected.content.content_sha256}</code></p>
+      <p>{i18nT('权威层级')}：{selected.content.authority_level} · {i18nT('审核状态')}：{selected.content.review_status}</p>
+      <div className="aif-review-progress" aria-label={i18nT('所需独立人工审核')}>
+        {selected.content.required_reviews_json.map((role) => <span key={role} data-complete={selected.reviewSummary?.approvedRoles?.includes(role) ? 'true' : 'false'}>{role} · {selected.reviewSummary?.approvedRoles?.includes(role) ? 'APPROVED' : 'PENDING'}</span>)}
+      </div>
+      <details><summary>{i18nT('查看完整待审核内容与来源')}</summary><pre>{JSON.stringify({ content: selected.content.content_json, provenance: selected.content.source_provenance_json }, null, 2)}</pre></details>
+      <form className="aif-evidence-form" onSubmit={submitReview}>
+        <label>reviewer_role<select value={review.reviewer_role} onChange={(event) => setReview({ ...review, reviewer_role: event.target.value, attestations: [] })}>{selected.content.required_reviews_json.map((role) => <option key={role}>{role}</option>)}</select></label>
+        <label>decision<select value={review.decision} onChange={(event) => setReview({ ...review, decision: event.target.value })}><option>approve</option><option>request_changes</option><option>reject</option></select></label>
+        {review.decision === 'approve' ? <fieldset className="aif-review-attestations">
+          <legend>{i18nT('逐项确认人工审核范围')}</legend>
+          {(selected.reviewSummary?.requiredAttestations?.[review.reviewer_role] || []).map((code) => <label key={code}><input type="checkbox" checked={review.attestations.includes(code)} onChange={() => toggleAttestation(code)} />{code}</label>)}
+        </fieldset> : <label>reason_code<input value={review.reason} onChange={(event) => setReview({ ...review, reason: event.target.value })} required /></label>}
+        <label>review_note<input value={review.note} onChange={(event) => setReview({ ...review, note: event.target.value })} maxLength="500" /></label>
+        <button type="submit">{i18nT('提交当前哈希审核')}</button>
+      </form>
+      <div className="aif-data-actions"><button type="button" disabled={!canPublish(selected)} onClick={publish}>{i18nT('独立发布')}</button><button type="button" disabled={!selected.content.published_at || selected.content.retired_at} onClick={retire}>{i18nT('停用版本')}</button></div>
+      <h3>{i18nT('审核历史')}</h3><ul>{selected.reviews.map((item) => <li key={item.id}>{item.reviewer_role} · {item.decision} · {item.reviewer_email}</li>)}</ul>
+      {warning && <p role="alert">{warning}</p>}
+    </section>
+  )
+}
+
+function AuthorizedWorkspace({ access, releaseGates, user }) {
+  const { queue, selected, openVersion } = access
+  const [certification, setCertification] = useState(null)
+  const [scope, setScope] = useState(initialScope)
+  const [evidence, setEvidence] = useState({ gate: 'theology', result: 'not_run', command: '', exit_code: '' })
+  const [decision, setDecision] = useState({ decision: 'blocked', rollout_percent: 0, rollback_owner: '', incident_owner: '', reason: '' })
+  const [message, setMessage] = useState('')
+  const latestEvidence = useMemo(() => Object.fromEntries((certification?.evidence || []).map((item) => [item.gate, item])), [certification])
   const loadCertification = async (event) => {
     event?.preventDefault(); setMessage('')
     try { setCertification(await fetchAiFormationCertification(scope)) } catch (error) { setMessage(error.message) }
@@ -143,32 +183,18 @@ export default function GovernanceWorkspace({ releaseGates, user }) {
         </form>
       </section>
 
-      <section className="aif-card">
-        <h2>{i18nT('内容审核队列')}（{queue.length}/67）</h2>
-        <div className="aif-review-queue">{queue.map((item) => <button type="button" key={`${item.id}-${item.version}`} onClick={() => openVersion(item)} aria-current={selected?.content?.id === item.id ? 'true' : undefined}><span>B{item.batch_id} · {item.content_kind}</span><strong>{item.review_status}</strong></button>)}</div>
-      </section>
-      {selected && <section className="aif-card aif-review-detail">
-        <span className="aif-eyebrow">{selected.content.id} · {selected.content.version}</span>
-        <h2>{selected.content.content_kind}</h2>
-        <p>SHA-256: <code>{selected.content.content_sha256}</code></p>
-        <p>{i18nT('权威层级')}：{selected.content.authority_level} · {i18nT('审核状态')}：{selected.content.review_status}</p>
-        <div className="aif-review-progress" aria-label={i18nT('所需独立人工审核')}>
-          {selected.content.required_reviews_json.map((role) => <span key={role} data-complete={selected.reviewSummary?.approvedRoles?.includes(role) ? 'true' : 'false'}>{role} · {selected.reviewSummary?.approvedRoles?.includes(role) ? 'APPROVED' : 'PENDING'}</span>)}
-        </div>
-        <details><summary>{i18nT('查看完整待审核内容与来源')}</summary><pre>{JSON.stringify({ content: selected.content.content_json, provenance: selected.content.source_provenance_json }, null, 2)}</pre></details>
-        <form className="aif-evidence-form" onSubmit={submitReview}>
-          <label>reviewer_role<select value={review.reviewer_role} onChange={(event) => setReview({ ...review, reviewer_role: event.target.value, attestations: [] })}>{selected.content.required_reviews_json.map((role) => <option key={role}>{role}</option>)}</select></label>
-          <label>decision<select value={review.decision} onChange={(event) => setReview({ ...review, decision: event.target.value })}><option>approve</option><option>request_changes</option><option>reject</option></select></label>
-          {review.decision === 'approve' ? <fieldset className="aif-review-attestations">
-            <legend>{i18nT('逐项确认人工审核范围')}</legend>
-            {(selected.reviewSummary?.requiredAttestations?.[review.reviewer_role] || []).map((code) => <label key={code}><input type="checkbox" checked={review.attestations.includes(code)} onChange={() => toggleAttestation(code)} />{code}</label>)}
-          </fieldset> : <label>reason_code<input value={review.reason} onChange={(event) => setReview({ ...review, reason: event.target.value })} required /></label>}
-          <label>review_note<input value={review.note} onChange={(event) => setReview({ ...review, note: event.target.value })} maxLength="500" /></label>
-          <button type="submit">{i18nT('提交当前哈希审核')}</button>
-        </form>
-        <div className="aif-data-actions"><button type="button" disabled={selected.content.review_status !== 'approved'} onClick={publish}>{i18nT('独立发布')}</button><button type="button" disabled={!selected.content.published_at || selected.content.retired_at} onClick={retire}>{i18nT('停用版本')}</button></div>
-        <h3>{i18nT('审核历史')}</h3><ul>{selected.reviews.map((item) => <li key={item.id}>{item.reviewer_role} · {item.decision} · {item.reviewer_email}</li>)}</ul>
+      {access.retry ? <ReviewFailure access={access} /> : <section className="aif-card">
+        <h2>{i18nT('内容审核队列')}（{queue.length}）</h2>
+        <div className="aif-review-queue">{queue.map((item) => (
+          <button type="button" key={JSON.stringify([item.id, item.version])}
+            onClick={() => openVersion(item)}
+            aria-current={selected?.content.id === item.id && selected.content.version === item.version ? 'true' : undefined}>
+            <span>B{item.batch_id} · {item.content_kind}</span><strong>{item.review_status}</strong>
+          </button>
+        ))}</div>
       </section>}
+      {selected && <ReviewEditor key={access.generation} selected={selected} run={access.run} />}
+      {access.message && <p className="aif-form-message" role="status">{access.message}</p>}
       <QualificationWorkspacePanel />
       {message && <p className="aif-form-message" role="status">{message}</p>}
     </div>

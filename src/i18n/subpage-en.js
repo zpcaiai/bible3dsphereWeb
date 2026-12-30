@@ -1,5 +1,11 @@
 // Subpage translations merged alongside auto-en for English mode.
 export default {
+  '暂时无法读取课程，请检查网络连接。': 'We could not load the lesson. Check your internet connection.',
+  '操作结果尚未确认。请重新读取记录，核实后再决定是否提交。': 'We could not confirm the result. Reload the record and check it before submitting again.',
+  '暂时无法确认审核权限或内容版本，请重新读取。': 'We could not verify your review access or the content version. Reload the record.',
+  '重试': 'Retry',
+  '加载失败': 'Failed to load',
+  '请先登录': 'Please log in',
   '📦 离线包已缓存': '📦 Offline pack cached',
   '离线包': 'Offline Pack',
   '按周/月聚合你的灵命操练、省察与里程碑轨迹（平稳 / 需留意 / 高负荷），非属灵打分。': 'Weekly/monthly aggregation of your spiritual practices, reflections, and milestones (steady / watch / high-load) — not a spiritual score.',

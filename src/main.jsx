@@ -17,6 +17,8 @@ async function prepareI18n() {
     const mod = await import('./i18n/auto-en.js')
     mergeAutoEn(mod.default)
   } catch (error) {
+    // Keep the bundled subpage alerts usable when the larger language chunk is offline.
+    mergeAutoEn()
     console.warn('[i18n] auto-en preload failed', error)
   }
 }
